@@ -6,7 +6,10 @@ namespace UvfLib.Master.Decorators
 {
     /// <summary>
     /// Wrapper for encrypted file handles that combines virtual/physical paths with crypto streams.
-    /// Supports lazy creation of both encrypting and decrypting streams for ReadWrite access.
+    /// Writes into an empty file from its start use the fast sequential encrypting stream. Any other write, and any
+    /// read after a write, goes through the chunk-aware stream, which keeps the file's header and re-encrypts only
+    /// the chunks it changes. Calls on one handle run one at a time, because all streams share the underlying
+    /// stream's position.
     /// </summary>
     public class CryptoHandle : IDisposable
     {
@@ -14,12 +17,17 @@ namespace UvfLib.Master.Decorators
         public string PhysicalPath { get; }
         public IntPtr UnderlyingHandle { get; }
         public OpenFlags Flags { get; }
-        
+
         private readonly VaultHandler _vault;
         private readonly CryptorStorageDecoratorBase _parent;
-        private Stream? _encryptingStream;
+        private readonly SemaphoreSlim _streamLock = new(1, 1);
+
+        // All crypto streams are created with leaveOpen:true: the underlying stream belongs to the underlying
+        // storage's file handle, which CloseAsync closes on its own.
+        private Stream? _sequentialEncryptingStream;
+        private Stream? _randomAccessStream;
         private Stream? _decryptingStream;
-        
+
         private GCHandle _gcHandle;
         private bool _disposed = false;
 
@@ -33,57 +41,163 @@ namespace UvfLib.Master.Decorators
             _parent = parent;
         }
 
+        private bool IsAppendMode => (Flags & OpenFlags.Append) != 0;
+
         public IntPtr CreateContext()
         {
             _gcHandle = GCHandle.Alloc(this);
             return GCHandle.ToIntPtr(_gcHandle);
         }
 
-        public async Task<Stream> GetDecryptingStreamAsync(CancellationToken cancellationToken)
+        public async Task<int> ReadAsync(long offset, byte[] buffer, CancellationToken cancellationToken)
         {
-            if (_decryptingStream == null)
+            await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                // Lazy creation of decrypting stream
-                _decryptingStream = await _parent.CreateCryptoStreamAsync(UnderlyingHandle, FileAccess.Read, VirtualPath, PhysicalPath, cancellationToken);
-            }
-            return _decryptingStream;
-        }
+                Stream stream = GetReadStream();
+                if (stream.CanSeek)
+                {
+                    stream.Seek(offset, SeekOrigin.Begin);
+                }
 
-        public async Task<Stream> GetEncryptingStreamAsync(CancellationToken cancellationToken)
-        {
-            if (_encryptingStream == null)
-            {
-                // Lazy creation of encrypting stream
-                _encryptingStream = await _parent.CreateCryptoStreamAsync(UnderlyingHandle, FileAccess.Write, VirtualPath, PhysicalPath, cancellationToken);
+                return await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
             }
-            return _encryptingStream;
+            finally
+            {
+                _streamLock.Release();
+            }
         }
 
         /// <summary>
-        /// Writes the cleartext the encrypting stream still holds (its partly filled chunk) to the underlying
-        /// stream. Later writes keep extending that chunk.
+        /// Writes cleartext at <paramref name="offset"/>, or at the end for a handle opened with
+        /// <see cref="OpenFlags.Append"/>, as POSIX O_APPEND does.
+        /// </summary>
+        public async Task WriteAsync(long offset, byte[] data, CancellationToken cancellationToken)
+        {
+            await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                Stream stream = GetWriteStream(offset);
+                if (stream == _randomAccessStream)
+                {
+                    if (IsAppendMode)
+                    {
+                        stream.Seek(0, SeekOrigin.End);
+                    }
+                    else
+                    {
+                        stream.Seek(offset, SeekOrigin.Begin);
+                    }
+                }
+
+                await stream.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _streamLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Writes the cleartext the encrypting stream still holds to the underlying stream: the partly filled chunk
+        /// of the sequential stream, or the changed chunks of the chunk-aware stream. Later writes keep working.
         /// </summary>
         public async Task FlushEncryptingStreamAsync(CancellationToken cancellationToken)
         {
-            if (_encryptingStream != null)
+            await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                await _encryptingStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                Stream? stream = _randomAccessStream ?? _sequentialEncryptingStream;
+                if (stream != null)
+                {
+                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
+            finally
+            {
+                _streamLock.Release();
+            }
+        }
+
+        private Stream GetReadStream()
+        {
+            if (_sequentialEncryptingStream != null)
+            {
+                SwitchToRandomAccess();
+            }
+
+            if (_randomAccessStream != null)
+            {
+                return _randomAccessStream;
+            }
+
+            _decryptingStream ??= _vault.GetDecryptingStream(_parent.GetUnderlyingStream(UnderlyingHandle), leaveOpen: true);
+            return _decryptingStream;
+        }
+
+        private Stream GetWriteStream(long offset)
+        {
+            if (_randomAccessStream != null)
+            {
+                return _randomAccessStream;
+            }
+
+            if (_sequentialEncryptingStream != null)
+            {
+                if (IsAppendMode || offset == _sequentialEncryptingStream.Position)
+                {
+                    return _sequentialEncryptingStream;
+                }
+
+                SwitchToRandomAccess();
+                return _randomAccessStream!;
+            }
+
+            DisposeDecryptingStream();
+            Stream underlyingStream = _parent.GetUnderlyingStream(UnderlyingHandle);
+            if (underlyingStream.Length == 0 && (offset == 0 || IsAppendMode))
+            {
+                underlyingStream.Position = 0;
+                _sequentialEncryptingStream = _vault.GetEncryptingStream(underlyingStream, leaveOpen: true);
+                return _sequentialEncryptingStream;
+            }
+
+            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: true);
+            return _randomAccessStream;
+        }
+
+        /// <summary>
+        /// Finishes the sequential stream, which writes its last partial chunk, and continues on the chunk-aware
+        /// stream over the same file and header.
+        /// </summary>
+        private void SwitchToRandomAccess()
+        {
+            _sequentialEncryptingStream?.Dispose();
+            _sequentialEncryptingStream = null;
+            DisposeDecryptingStream();
+            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(_parent.GetUnderlyingStream(UnderlyingHandle), existingHeader: null, leaveOpen: true);
+        }
+
+        private void DisposeDecryptingStream()
+        {
+            _decryptingStream?.Dispose();
+            _decryptingStream = null;
         }
 
         public void Dispose()
         {
             if (!_disposed)
             {
-                // Dispose both crypto streams if they exist
-                _encryptingStream?.Dispose();
+                _sequentialEncryptingStream?.Dispose();
+                _randomAccessStream?.Dispose();
                 _decryptingStream?.Dispose();
-                
+                _streamLock.Dispose();
+
                 if (_gcHandle.IsAllocated)
                     _gcHandle.Free();
-                    
+
                 _disposed = true;
             }
         }
     }
-} 
+}

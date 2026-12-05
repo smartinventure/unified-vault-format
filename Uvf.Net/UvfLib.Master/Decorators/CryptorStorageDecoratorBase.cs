@@ -69,8 +69,15 @@ namespace UvfLib.Master.Decorators
                 var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
                 string physicalPath = pathResult.StoragePath;
                 
-                // 2. Open underlying file handle
-                var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, flags, cancellationToken);
+                // 2. Open underlying file handle. Writing into an existing file needs its header and the
+                // chunks around the change, so a write-only handle is opened read-write below. Append is
+                // handled by CryptoHandle, which positions every write itself.
+                var underlyingFlags = flags & ~OpenFlags.Append;
+                if ((underlyingFlags & OpenFlags.AccessMode) == OpenFlags.WriteOnly)
+                {
+                    underlyingFlags = (underlyingFlags & ~OpenFlags.AccessMode) | OpenFlags.ReadWrite;
+                }
+                var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, underlyingFlags, cancellationToken);
                 
                 // 3. Create our handle wrapper (no crypto streams yet - created lazily)
                 var cryptoHandle = new CryptoHandle(virtualPath, physicalPath, underlyingHandle, _vault, flags, this);
@@ -166,46 +173,17 @@ namespace UvfLib.Master.Decorators
 
             var cryptoHandle = GetCryptoHandle(fileHandle);
 
-            // Lazy creation of decrypting stream
-            var decryptingStream = await cryptoHandle.GetDecryptingStreamAsync(cancellationToken);
-
-            // Use the decrypting stream
-            if (decryptingStream.CanSeek)
-            {
-                decryptingStream.Seek(offset, SeekOrigin.Begin);
-            }
-
-            // Read decrypted data
             byte[] managedBuffer = new byte[size];
-            int bytesRead = await decryptingStream.ReadAsync(managedBuffer, 0, (int)size, cancellationToken);
+            int bytesRead = await cryptoHandle.ReadAsync(offset, managedBuffer, cancellationToken);
 
             // Copy to unmanaged buffer (only the bytes actually read)
             Marshal.Copy(managedBuffer, 0, buffer, bytesRead);
             return bytesRead;
         }
 
-        public virtual async Task<int> ReadAsync(string path, IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default)
+        public virtual Task<int> ReadAsync(string path, IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(CryptorStorageDecoratorBase));
-
-            var cryptoHandle = GetCryptoHandle(fileHandle);
-
-            // Lazy creation of decrypting stream
-            var decryptingStream = await cryptoHandle.GetDecryptingStreamAsync(cancellationToken);
-
-            // Use the decrypting stream
-            if (decryptingStream.CanSeek)
-            {
-                decryptingStream.Seek(offset, SeekOrigin.Begin);
-            }
-
-            // Read decrypted data
-            byte[] managedBuffer = new byte[size];
-            int bytesRead = await decryptingStream.ReadAsync(managedBuffer, 0, (int)size, cancellationToken);
-
-            // Copy to unmanaged buffer (only the bytes actually read)
-            Marshal.Copy(managedBuffer, 0, buffer, bytesRead);
-            return bytesRead;
+            return ReadAsync(fileHandle, offset, size, buffer, cancellationToken);
         }
 
         public virtual async Task<int> WriteAsync(IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default)
@@ -214,46 +192,17 @@ namespace UvfLib.Master.Decorators
 
             var cryptoHandle = GetCryptoHandle(fileHandle);
 
-            // Lazy creation of encrypting stream
-            var encryptingStream = await cryptoHandle.GetEncryptingStreamAsync(cancellationToken);
-
-            // Use the encrypting stream
-            if (encryptingStream.CanSeek)
-            {
-                encryptingStream.Seek(offset, SeekOrigin.Begin);
-            }
-
             // Copy from unmanaged buffer
             byte[] managedBuffer = new byte[size];
             Marshal.Copy(buffer, managedBuffer, 0, (int)size);
 
-            // Write encrypted data
-            await encryptingStream.WriteAsync(managedBuffer, 0, (int)size, cancellationToken);
+            await cryptoHandle.WriteAsync(offset, managedBuffer, cancellationToken);
             return (int)size;
         }
 
-        public virtual async Task<int> WriteAsync(string path, IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default)
+        public virtual Task<int> WriteAsync(string path, IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(CryptorStorageDecoratorBase));
-
-            var cryptoHandle = GetCryptoHandle(fileHandle);
-
-            // Lazy creation of encrypting stream
-            var encryptingStream = await cryptoHandle.GetEncryptingStreamAsync(cancellationToken);
-
-            // Use the encrypting stream
-            if (encryptingStream.CanSeek)
-            {
-                encryptingStream.Seek(offset, SeekOrigin.Begin);
-            }
-
-            // Copy from unmanaged buffer
-            byte[] managedBuffer = new byte[size];
-            Marshal.Copy(buffer, managedBuffer, 0, (int)size);
-
-            // Write encrypted data
-            await encryptingStream.WriteAsync(managedBuffer, 0, (int)size, cancellationToken);
-            return (int)size;
+            return WriteAsync(fileHandle, offset, size, buffer, cancellationToken);
         }
 
         // Path-based read/write - not implemented as we use handle-based operations
@@ -500,31 +449,21 @@ namespace UvfLib.Master.Decorators
                     await _underlyingStorage.CreateDirectoryAsync(physicalParentDir, cancellationToken);
                 }
                 
-                // 4. Open underlying file handle - use ReadWrite if file exists for random access support
+                // 4. Open underlying file handle. The chunk-aware stream keeps an existing file and needs read
+                // access to its header and chunks. The sequential stream replaces the file, as File.Create does:
+                // leftover chunks of a longer old file would stay behind under a different file key.
                 bool physicalFileExists = await _underlyingStorage.FileExistsAsync(physicalPath, cancellationToken);
-                OpenFlags underlyingFlags = physicalFileExists 
-                    ? OpenFlags.ReadWrite  // Need read access for existing chunks in random writes
-                    : OpenFlags.Create | OpenFlags.WriteOnly;  // Pure write for new files
+                OpenFlags underlyingFlags = requestRandomWrite && physicalFileExists
+                    ? OpenFlags.ReadWrite
+                    : OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate;
                 var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, underlyingFlags, cancellationToken);
                 
                 // 5. Get underlying stream and wrap with encryption
                 var underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
                 
-                // Choose encryption mode based on requestRandomWrite parameter
-                if (requestRandomWrite)
-                {
-                    // Use chunk-aware stream for random write support (higher overhead)
-                    return physicalFileExists 
-                        ? _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: false)
-                        : _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: false);
-                }
-                else
-                {
-                    // Use regular sequential encryption stream (better performance)
-                    return physicalFileExists 
-                        ? _vault.GetEncryptingStreamWithExistingHeader(underlyingStream, leaveOpen: false)
-                        : _vault.GetEncryptingStream(underlyingStream, leaveOpen: false);
-                }
+                return requestRandomWrite
+                    ? _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: false)
+                    : _vault.GetEncryptingStream(underlyingStream, leaveOpen: false);
             }
             catch (Exception ex)
             {
@@ -790,30 +729,7 @@ namespace UvfLib.Master.Decorators
 
         #region Helper Methods
 
-        internal async Task<Stream> CreateCryptoStreamAsync(IntPtr underlyingHandle, FileAccess fileAccess, string virtualPath, string physicalPath, CancellationToken cancellationToken)
-        {
-            // Get the actual stream from the underlying storage handle
-            Stream underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
-            
-            if (underlyingStream == null)
-            {
-                throw new InvalidOperationException($"Could not get stream from underlying storage handle");
-            }
-            
-            // Wrap the underlying stream with encryption/decryption. leaveOpen:true is REQUIRED here:
-            // the underlying Stream belongs to the underlying storage's file handle, which CloseAsync
-            // closes explicitly. If the crypto stream also closed it (leaveOpen:false), CloseAsync would
-            // hit an already-disposed stream (ObjectDisposedException). Disposing the encrypting stream
-            // still flushes its final ciphertext chunk + header to the underlying stream first.
-            if (fileAccess == FileAccess.Read)
-            {
-                return _vault.GetDecryptingStream(underlyingStream, leaveOpen: true);
-            }
-            else
-            {
-                return _vault.GetEncryptingStream(underlyingStream, leaveOpen: true);
-            }
-        }
+        internal Stream GetUnderlyingStream(IntPtr underlyingHandle) => GetStreamFromUnderlyingHandle(underlyingHandle);
 
         private Stream GetStreamFromUnderlyingHandle(IntPtr underlyingHandle)
         {

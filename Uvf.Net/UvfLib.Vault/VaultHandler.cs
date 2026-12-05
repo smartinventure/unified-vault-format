@@ -900,28 +900,20 @@ namespace UvfLib.Vault
             }
             else if (outputStream.CanSeek && outputStream.Length > 0)
             {
-                // Try to read existing header from the stream
+                // The existing chunks are encrypted under this header's content key. A header that cannot be
+                // read must fail the open: a new header would make every existing chunk unreadable.
                 long originalPosition = outputStream.Position;
                 outputStream.Position = 0;
-                
+
                 try
                 {
                     byte[] encryptedHeader = new byte[UvfLib.Core.V3.FileHeaderImpl.SIZE];
-                    int bytesRead = outputStream.Read(encryptedHeader, 0, encryptedHeader.Length);
-                    if (bytesRead == encryptedHeader.Length)
-                    {
-                        fileHeader = _cryptor.FileHeaderCryptor().DecryptHeader(encryptedHeader);
-                    }
-                    else
-                    {
-                        // Not enough data for a header, create new one
-                        fileHeader = _cryptor.FileHeaderCryptor().Create();
-                    }
+                    outputStream.ReadExactly(encryptedHeader, 0, encryptedHeader.Length);
+                    fileHeader = _cryptor.FileHeaderCryptor().DecryptHeader(encryptedHeader);
                 }
-                catch
+                catch (EndOfStreamException ex)
                 {
-                    // If header reading fails, create a new one
-                    fileHeader = _cryptor.FileHeaderCryptor().Create();
+                    throw new InvalidOperationException("Stream ended before header could be fully read.", ex);
                 }
                 finally
                 {

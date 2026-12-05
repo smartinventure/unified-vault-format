@@ -10,6 +10,8 @@ namespace UvfLib.Vault.VaultHelpers
     /// </summary>
     internal class RandomWriteEncryptingStream : Stream
     {
+        private const int CleartextChunkSize = 32 * 1024;
+
         private readonly ChunkManager _chunkManager;
         private readonly Stream _underlyingStream;
         private readonly ICryptor _cryptor;
@@ -85,6 +87,10 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 Memory<byte> encryptedHeaderMemory = _cryptor.FileHeaderCryptor().EncryptHeader(_fileHeader);
                 byte[] encryptedHeaderBytes = encryptedHeaderMemory.ToArray();
+                if (_underlyingStream.CanSeek)
+                {
+                    _underlyingStream.Position = 0;
+                }
                 _underlyingStream.Write(encryptedHeaderBytes, 0, encryptedHeaderBytes.Length);
                 _headerWritten = true;
             }
@@ -102,6 +108,10 @@ namespace UvfLib.Vault.VaultHelpers
             // Ensure header is written before any data
             EnsureHeaderWritten();
 
+            // Chunks must stay contiguous: every chunk before the last one is full, so a write past the end
+            // first fills the gap with zeros, as a sparse write on a plain file reads back.
+            FillGapWithZeros();
+
             // Use ChunkManager to handle the write across potentially multiple chunks
             _chunkManager.WriteAt(_virtualPosition, buffer, offset, count);
             
@@ -111,6 +121,23 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 _virtualLength = _virtualPosition;
             }
+        }
+
+        private void FillGapWithZeros()
+        {
+            if (_virtualPosition <= _virtualLength)
+                return;
+
+            byte[] zeros = new byte[CleartextChunkSize];
+            long gapPosition = _virtualLength;
+            while (gapPosition < _virtualPosition)
+            {
+                int count = (int)Math.Min(zeros.Length - (gapPosition % CleartextChunkSize), _virtualPosition - gapPosition);
+                _chunkManager.WriteAt(gapPosition, zeros, 0, count);
+                gapPosition += count;
+            }
+
+            _virtualLength = _virtualPosition;
         }
 
         public override void Flush()
