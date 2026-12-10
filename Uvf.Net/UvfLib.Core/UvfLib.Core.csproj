@@ -25,9 +25,9 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     
     <!-- Version Information -->
-    <AssemblyVersion>1.0.9.0</AssemblyVersion>
-    <FileVersion>1.0.9.0</FileVersion>
-    <Version>1.0.9</Version>
+    <AssemblyVersion>1.0.10.0</AssemblyVersion>
+    <FileVersion>1.0.10.0</FileVersion>
+    <Version>1.0.10</Version>
     
     <!-- Build Configuration -->
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
@@ -47,6 +47,8 @@
     <None Include="README.md" Pack="true" PackagePath="\" />
     <None Include="Recovery\RecoveryWords.LICENSE.txt" Pack="true" PackagePath="\" />
     <EmbeddedResource Include="Recovery\RecoveryWords.english.txt" LogicalName="UvfLib.Core.Recovery.RecoveryWords.english.txt" />
+    <None Include="Recovery\CryptomatorRecoveryWords.LICENSE.txt" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="Recovery\CryptomatorRecoveryWords.english.txt" LogicalName="UvfLib.Core.Recovery.CryptomatorRecoveryWords.english.txt" />
   </ItemGroup>
 
   <ItemGroup>

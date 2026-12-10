@@ -48,27 +48,33 @@ namespace UvfLib.Vault.VaultHelpers
                     // Clear temporary string from memory (best effort)
                     passwordString = null;
                 }
-                
-                // Create a Cryptomator-compatible object with ONLY the fields Cryptomator expects
-                // This excludes all UVF-specific fields that cause Cryptomator to reject the file
-                var cryptomatorMasterkey = new CryptomatorMasterkeyFile
-                {
-                    Version = masterkeyFile.Version,
-                    ScryptSalt = Convert.ToBase64String(masterkeyFile.ScryptSalt!),
-                    ScryptCostParam = masterkeyFile.ScryptCostParam,
-                    ScryptBlockSize = masterkeyFile.ScryptBlockSize,
-                    PrimaryMasterKey = Convert.ToBase64String(masterkeyFile.EncMasterKey!),
-                    HmacMasterKey = Convert.ToBase64String(masterkeyFile.MacMasterKey!),
-                    VersionMac = Convert.ToBase64String(masterkeyFile.VersionMac!)
-                };
 
-                // Serialize with indented formatting to match Cryptomator's format
-                return JsonSerializer.SerializeToUtf8Bytes(cryptomatorMasterkey, UvfLib.Core.Common.UvfJsonContext.Default.CryptomatorMasterkeyFile);
+                return SerializeForCryptomator(masterkeyFile);
             }
             catch (Exception ex)
             {
                 throw new CryptoException("Failed to create Cryptomator V8 vault file content", ex);
             }
+        }
+
+        /// <summary>
+        /// Writes a masterkey file with only the fields Cryptomator expects; it rejects files that
+        /// carry the UVF-specific fields as well.
+        /// </summary>
+        public static byte[] SerializeForCryptomator(MasterkeyFile masterkeyFile)
+        {
+            var cryptomatorMasterkey = new CryptomatorMasterkeyFile
+            {
+                Version = masterkeyFile.Version,
+                ScryptSalt = Convert.ToBase64String(masterkeyFile.ScryptSalt!),
+                ScryptCostParam = masterkeyFile.ScryptCostParam,
+                ScryptBlockSize = masterkeyFile.ScryptBlockSize,
+                PrimaryMasterKey = Convert.ToBase64String(masterkeyFile.EncMasterKey!),
+                HmacMasterKey = Convert.ToBase64String(masterkeyFile.MacMasterKey!),
+                VersionMac = Convert.ToBase64String(masterkeyFile.VersionMac!)
+            };
+
+            return JsonSerializer.SerializeToUtf8Bytes(cryptomatorMasterkey, UvfLib.Core.Common.UvfJsonContext.Default.CryptomatorMasterkeyFile);
         }
 
         /// <summary>

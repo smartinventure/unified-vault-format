@@ -104,12 +104,77 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
-        public async Task CreateRecoveryKeyAsync_CryptomatorVault_ThrowsNotSupported()
+        public async Task RecoverCryptomatorVaultAsync_MasterkeyFileDeleted_OpensWithNewPasswordAndReadsFiles()
         {
             using var storage = await CreateMemoryStorageAsync();
-            using VaultManager vault = await VaultManager.CreateCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot);
+            string recoveryKey;
+            using (VaultManager vault = await VaultManager.CreateCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot))
+            {
+                await WriteAllAsync(vault.EncryptingStorage, "/report.txt", "quarterly numbers");
+                recoveryKey = await vault.CreateRecoveryKeyAsync(Password.ToCharArray());
+            }
 
-            await Assert.ThrowsExceptionAsync<NotSupportedException>(() => vault.CreateRecoveryKeyAsync(Password.ToCharArray()));
+            await storage.DeleteAsync("/" + VaultManager.CryptomatorMasterkeyFileName);
+            await VaultManager.RecoverCryptomatorVaultAsync(storage, VaultManager.StorageRoot, recoveryKey, NewPassword.ToCharArray());
+
+            Assert.AreEqual(UvfLib.Core.Recovery.CryptomatorRecoveryKey.WordCount, recoveryKey.Split(' ').Length);
+            using VaultManager recovered = await VaultManager.LoadCryptomatorVaultAsync(storage, NewPassword.ToCharArray(), VaultManager.StorageRoot);
+            Assert.AreEqual("quarterly numbers", await ReadAllAsync(recovered.EncryptingStorage, "/report.txt"));
+        }
+
+        [TestMethod]
+        public async Task RecoverCryptomatorVaultAsync_ForgottenPassword_KeepsOldKeyFileAsBackup()
+        {
+            using var storage = await CreateMemoryStorageAsync();
+            using (await VaultManager.CreateCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            string recoveryKey = await VaultManager.CreateRecoveryKeyAsync(storage, VaultManager.StorageRoot, Password.ToCharArray());
+
+            await VaultManager.RecoverCryptomatorVaultAsync(storage, VaultManager.StorageRoot, recoveryKey, NewPassword.ToCharArray());
+
+            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+                () => VaultManager.LoadCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot));
+            using (await VaultManager.LoadCryptomatorVaultAsync(storage, NewPassword.ToCharArray(), VaultManager.StorageRoot)) { }
+            var names = (await storage.ReadDirAsync("/")).Select(e => Path.GetFileName(e.Filename)).ToList();
+            Assert.AreEqual(1, names.Count(name => name.StartsWith(VaultManager.CryptomatorMasterkeyFileName + ".", StringComparison.Ordinal) && name.EndsWith(".bak", StringComparison.Ordinal)));
+        }
+
+        [TestMethod]
+        public async Task RecoverCryptomatorVaultAsync_KeyOfAnotherVault_ThrowsAndLeavesMasterkeyAlone()
+        {
+            using var storage = await CreateMemoryStorageAsync();
+            using var otherStorage = await CreateMemoryStorageAsync();
+            using (await VaultManager.CreateCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            using (await VaultManager.CreateCryptomatorVaultAsync(otherStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            string otherKey = await VaultManager.CreateCryptomatorRecoveryKeyAsync(otherStorage, VaultManager.StorageRoot, Password.ToCharArray());
+
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(
+                () => VaultManager.RecoverCryptomatorVaultAsync(storage, VaultManager.StorageRoot, otherKey, NewPassword.ToCharArray()));
+
+            using VaultManager stillOriginal = await VaultManager.LoadCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot);
+            Assert.IsNotNull(stillOriginal.EncryptingStorage);
+        }
+
+        [TestMethod]
+        public async Task CreateRecoveryKeyAsync_WrongPassword_ThrowsUnauthorizedForBothFormats()
+        {
+            using var uvfStorage = await CreateMemoryStorageAsync();
+            using var cryptomatorStorage = await CreateMemoryStorageAsync();
+            using (await VaultManager.CreateMultiUserUvfVaultAsync(uvfStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            using (await VaultManager.CreateCryptomatorVaultAsync(cryptomatorStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+
+            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+                () => VaultManager.CreateRecoveryKeyAsync(uvfStorage, VaultManager.StorageRoot, NewPassword.ToCharArray()));
+            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+                () => VaultManager.CreateRecoveryKeyAsync(cryptomatorStorage, VaultManager.StorageRoot, NewPassword.ToCharArray()));
+        }
+
+        [TestMethod]
+        public async Task CreateRecoveryKeyAsync_NoVault_ThrowsFileNotFound()
+        {
+            using var storage = await CreateMemoryStorageAsync();
+
+            await Assert.ThrowsExceptionAsync<FileNotFoundException>(
+                () => VaultManager.CreateRecoveryKeyAsync(storage, VaultManager.StorageRoot, Password.ToCharArray()));
         }
 
         [TestMethod]

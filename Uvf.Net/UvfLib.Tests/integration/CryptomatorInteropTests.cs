@@ -47,6 +47,52 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        [TestMethod]
+        public async Task RecoverCryptomatorVaultAsync_CopyOfRealCryptomatorVault_RecoversAndReadsFiles()
+        {
+            string? vaultDir = FindTestVaultDir();
+            if (vaultDir == null) { Assert.Inconclusive("Real Cryptomator test vault not found (Demo/_test-cryptomator-vault)."); return; }
+            string origDir = Path.Combine(Directory.GetParent(vaultDir)!.FullName, "original-files");
+            string copyDir = Path.Combine(Path.GetTempPath(), $"cryptomator-recovery-{Guid.NewGuid():N}");
+            CopyDirectory(vaultDir, copyDir);
+            try
+            {
+                IStorage storage = await StorageFactory.CreateInitializedLocalStorageAsync(copyDir);
+                try
+                {
+                    string recoveryKey = await VaultManager.CreateRecoveryKeyAsync(storage, VaultManager.StorageRoot, "smartinventure".ToCharArray());
+                    await storage.DeleteAsync("/" + VaultManager.CryptomatorMasterkeyFileName);
+                    await VaultManager.RecoverCryptomatorVaultAsync(storage, VaultManager.StorageRoot, recoveryKey, "a-new-password".ToCharArray());
+                }
+                finally
+                {
+                    (storage as IDisposable)?.Dispose();
+                }
+
+                using VaultManager vault = await VaultManager.LoadCryptomatorVaultAsync(copyDir, "a-new-password".ToCharArray());
+                byte[] want = await File.ReadAllBytesAsync(Path.Combine(origDir, "Perfect-albums.txt"));
+                CollectionAssert.AreEqual(want, await ReadAllAsync(vault.EncryptingStorage, "/Perfect-albums.txt"));
+            }
+            finally
+            {
+                try { Directory.Delete(copyDir, recursive: true); } catch (IOException) { /* best effort */ }
+            }
+        }
+
+        private static void CopyDirectory(string source, string destination)
+        {
+            foreach (string directory in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
+            {
+                Directory.CreateDirectory(directory.Replace(source, destination, StringComparison.Ordinal));
+            }
+
+            Directory.CreateDirectory(destination);
+            foreach (string file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+            {
+                File.Copy(file, file.Replace(source, destination, StringComparison.Ordinal));
+            }
+        }
+
         private static string? FindTestVaultDir()
         {
             for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)

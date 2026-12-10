@@ -25,7 +25,7 @@ namespace UvfLib.Master
         /// Builds the document text.
         /// </summary>
         /// <param name="vaultName">A name the user recognizes the vault by</param>
-        /// <param name="recoveryKey">The recovery key words from <see cref="VaultManager.CreateUvfRecoveryKeyAsync"/></param>
+        /// <param name="recoveryKey">The recovery key words from <see cref="VaultManager.CreateRecoveryKeyAsync(StorageLib.Abstractions.IStorage, string, char[], CancellationToken)"/></param>
         /// <param name="createdAt">When the key was created</param>
         public static string Create(string vaultName, string recoveryKey, DateTimeOffset createdAt)
         {
@@ -41,9 +41,10 @@ namespace UvfLib.Master
             text.Append("Created ").Append(createdAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Append(LineBreak).Append(LineBreak);
             text.Append("Keep this key in a safe place, for example printed in a drawer or in a password manager.").Append(LineBreak);
             text.Append("- With it you can open the vault again and choose a new password if you forget the password").Append(LineBreak);
-            text.Append("  or if the vault's key file (vault.uvf) is damaged or deleted.").Append(LineBreak);
+            text.Append("  or if the vault's key file (vault.uvf or masterkey.cryptomator) is damaged or deleted.").Append(LineBreak);
             text.Append("- Anyone who has this key can read the files in the vault. Do not store it next to the vault.").Append(LineBreak);
-            text.Append("- If the vault's key is rotated, create a new recovery key; this one does not cover newer files.").Append(LineBreak).Append(LineBreak);
+            text.Append("- If the vault's key is rotated, create a new recovery key; this one does not cover newer files.").Append(LineBreak);
+            text.Append("- The key of a Cryptomator vault also works in Cryptomator's \"Recover vault\".").Append(LineBreak).Append(LineBreak);
 
             for (int i = 0; i < words.Length; i++)
             {

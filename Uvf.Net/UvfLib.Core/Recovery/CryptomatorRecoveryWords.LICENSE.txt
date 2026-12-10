@@ -1,0 +1,12 @@
+CryptomatorRecoveryWords.english.txt is the word list of Cryptomator's recovery keys
+(https://github.com/cryptomator/cryptomator/blob/develop/src/main/resources/i18n/4096words_en.txt,
+added in commit a6672ddb, SHA-256 A66B733E516289FBE2A0F9382D450965EDF4C9657A596035D34D1AE8A01CE175).
+
+The list has to be exactly this one, word for word and in this order, so that recovery keys
+created here can be used in Cryptomator's "Recover vault" and keys created by Cryptomator can be
+used here.
+
+Source: Cryptomator, Copyright (c) Skymatic GmbH, licensed under the GNU General Public License
+version 3 (https://github.com/cryptomator/cryptomator/blob/develop/LICENSE.txt).
+According to its commit, the list was derived from the "Oxford 5000" word list: words of 2 to 8
+lowercase letters, sorted by length, the first 4096.
