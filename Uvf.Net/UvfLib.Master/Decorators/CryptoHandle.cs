@@ -27,6 +27,7 @@ namespace UvfLib.Master.Decorators
         private Stream? _sequentialEncryptingStream;
         private Stream? _randomAccessStream;
         private Stream? _decryptingStream;
+        private Stream? _underlyingStream;
 
         private GCHandle _gcHandle;
         private bool _disposed = false;
@@ -131,7 +132,7 @@ namespace UvfLib.Master.Decorators
                 return _randomAccessStream;
             }
 
-            _decryptingStream ??= _vault.GetDecryptingStream(_parent.GetUnderlyingStream(UnderlyingHandle), leaveOpen: true);
+            _decryptingStream ??= _vault.GetDecryptingStream(GetUnderlyingStream(), leaveOpen: true);
             return _decryptingStream;
         }
 
@@ -154,7 +155,7 @@ namespace UvfLib.Master.Decorators
             }
 
             DisposeDecryptingStream();
-            Stream underlyingStream = _parent.GetUnderlyingStream(UnderlyingHandle);
+            Stream underlyingStream = GetUnderlyingStream();
             if (underlyingStream.Length == 0 && (offset == 0 || IsAppendMode))
             {
                 underlyingStream.Position = 0;
@@ -175,8 +176,10 @@ namespace UvfLib.Master.Decorators
             _sequentialEncryptingStream?.Dispose();
             _sequentialEncryptingStream = null;
             DisposeDecryptingStream();
-            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(_parent.GetUnderlyingStream(UnderlyingHandle), existingHeader: null, leaveOpen: true);
+            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(GetUnderlyingStream(), existingHeader: null, leaveOpen: true);
         }
+
+        private Stream GetUnderlyingStream() => _underlyingStream ??= _parent.GetUnderlyingStream(PhysicalPath, UnderlyingHandle);
 
         private void DisposeDecryptingStream()
         {

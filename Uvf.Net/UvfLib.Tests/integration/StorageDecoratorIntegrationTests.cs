@@ -47,8 +47,8 @@ namespace UvfLib.Tests.integration
             {
                 var storage = await UvfLib.Master.StorageFactory.CreateInitializedLocalStorageAsync(vaultDir);
                 vm = kind == VaultFormatKind.Cryptomator
-                    ? await VaultManager.CreateCryptomatorVaultAsync(storage, password, vaultDir, ownsStorage: true)
-                    : await VaultManager.CreateMultiUserUvfVaultAsync(storage, password, vaultDir, encryptFilenames: true, kdfParams: null, ownsStorage: true);
+                    ? await VaultManager.CreateCryptomatorVaultAsync(storage, password, VaultManager.StorageRoot, ownsStorage: true)
+                    : await VaultManager.CreateMultiUserUvfVaultAsync(storage, password, VaultManager.StorageRoot, encryptFilenames: true, kdfParams: null, ownsStorage: true);
 
                 IStorage enc = vm.EncryptingStorage;
 

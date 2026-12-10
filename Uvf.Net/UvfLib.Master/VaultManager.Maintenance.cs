@@ -30,10 +30,35 @@ namespace UvfLib.Master
             if (string.IsNullOrEmpty(backupPath))
                 throw new ArgumentNullException(nameof(backupPath));
             
-            if (string.IsNullOrEmpty(_vaultBasePath))
+            if (string.IsNullOrEmpty(_vaultBasePath) || _baseStorage == null)
                 throw new InvalidOperationException("Vault is not initialized or has no base path");
 
-            return await BackupVaultFilesAsync(_vaultBasePath, backupPath, overwriteExisting);
+            string[] fileNames = _vaultFormat == VaultFormat.UvfV3
+                ? new[] { UvfVaultFileName }
+                : new[] { CryptomatorMasterkeyFileName, CryptomatorVaultConfigFileName };
+            var vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
+            Directory.CreateDirectory(backupPath);
+
+            var backedUpFiles = new List<string>();
+            foreach (string fileName in fileNames)
+            {
+                if (fileName == CryptomatorVaultConfigFileName && !await vaultFiles.ExistsAsync(fileName).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                string destinationFilePath = Path.Combine(backupPath, fileName);
+                if (File.Exists(destinationFilePath) && !overwriteExisting)
+                {
+                    throw new IOException($"Backup file already exists and overwrite is disabled: {destinationFilePath}");
+                }
+
+                byte[] content = await vaultFiles.ReadAllBytesAsync(fileName).ConfigureAwait(false);
+                await File.WriteAllBytesAsync(destinationFilePath, content).ConfigureAwait(false);
+                backedUpFiles.Add(destinationFilePath);
+            }
+
+            return backedUpFiles.ToArray();
         }
 
         /// <summary>

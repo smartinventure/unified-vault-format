@@ -499,18 +499,26 @@ namespace UvfLib.Vault
         {
             if (string.IsNullOrEmpty(vaultDirectory)) throw new ArgumentNullException(nameof(vaultDirectory));
             
-            // Create the directory if it doesn't exist
             Directory.CreateDirectory(vaultDirectory);
-            
-            // Create masterkey.cryptomator first
-            string masterkeyPath = Path.Combine(vaultDirectory, "masterkey.cryptomator");
+
+            var (masterkeyContent, vaultConfigContent) = CreateNewCryptomatorV8VaultFiles(passwordBytes, pepper);
+            File.WriteAllBytes(Path.Combine(vaultDirectory, "masterkey.cryptomator"), masterkeyContent);
+            File.WriteAllBytes(Path.Combine(vaultDirectory, "vault.cryptomator"), vaultConfigContent);
+        }
+
+        /// <summary>
+        /// Creates the content of both files of a new Cryptomator V8 vault without writing them, so the
+        /// caller can store them on any backend: <c>masterkey.cryptomator</c> and the signed
+        /// <c>vault.cryptomator</c>.
+        /// </summary>
+        /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
+        /// <param name="pepper">Optional pepper to use during key derivation. If null, an empty pepper is used.</param>
+        public static (byte[] Masterkey, byte[] VaultConfig) CreateNewCryptomatorV8VaultFiles(byte[] passwordBytes, byte[]? pepper = null)
+        {
+            ArgumentNullException.ThrowIfNull(passwordBytes);
             byte[] masterkeyContent = CreateNewCryptomatorV8VaultFileContent(passwordBytes, pepper);
-            File.WriteAllBytes(masterkeyPath, masterkeyContent);
-            
-            // Create vault.cryptomator with proper HMAC-SHA256 signature using the hmacMasterKey from the JSON file
-            string vaultConfigPath = Path.Combine(vaultDirectory, "vault.cryptomator");
             byte[] vaultConfigContent = CreateNewCryptomatorV8VaultConfigContentSigned(masterkeyContent, passwordBytes);
-            File.WriteAllBytes(vaultConfigPath, vaultConfigContent);
+            return (masterkeyContent, vaultConfigContent);
         }
 
         // --- Instance Methods for Operations ---

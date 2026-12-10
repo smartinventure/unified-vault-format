@@ -51,9 +51,9 @@ namespace UvfLib.Master
         /// </summary>
         public static async Task<VaultManager> LoadUvfVaultWithKeyAsync(string vaultPath, System.Security.Cryptography.ECDiffieHellman privateKey, string? userId = null)
         {
-            var storage = await StorageFactory.CreateInitializedLocalStorageAsync("/");
+            var storage = await OpenLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
             var manager = new VaultManager();
-            await manager.InitializeExistingUvfVaultWithKeyAsync(storage, privateKey, vaultPath, userId, ownsStorage: true);
+            await manager.InitializeExistingUvfVaultWithKeyAsync(storage, privateKey, StorageRoot, userId, ownsStorage: true).ConfigureAwait(false);
             return manager;
         }
 
@@ -120,11 +120,9 @@ namespace UvfLib.Master
 
             try
             {
-                string vaultFilePath = Path.Combine(_vaultBasePath, "vault.uvf");
-                if (!System.IO.File.Exists(vaultFilePath))
-                    throw new FileNotFoundException($"UVF vault file not found: {vaultFilePath}");
-
-                string jwe = await System.IO.File.ReadAllTextAsync(vaultFilePath);
+                byte[] vaultFileContent = await new Common.VaultFileStore(_baseStorage, _vaultBasePath)
+                    .ReadAllBytesAsync(UvfVaultFileName).ConfigureAwait(false);
+                string jwe = System.Text.Encoding.UTF8.GetString(vaultFileContent);
                 var payload = UvfLib.Core.Jwe.MultiUserJweVaultManager.LoadMultiUserVaultWithKey(jwe, privateKey, userId);
                 bool encryptFilenames = payload.Config?.EncryptFilenames ?? true;
 

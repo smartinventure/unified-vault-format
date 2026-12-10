@@ -213,8 +213,8 @@ namespace UvfLib.Master
         /// </summary>
         public static async Task<VaultManager> CreateCryptomatorVaultAsync(string vaultPath, char[] password)
         {
-            var storage = await StorageFactory.CreateInitializedLocalStorageAsync("/");
-            return await CreateCryptomatorVaultAsync(storage, password, vaultPath, ownsStorage: true);
+            var storage = await CreateLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
+            return await CreateCryptomatorVaultAsync(storage, password, StorageRoot, ownsStorage: true).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -222,12 +222,14 @@ namespace UvfLib.Master
         /// </summary>
         public static async Task<VaultManager> LoadCryptomatorVaultAsync(string vaultPath, char[] password)
         {
-            var storage = await StorageFactory.CreateInitializedLocalStorageAsync("/");
-            return await LoadCryptomatorVaultAsync(storage, password, vaultPath, ownsStorage: true);
+            var storage = await OpenLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
+            return await LoadCryptomatorVaultAsync(storage, password, StorageRoot, ownsStorage: true).ConfigureAwait(false);
         }
 
         /// <summary>
-        /// Creates a new Cryptomator V8 vault using the provided storage connector
+        /// Creates a new Cryptomator V8 vault using the provided storage connector.
+        /// <paramref name="vaultBasePath"/> is the vault's folder inside <paramref name="storage"/>
+        /// (<c>"/"</c> for the storage root), not a path on this computer.
         /// </summary>
         public static async Task<VaultManager> CreateCryptomatorVaultAsync(IStorage storage, char[] password, string vaultBasePath, bool ownsStorage = false)
         {
@@ -237,7 +239,8 @@ namespace UvfLib.Master
         }
 
         /// <summary>
-        /// Loads an existing Cryptomator V8 vault using the provided storage connector
+        /// Loads an existing Cryptomator V8 vault using the provided storage connector.
+        /// <paramref name="vaultBasePath"/> is the vault's folder inside <paramref name="storage"/>.
         /// </summary>
         public static async Task<VaultManager> LoadCryptomatorVaultAsync(IStorage storage, char[] password, string vaultBasePath, bool ownsStorage = false)
         {
@@ -302,8 +305,8 @@ namespace UvfLib.Master
         /// <returns>VaultManager instance</returns>
         public static async Task<VaultManager> CreateMultiUserUvfVaultAsync(string vaultPath, char[] adminPassword, bool encryptFilenames = true, KeyDerivationParameters? kdfParams = null)
         {
-            var storage = await StorageFactory.CreateInitializedLocalStorageAsync("/");
-            return await CreateMultiUserUvfVaultAsync(storage, adminPassword, vaultPath, encryptFilenames, kdfParams, ownsStorage: true);
+            var storage = await CreateLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
+            return await CreateMultiUserUvfVaultAsync(storage, adminPassword, StorageRoot, encryptFilenames, kdfParams, ownsStorage: true).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -311,7 +314,7 @@ namespace UvfLib.Master
         /// </summary>
         /// <param name="storage">Storage connector</param>
         /// <param name="adminPassword">Admin password (char[])</param>
-        /// <param name="vaultBasePath">Base path for the vault</param>
+        /// <param name="vaultBasePath">The vault's folder inside <paramref name="storage"/> ("/" for its root), not a path on this computer</param>
         /// <param name="encryptFilenames">Whether to encrypt filenames</param>
         /// <param name="kdfParams">Key derivation parameters (optional, defaults to PBKDF2)</param>
         /// <param name="ownsStorage">Whether this manager owns the storage</param>
@@ -332,8 +335,8 @@ namespace UvfLib.Master
         /// <returns>VaultManager instance</returns>
         public static async Task<VaultManager> LoadMultiUserUvfVaultAsync(string vaultPath, char[] userPassword, string? userId = null)
         {
-            var storage = await StorageFactory.CreateInitializedLocalStorageAsync("/");
-            return await LoadMultiUserUvfVaultAsync(storage, userPassword, vaultPath, userId, ownsStorage: true);
+            var storage = await OpenLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
+            return await LoadMultiUserUvfVaultAsync(storage, userPassword, StorageRoot, userId, ownsStorage: true).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -341,7 +344,7 @@ namespace UvfLib.Master
         /// </summary>
         /// <param name="storage">Storage connector</param>
         /// <param name="userPassword">User password (char[])</param>
-        /// <param name="vaultBasePath">Base path for the vault</param>
+        /// <param name="vaultBasePath">The vault's folder inside <paramref name="storage"/> ("/" for its root), not a path on this computer</param>
         /// <param name="userId">Optional user ID hint</param>
         /// <param name="ownsStorage">Whether this manager owns the storage</param>
         /// <returns>VaultManager instance</returns>
@@ -401,17 +404,14 @@ namespace UvfLib.Master
 
             try
             {
-                // Create the vault directory if it doesn't exist
-                if (!Directory.Exists(_vaultBasePath))
-                {
-                    Directory.CreateDirectory(_vaultBasePath);
-                }
-
                 // TODO: Update VaultHandler to use char[] passwords
                 byte[] passwordBytes = System.Text.Encoding.UTF8.GetBytes(password);
                 try
                 {
-                    VaultHandler.CreateNewCryptomatorV8VaultComplete(_vaultBasePath, passwordBytes);
+                    var (masterkeyContent, vaultConfigContent) = VaultHandler.CreateNewCryptomatorV8VaultFiles(passwordBytes);
+                    var vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
+                    await vaultFiles.WriteAllBytesAsync(CryptomatorMasterkeyFileName, masterkeyContent).ConfigureAwait(false);
+                    await vaultFiles.WriteAllBytesAsync(CryptomatorVaultConfigFileName, vaultConfigContent).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -470,15 +470,8 @@ namespace UvfLib.Master
 
         private async Task LoadCryptomatorVaultInternalAsync(char[] password)
         {
-            // Load vault from masterkey file
-            string masterkeyFilePath = Path.Combine(_vaultBasePath!, "masterkey.cryptomator");
-
-            if (!File.Exists(masterkeyFilePath))
-            {
-                throw new FileNotFoundException($"Cryptomator masterkey file not found at: {masterkeyFilePath}");
-            }
-
-            byte[] masterkeyBytes = await File.ReadAllBytesAsync(masterkeyFilePath);
+            byte[] masterkeyBytes = await new Common.VaultFileStore(_baseStorage!, _vaultBasePath!)
+                .ReadAllBytesAsync(CryptomatorMasterkeyFileName).ConfigureAwait(false);
 
             try
             {
@@ -525,7 +518,7 @@ namespace UvfLib.Master
             string rootContentDir = Common.PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPath);
             if (!await _baseStorage.DirectoryExistsAsync(rootContentDir).ConfigureAwait(false))
             {
-                await _baseStorage.CreateDirectoryAsync(rootContentDir).ConfigureAwait(false);
+                await Common.StorageDirectory.CreateWithParentsAsync(_baseStorage, rootContentDir).ConfigureAwait(false);
             }
         }
 
@@ -612,20 +605,12 @@ namespace UvfLib.Master
                 string jweString = UvfLib.Core.Jwe.MultiUserJweVaultManager.CreateMultiUserVault(payload, userCredentials, adminPassword, kdfParams.ToInternal());
                 
                 byte[] vaultFileContent = System.Text.Encoding.UTF8.GetBytes(jweString);
-                
-                // Ensure vault directory exists
-                string vaultDirectoryPath = Path.GetDirectoryName(Path.Combine(_vaultBasePath, "vault.uvf"))!;
-                if (!string.IsNullOrEmpty(vaultDirectoryPath) && !Directory.Exists(vaultDirectoryPath))
-                {
-                    Directory.CreateDirectory(vaultDirectoryPath);
-                }
-
-                // Write vault file
-                string vaultFilePath = Path.Combine(_vaultBasePath, "vault.uvf");
-                await System.IO.File.WriteAllBytesAsync(vaultFilePath, vaultFileContent);
+                await new Common.VaultFileStore(_baseStorage, _vaultBasePath)
+                    .WriteAllBytesAsync(UvfVaultFileName, vaultFileContent).ConfigureAwait(false);
 
                 // Load the vault for use
-                await LoadMultiUserUvfVaultInternalAsync(adminPassword, encryptFilenames, null);
+                LoadMultiUserUvfVaultInternal(vaultFileContent, adminPassword, encryptFilenames, null);
+                await EnsureRootContentDirectoryAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -656,12 +641,8 @@ namespace UvfLib.Master
 
             try
             {
-                // Auto-detect filename encryption mode from vault file
-            string vaultFilePath = Path.Combine(_vaultBasePath, "vault.uvf");
-            if (!System.IO.File.Exists(vaultFilePath))
-                throw new FileNotFoundException($"UVF vault file not found: {vaultFilePath}");
-                
-            byte[] vaultFileContent = await System.IO.File.ReadAllBytesAsync(vaultFilePath);
+                byte[] vaultFileContent = await new Common.VaultFileStore(_baseStorage, _vaultBasePath)
+                    .ReadAllBytesAsync(UvfVaultFileName).ConfigureAwait(false);
                 byte[] userPasswordBytes = System.Text.Encoding.UTF8.GetBytes(userPassword);
                 bool encryptFilenames;
                 try
@@ -676,7 +657,8 @@ namespace UvfLib.Master
                 }
 
                 // Load the vault for use
-                await LoadMultiUserUvfVaultInternalAsync(userPassword, encryptFilenames, userId);
+                LoadMultiUserUvfVaultInternal(vaultFileContent, userPassword, encryptFilenames, userId);
+                await EnsureRootContentDirectoryAsync().ConfigureAwait(false);
                 _isOpen = true;
             }
             catch (Exception)
@@ -690,19 +672,10 @@ namespace UvfLib.Master
             }
         }
 
-        private async Task LoadMultiUserUvfVaultInternalAsync(char[] userPassword, bool encryptFilenames, string? userId)
+        private void LoadMultiUserUvfVaultInternal(byte[] vaultFileContent, char[] userPassword, bool encryptFilenames, string? userId)
         {
             try
             {
-                
-                // Load vault file content
-                string vaultFilePath = Path.Combine(_vaultBasePath, "vault.uvf");
-                
-                if (!System.IO.File.Exists(vaultFilePath))
-                    throw new FileNotFoundException($"UVF vault file not found: {vaultFilePath}");
-
-                byte[] vaultFileContent = await System.IO.File.ReadAllBytesAsync(vaultFilePath);
-                
                 string jweString = System.Text.Encoding.UTF8.GetString(vaultFileContent);
                 
                 // Load the multi-user vault payload first
@@ -877,6 +850,32 @@ namespace UvfLib.Master
         #endregion
 
         #region Private Implementation - Common
+
+        /// <summary>The vault path that means "the root of the storage".</summary>
+        public const string StorageRoot = "/";
+
+        /// <summary>The key file of a UVF vault.</summary>
+        public const string UvfVaultFileName = "vault.uvf";
+
+        /// <summary>The key file of a Cryptomator V8 vault.</summary>
+        public const string CryptomatorMasterkeyFileName = "masterkey.cryptomator";
+
+        /// <summary>The signed configuration file of a Cryptomator V8 vault.</summary>
+        public const string CryptomatorVaultConfigFileName = "vault.cryptomator";
+
+        private static async Task<IStorage> CreateLocalVaultFolderStorageAsync(string vaultPath)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(vaultPath);
+            string fullPath = Path.GetFullPath(vaultPath);
+            Directory.CreateDirectory(fullPath);
+            return await StorageFactory.CreateInitializedLocalStorageAsync(fullPath).ConfigureAwait(false);
+        }
+
+        private static async Task<IStorage> OpenLocalVaultFolderStorageAsync(string vaultPath)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(vaultPath);
+            return await StorageFactory.CreateInitializedLocalStorageAsync(Path.GetFullPath(vaultPath)).ConfigureAwait(false);
+        }
 
         private void EnsureOpen()
         {

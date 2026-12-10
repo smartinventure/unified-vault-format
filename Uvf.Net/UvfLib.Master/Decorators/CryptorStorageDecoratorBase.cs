@@ -157,7 +157,7 @@ namespace UvfLib.Master.Decorators
                     // Close underlying handle
                     if (cryptoHandle.UnderlyingHandle != IntPtr.Zero)
                     {
-                        await _underlyingStorage.CloseAsync(path, cryptoHandle.UnderlyingHandle, cancellationToken);
+                        await _underlyingStorage.CloseAsync(cryptoHandle.PhysicalPath, cryptoHandle.UnderlyingHandle, cancellationToken);
                     }
                 }
                 finally
@@ -396,7 +396,7 @@ namespace UvfLib.Master.Decorators
                 var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, OpenFlags.ReadOnly, cancellationToken);
                 
                 // 3. Get underlying stream and wrap with decryption - NO IntPtr conversion!
-                var underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
+                var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
                 return _vault.GetDecryptingStream(underlyingStream, leaveOpen: false);
             }
             catch (Exception ex)
@@ -459,7 +459,7 @@ namespace UvfLib.Master.Decorators
                 var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, underlyingFlags, cancellationToken);
                 
                 // 5. Get underlying stream and wrap with encryption
-                var underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
+                var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
                 
                 return requestRandomWrite
                     ? _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: false)
@@ -488,7 +488,7 @@ namespace UvfLib.Master.Decorators
                 var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, OpenFlags.ReadWrite, cancellationToken);
                 
                 // 3. Get underlying stream - for read/write, we need to handle both encryption and decryption
-                var underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
+                var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
                 
                 // Note: For read/write streams, we might need a more sophisticated wrapper
                 // For now, return the decrypting stream (most common use case)
@@ -729,19 +729,17 @@ namespace UvfLib.Master.Decorators
 
         #region Helper Methods
 
-        internal Stream GetUnderlyingStream(IntPtr underlyingHandle) => GetStreamFromUnderlyingHandle(underlyingHandle);
+        /// <summary>
+        /// A stream over a handle that stays open after the stream is gone; the caller closes the handle.
+        /// </summary>
+        internal Stream GetUnderlyingStream(string physicalPath, IntPtr underlyingHandle) =>
+            UnderlyingStreams.Open(new UnderlyingFile(_underlyingStorage, physicalPath, underlyingHandle), StorageHandleOwnership.LeaveOpen);
 
-        private Stream GetStreamFromUnderlyingHandle(IntPtr underlyingHandle)
-        {
-            // Convert the underlying storage's handle back to a FileHandle to get the stream
-            var fileHandle = FileHandle.FromContext(underlyingHandle);
-            if (fileHandle?.Stream == null)
-            {
-                throw new InvalidOperationException("Could not retrieve stream from underlying storage handle");
-            }
-            
-            return fileHandle.Stream;
-        }
+        /// <summary>
+        /// A stream that owns the handle: disposing the stream closes the handle.
+        /// </summary>
+        protected Stream GetStreamFromUnderlyingHandle(string physicalPath, IntPtr underlyingHandle) =>
+            UnderlyingStreams.Open(new UnderlyingFile(_underlyingStorage, physicalPath, underlyingHandle), StorageHandleOwnership.CloseWithStream);
 
         private CryptoHandle GetCryptoHandle(IntPtr fileHandle)
         {

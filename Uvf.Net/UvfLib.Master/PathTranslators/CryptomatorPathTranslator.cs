@@ -370,7 +370,7 @@ namespace UvfLib.Master.PathTranslators
                 // Use PathNormalizer for consistent path handling
                 string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
                 string actualContentPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                await _underlyingStorage.CreateDirectoryAsync(actualContentPath, cancellationToken);
+                await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken);
                 
                 // 6. Create dirid.c9r in content directory (encrypted own UUID)
                 // CRITICAL: Root directory has empty dirid.c9r, subdirectories have their own UUID

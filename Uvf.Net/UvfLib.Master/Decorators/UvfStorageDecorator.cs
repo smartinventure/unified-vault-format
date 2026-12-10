@@ -62,7 +62,7 @@ namespace UvfLib.Master.Decorators
                     string rootDirectory = Path.Combine(_vaultBasePath, _vault.GetRootDirectoryPath());
                     if (!await _underlyingStorage.DirectoryExistsAsync(rootDirectory, cancellationToken))
                     {
-                        await _underlyingStorage.CreateDirectoryAsync(rootDirectory, cancellationToken);
+                        await Common.StorageDirectory.CreateWithParentsAsync(_underlyingStorage, rootDirectory, cancellationToken);
                     }
                     return;
                 }
@@ -75,7 +75,7 @@ namespace UvfLib.Master.Decorators
                     string rootDirectory = Path.Combine(_vaultBasePath, _vault.GetRootDirectoryPath());
                     if (!await _underlyingStorage.DirectoryExistsAsync(rootDirectory, cancellationToken))
                     {
-                        await _underlyingStorage.CreateDirectoryAsync(rootDirectory, cancellationToken);
+                        await Common.StorageDirectory.CreateWithParentsAsync(_underlyingStorage, rootDirectory, cancellationToken);
                     }
                     return;
                 }
@@ -129,7 +129,7 @@ namespace UvfLib.Master.Decorators
                 
                 // Create content directory where files will be stored
                 string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(newDirMetadata));
-                await _underlyingStorage.CreateDirectoryAsync(contentDirectory, cancellationToken);
+                await Common.StorageDirectory.CreateWithParentsAsync(_underlyingStorage, contentDirectory, cancellationToken);
                 
                 // CRITICAL: Create second dir.uvf file in content directory for disaster recovery
                 // This allows recovery even if the parent directory is lost

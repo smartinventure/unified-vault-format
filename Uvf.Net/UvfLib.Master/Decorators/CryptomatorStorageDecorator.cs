@@ -672,7 +672,7 @@ namespace UvfLib.Master.Decorators
             var underlyingHandle = await _underlyingStorage.OpenAsync(contentsFilePath, OpenFlags.ReadOnly, cancellationToken);
             
             // Get underlying stream and wrap with decryption
-            var underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
+            var underlyingStream = GetStreamFromUnderlyingHandle(contentsFilePath, underlyingHandle);
             return _vault.GetDecryptingStream(underlyingStream, leaveOpen: false);
         }
 
@@ -708,7 +708,7 @@ namespace UvfLib.Master.Decorators
             var underlyingHandle = await _underlyingStorage.OpenAsync(contentsFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
             
             // 4. Get underlying stream and wrap with encryption
-            var underlyingStream = GetStreamFromUnderlyingHandle(underlyingHandle);
+            var underlyingStream = GetStreamFromUnderlyingHandle(contentsFilePath, underlyingHandle);
             return _vault.GetEncryptingStream(underlyingStream, leaveOpen: false);
         }
 
@@ -843,21 +843,6 @@ namespace UvfLib.Master.Decorators
             {
                 await _underlyingStorage.CloseAsync(nameFilePath, nameFileHandle, cancellationToken);
             }
-        }
-
-        /// <summary>
-        /// Helper method to get stream from underlying handle (copied from base class)
-        /// </summary>
-        private Stream GetStreamFromUnderlyingHandle(IntPtr underlyingHandle)
-        {
-            // Convert the underlying storage's handle back to a FileHandle to get the stream
-            var fileHandle = FileHandle.FromContext(underlyingHandle);
-            if (fileHandle?.Stream == null)
-            {
-                throw new InvalidOperationException("Could not retrieve stream from underlying storage handle");
-            }
-            
-            return fileHandle.Stream;
         }
 
         #endregion
