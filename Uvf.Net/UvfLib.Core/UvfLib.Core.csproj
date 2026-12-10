@@ -45,6 +45,8 @@
 
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="Recovery\RecoveryWords.LICENSE.txt" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="Recovery\RecoveryWords.english.txt" LogicalName="UvfLib.Core.Recovery.RecoveryWords.english.txt" />
   </ItemGroup>
 
   <ItemGroup>
