@@ -102,7 +102,9 @@ namespace UvfLib.Master.Exports
         {
             try
             {
-                var version = "TitanVault v1.0.0 - UVF.NET Native Library";
+                // From the assembly version (<Version> in UvfLib.Master.csproj), so it moves with each release.
+                var number = typeof(TitanVaultExports).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+                var version = $"TitanVault v{number} - UVF.NET Native Library";
                 return AllocateUtf8String(version);
             }
             catch (Exception ex)
