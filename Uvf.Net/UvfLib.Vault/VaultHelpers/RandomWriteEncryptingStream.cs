@@ -20,6 +20,12 @@ namespace UvfLib.Vault.VaultHelpers
         
         private long _virtualPosition = 0;
         private long _virtualLength = 0;
+
+        // Bytes [0, _writtenLength) hold real content (on disk or in dirty chunks). An extension through
+        // SetLength only moves _virtualLength; the zeros between are written when a later write skips over
+        // them or when the stream is disposed. Copy tools size the target first and then write it in order,
+        // so writing the zeros up front would write every byte twice.
+        private long _writtenLength = 0;
         private bool _disposed = false;
         private bool _headerWritten = false;
 
@@ -43,6 +49,7 @@ namespace UvfLib.Vault.VaultHelpers
             
             // Calculate initial virtual length based on underlying stream
             _virtualLength = CalculateVirtualLength();
+            _writtenLength = _virtualLength;
         }
 
         private long CalculateVirtualLength()
@@ -117,27 +124,35 @@ namespace UvfLib.Vault.VaultHelpers
             
             // Update virtual position and length
             _virtualPosition += count;
-            if (_virtualPosition > _virtualLength)
-            {
-                _virtualLength = _virtualPosition;
-            }
+            _writtenLength = Math.Max(_writtenLength, _virtualPosition);
+            _virtualLength = Math.Max(_virtualLength, _virtualPosition);
         }
 
         private void FillGapWithZeros()
         {
-            if (_virtualPosition <= _virtualLength)
+            WriteZerosUpTo(_virtualPosition);
+        }
+
+        /// <summary>
+        /// Writes zeros from the end of the real content up to <paramref name="newLength"/>, so that every chunk
+        /// before the last stays full.
+        /// </summary>
+        private void WriteZerosUpTo(long newLength)
+        {
+            if (newLength <= _writtenLength)
                 return;
 
             byte[] zeros = new byte[CleartextChunkSize];
-            long gapPosition = _virtualLength;
-            while (gapPosition < _virtualPosition)
+            long gapPosition = _writtenLength;
+            while (gapPosition < newLength)
             {
-                int count = (int)Math.Min(zeros.Length - (gapPosition % CleartextChunkSize), _virtualPosition - gapPosition);
+                int count = (int)Math.Min(zeros.Length - (gapPosition % CleartextChunkSize), newLength - gapPosition);
                 _chunkManager.WriteAt(gapPosition, zeros, 0, count);
                 gapPosition += count;
             }
 
-            _virtualLength = _virtualPosition;
+            _writtenLength = newLength;
+            _virtualLength = Math.Max(_virtualLength, newLength);
         }
 
         public override void Flush()
@@ -201,6 +216,11 @@ namespace UvfLib.Vault.VaultHelpers
             // Adjust count if it would read beyond the end of the stream
             count = (int)Math.Min(count, _virtualLength - _virtualPosition);
 
+            // Past the real content, up to the length set by SetLength, the file reads as zeros.
+            int zeroTail = (int)Math.Max(0, Math.Min(count, _virtualPosition + count - Math.Max(_writtenLength, _virtualPosition)));
+            int zeroStart = offset + count - zeroTail;
+            count -= zeroTail;
+
             int totalBytesRead = 0;
             int remainingBytes = count;
             int currentOffset = offset;
@@ -233,6 +253,13 @@ namespace UvfLib.Vault.VaultHelpers
                 currentPosition += bytesRead;
             }
 
+            if (totalBytesRead == count && zeroTail > 0)
+            {
+                Array.Clear(buffer, zeroStart, zeroTail);
+                totalBytesRead += zeroTail;
+                currentPosition += zeroTail;
+            }
+
             _virtualPosition = currentPosition;
             return totalBytesRead;
         }
@@ -245,6 +272,13 @@ namespace UvfLib.Vault.VaultHelpers
                 {
                     try
                     {
+                        // An extension nothing was written into still has to exist on disk.
+                        if (_writtenLength < _virtualLength)
+                        {
+                            EnsureHeaderWritten();
+                            WriteZerosUpTo(_virtualLength);
+                        }
+
                         // Flush any remaining data
                         Flush();
                     }
@@ -286,9 +320,26 @@ namespace UvfLib.Vault.VaultHelpers
             set => Seek(value, SeekOrigin.Begin);
         }
 
+        /// <summary>
+        /// Truncates or extends the cleartext. Extending reads as zeros, as on a plain file; they are written only
+        /// where a later write skips over them, or on dispose. Truncating re-encrypts the new last chunk. The
+        /// position is left where it is.
+        /// </summary>
         public override void SetLength(long value)
         {
-            throw new NotSupportedException("Setting length is not supported for encrypted streams.");
+            CheckDisposed();
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            if (!_underlyingStream.CanSeek)
+                throw new NotSupportedException("Setting the length needs a seekable underlying stream.");
+
+            EnsureHeaderWritten();
+            if (value < _writtenLength)
+            {
+                _chunkManager.Truncate(value);
+                _writtenLength = value;
+            }
+
+            _virtualLength = value;
         }
     }
 } 

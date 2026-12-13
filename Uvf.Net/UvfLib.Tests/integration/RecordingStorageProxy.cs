@@ -19,6 +19,11 @@ namespace UvfLib.Tests.integration
 
         public List<string> Calls => _calls.ToList();
 
+        private long _bytesWritten;
+
+        /// <summary>Bytes passed to <see cref="IStorage.WriteAsync"/> on the underlying storage.</summary>
+        public long BytesWritten => Interlocked.Read(ref _bytesWritten);
+
         public static IStorage Wrap(IStorage target, out RecordingStorageProxy recorder)
         {
             ArgumentNullException.ThrowIfNull(target);
@@ -29,13 +34,22 @@ namespace UvfLib.Tests.integration
             return proxy;
         }
 
-        public void ClearCalls() => _calls.Clear();
+        public void ClearCalls()
+        {
+            _calls.Clear();
+            Interlocked.Exchange(ref _bytesWritten, 0);
+        }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             ArgumentNullException.ThrowIfNull(targetMethod);
 
             _calls.Enqueue(targetMethod.Name);
+            if (targetMethod.Name == nameof(IStorage.WriteAsync) && args is { Length: > 3 } && args[3] is long size)
+            {
+                Interlocked.Add(ref _bytesWritten, size);
+            }
+
             try
             {
                 return targetMethod.Invoke(_target, args);

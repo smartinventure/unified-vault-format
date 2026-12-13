@@ -13,6 +13,8 @@ namespace UvfLib.Vault.VaultHelpers
     internal class ChunkManager : IDisposable
     {
         private const int CLEARTEXT_CHUNK_SIZE = 32 * 1024; // 32KB
+        private const int GCM_NONCE_SIZE = 12;
+        private const int GCM_TAG_SIZE = 16;
         private const int MAX_CACHED_CHUNKS = 16; // Maximum chunks to keep in memory
         
         private readonly Dictionary<long, ChunkBuffer> _activeChunks;
@@ -139,6 +141,50 @@ namespace UvfLib.Vault.VaultHelpers
             if (_activeChunks.TryGetValue(chunkNumber, out var chunk) && chunk.IsDirty)
             {
                 FlushChunkToDisk(chunk);
+            }
+        }
+
+        /// <summary>
+        /// Cuts the file to <paramref name="newLength"/> cleartext bytes. Cached chunks past the new end are dropped
+        /// unwritten, the chunk the new end falls in is re-encrypted with its kept bytes, and the underlying stream
+        /// is cut right after it. Chunks before that stay as they are.
+        /// </summary>
+        public void Truncate(long newLength)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
+            ArgumentOutOfRangeException.ThrowIfNegative(newLength);
+
+            long keptChunks = newLength / CLEARTEXT_CHUNK_SIZE;
+            int tailBytes = (int)(newLength % CLEARTEXT_CHUNK_SIZE);
+            long firstDroppedChunk = tailBytes == 0 ? keptChunks : keptChunks + 1;
+            DropCachedChunksFrom(firstDroppedChunk);
+
+            long encryptedLength = GetEncryptedChunkStartPosition(keptChunks);
+            if (tailBytes > 0)
+            {
+                var lastChunk = GetChunk(keptChunks);
+                if (lastChunk.ValidDataSize > tailBytes)
+                {
+                    lastChunk.ValidDataSize = tailBytes;
+                    lastChunk.IsDirty = true;
+                }
+                FlushChunkToDisk(lastChunk);
+                encryptedLength += tailBytes + GCM_NONCE_SIZE + GCM_TAG_SIZE;
+            }
+
+            _underlyingStream.SetLength(encryptedLength);
+        }
+
+        private void DropCachedChunksFrom(long firstDroppedChunk)
+        {
+            foreach (long chunkNumber in _activeChunks.Keys.Where(n => n >= firstDroppedChunk).ToList())
+            {
+                _activeChunks[chunkNumber].Dispose();
+                _activeChunks.Remove(chunkNumber);
+                if (_lruNodes.Remove(chunkNumber, out var node))
+                {
+                    _lruOrder.Remove(node);
+                }
             }
         }
 

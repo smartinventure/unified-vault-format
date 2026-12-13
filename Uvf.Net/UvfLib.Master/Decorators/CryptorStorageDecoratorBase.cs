@@ -1,6 +1,7 @@
 using StorageLib.Abstractions;
 using StorageLib.Streaming;
 using UvfLib.Master.Abstractions;
+using UvfLib.Master.Common;
 using UvfLib.Vault;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -734,6 +735,44 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         internal Stream GetUnderlyingStream(string physicalPath, IntPtr underlyingHandle) =>
             UnderlyingStreams.Open(new UnderlyingFile(_underlyingStorage, physicalPath, underlyingHandle), StorageHandleOwnership.LeaveOpen);
+
+        /// <summary>
+        /// Checks that a directory may be moved to <paramref name="destinationPath"/>, with the rules of a POSIX rename:
+        /// not into itself, not over a file, and over an existing directory only when that one is empty (it is
+        /// removed). Returns false when both paths are the same, as there is nothing to move.
+        /// </summary>
+        protected async Task<bool> PrepareDirectoryMoveAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
+        {
+            string source = PathNormalizer.NormalizeVirtualPath(sourcePath);
+            string destination = PathNormalizer.NormalizeVirtualPath(destinationPath);
+            if (string.Equals(source, destination, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (destination.StartsWith(source + "/", StringComparison.Ordinal))
+            {
+                throw new IOException($"Cannot move directory '{source}' into itself");
+            }
+
+            if (await FileExistsAsync(destination, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IOException($"Cannot replace file '{destination}' with a directory");
+            }
+
+            if (await DirectoryExistsAsync(destination, cancellationToken).ConfigureAwait(false))
+            {
+                var entries = await ReadDirAsync(destination, readOnly: true, cancellationToken).ConfigureAwait(false);
+                if (entries.Any())
+                {
+                    throw new IOException($"Destination directory is not empty: {destination}");
+                }
+
+                await DeleteDirectoryAsync(destination, cancellationToken).ConfigureAwait(false);
+            }
+
+            return true;
+        }
 
         /// <summary>
         /// A stream that owns the handle: disposing the stream closes the handle.
