@@ -1,64 +1,52 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using UvfLib.Core.Api;
 
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
     /// Manages in-memory chunks for random write operations in encrypted files.
-    /// Provides chunk-level caching with LRU eviction and automatic encryption/decryption.
+    /// Chunks are cached (LRU); when the cache fills, every dirty chunk is encrypted at once, in parallel
+    /// across cores, and runs of adjacent chunks go to the underlying stream as one write.
     /// </summary>
     internal class ChunkManager : IDisposable
     {
-        private const int CLEARTEXT_CHUNK_SIZE = 32 * 1024; // 32KB
-        private const int GCM_NONCE_SIZE = 12;
-        private const int GCM_TAG_SIZE = 16;
-        private const int MAX_CACHED_CHUNKS = 16; // Maximum chunks to keep in memory
-        
+        private const int CLEARTEXT_CHUNK_SIZE = ChunkBuffer.CLEARTEXT_CHUNK_SIZE;
+        private const int ENCRYPTED_CHUNK_SIZE = CLEARTEXT_CHUNK_SIZE + ChunkCipher.Overhead;
+        private const long HEADER_SIZE = 68; // UVF v3 and Cryptomator v8 file headers are both 68 bytes
+        /// <summary>Chunks kept in memory (2 MiB): a 1 MiB write fits twice, so a batch is worth parallelising.</summary>
+        private const int MAX_CACHED_CHUNKS = 64;
+        /// <summary>Below this many dirty chunks a flush stays on the calling thread.</summary>
+        private const int PARALLEL_THRESHOLD = 4;
+
         private readonly Dictionary<long, ChunkBuffer> _activeChunks;
         private readonly LinkedList<long> _lruOrder; // For LRU eviction
         private readonly Dictionary<long, LinkedListNode<long>> _lruNodes; // Fast LRU node lookup
-        
+
         private readonly Stream _underlyingStream;
-        private readonly ICryptor _cryptor;
-        private readonly byte[] _headerNonce;
-        private readonly FileHeader _fileHeader; // Add FileHeader for proper decryption
+        private readonly ChunkCipher _cipher;
+        private readonly ChunkCipherPool _cipherPool;
         private readonly bool _leaveOpen;
-        
+
         private bool _disposed;
 
         public ChunkManager(Stream underlyingStream, ICryptor cryptor, FileHeader fileHeader, bool leaveOpen = false)
         {
             _underlyingStream = underlyingStream ?? throw new ArgumentNullException(nameof(underlyingStream));
-            _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
-            _fileHeader = fileHeader ?? throw new ArgumentNullException(nameof(fileHeader));
+            ArgumentNullException.ThrowIfNull(cryptor);
+            ArgumentNullException.ThrowIfNull(fileHeader);
             _leaveOpen = leaveOpen;
-            
-            // Extract header nonce from the FileHeader
-            _headerNonce = ExtractHeaderNonce(_fileHeader);
-            
+
+            _cipher = ChunkCipher.For(fileHeader);
+            _cipherPool = new ChunkCipherPool(fileHeader);
+
             _activeChunks = new Dictionary<long, ChunkBuffer>();
             _lruOrder = new LinkedList<long>();
             _lruNodes = new Dictionary<long, LinkedListNode<long>>();
-        }
-
-        private byte[] ExtractHeaderNonce(FileHeader header)
-        {
-            // Extract the header nonce from the FileHeader
-            if (header is UvfLib.Core.V3.FileHeaderImpl v3Header)
-            {
-                return v3Header.GetNonce();
-            }
-            else if (header is UvfLib.Core.CryptomatorV8.FileHeaderImpl v8Header)
-            {
-                return v8Header.GetNonce();
-            }
-            else
-            {
-                throw new NotSupportedException($"Unsupported FileHeader type: {header.GetType()}");
-            }
         }
 
         /// <summary>
@@ -68,52 +56,45 @@ namespace UvfLib.Vault.VaultHelpers
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
 
-            // Check if chunk is already in memory
             if (_activeChunks.TryGetValue(chunkNumber, out var existingChunk))
             {
-                // Move to front of LRU list
                 UpdateLRU(chunkNumber);
                 return existingChunk;
             }
 
-            // Need to load or create the chunk
+            if (_activeChunks.Count >= MAX_CACHED_CHUNKS)
+            {
+                MakeRoom();
+            }
+
             var chunk = LoadChunkFromDisk(chunkNumber);
-            
-            // Add to cache (may trigger eviction)
             AddChunkToCache(chunkNumber, chunk);
-            
             return chunk;
         }
 
         /// <summary>
         /// Writes data to the specified position across potentially multiple chunks
         /// </summary>
-        public void WriteAt(long virtualPosition, byte[] data, int offset, int count)
+        public void WriteAt(long virtualPosition, byte[] data, int offset, int count) =>
+            WriteAt(virtualPosition, new ReadOnlySpan<byte>(data, offset, count));
+
+        /// <summary>
+        /// Writes data to the specified position across potentially multiple chunks
+        /// </summary>
+        public void WriteAt(long virtualPosition, ReadOnlySpan<byte> data)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
 
-            int remainingBytes = count;
-            int currentOffset = offset;
             long currentPosition = virtualPosition;
-
-            while (remainingBytes > 0)
+            while (!data.IsEmpty)
             {
                 long chunkNumber = currentPosition / CLEARTEXT_CHUNK_SIZE;
                 int offsetInChunk = (int)(currentPosition % CLEARTEXT_CHUNK_SIZE);
-                
-                // Get or load the chunk
-                var chunk = GetChunk(chunkNumber);
-                
-                // Calculate how much we can write to this chunk
-                int spaceInChunk = CLEARTEXT_CHUNK_SIZE - offsetInChunk;
-                int bytesToWrite = Math.Min(remainingBytes, spaceInChunk);
-                
-                // Write to the chunk
-                chunk.WriteAt(offsetInChunk, data, currentOffset, bytesToWrite);
-                
-                // Move to next portion
-                remainingBytes -= bytesToWrite;
-                currentOffset += bytesToWrite;
+                int bytesToWrite = Math.Min(data.Length, CLEARTEXT_CHUNK_SIZE - offsetInChunk);
+
+                GetChunk(chunkNumber).WriteAt(offsetInChunk, data.Slice(0, bytesToWrite));
+
+                data = data.Slice(bytesToWrite);
                 currentPosition += bytesToWrite;
             }
         }
@@ -124,11 +105,7 @@ namespace UvfLib.Vault.VaultHelpers
         public void FlushAll()
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
-
-            foreach (var chunk in _activeChunks.Values.Where(c => c.IsDirty))
-            {
-                FlushChunkToDisk(chunk);
-            }
+            FlushDirtyChunks();
         }
 
         /// <summary>
@@ -169,7 +146,7 @@ namespace UvfLib.Vault.VaultHelpers
                     lastChunk.IsDirty = true;
                 }
                 FlushChunkToDisk(lastChunk);
-                encryptedLength += tailBytes + GCM_NONCE_SIZE + GCM_TAG_SIZE;
+                encryptedLength += tailBytes + ChunkCipher.Overhead;
             }
 
             _underlyingStream.SetLength(encryptedLength);
@@ -179,168 +156,169 @@ namespace UvfLib.Vault.VaultHelpers
         {
             foreach (long chunkNumber in _activeChunks.Keys.Where(n => n >= firstDroppedChunk).ToList())
             {
-                _activeChunks[chunkNumber].Dispose();
-                _activeChunks.Remove(chunkNumber);
-                if (_lruNodes.Remove(chunkNumber, out var node))
-                {
-                    _lruOrder.Remove(node);
-                }
+                RemoveFromCache(chunkNumber);
             }
         }
 
         private ChunkBuffer LoadChunkFromDisk(long chunkNumber)
         {
             var chunk = new ChunkBuffer(chunkNumber);
-            
-            // Calculate the encrypted position of this chunk
             long encryptedPosition = GetEncryptedChunkStartPosition(chunkNumber);
-            
-            // Check if the chunk exists on disk
-            if (_underlyingStream.CanSeek && _underlyingStream.Length > encryptedPosition)
+            if (!_underlyingStream.CanSeek || _underlyingStream.Length <= encryptedPosition)
             {
-                // Seek to the chunk position
-                _underlyingStream.Position = encryptedPosition;
-                
-                // Try to read the encrypted chunk
-                var encryptedChunkData = new byte[GetMaxEncryptedChunkSize()];
-                int bytesRead = _underlyingStream.Read(encryptedChunkData, 0, encryptedChunkData.Length);
-                
-                if (bytesRead > 0)
-                {
-                    // Decrypt the chunk data
-                    DecryptChunkData(encryptedChunkData, bytesRead, chunk);
-                }
+                return chunk; // past the end: a new, empty chunk
             }
-            
-            return chunk;
-        }
 
-        private void DecryptChunkData(byte[] encryptedData, int encryptedLength, ChunkBuffer chunk)
-        {
-            // PHASE 2: Direct chunk decryption using FileContentCryptor
-            // This reads raw encrypted chunk data and decrypts it directly
-            
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(ENCRYPTED_CHUNK_SIZE);
             try
             {
-                // Validate minimum chunk size (nonce + tag)
-                const int minChunkSize = 12 + 16; // GCM_NONCE_SIZE + GCM_TAG_SIZE
-                if (encryptedLength < minChunkSize)
+                _underlyingStream.Position = encryptedPosition;
+                int bytesRead = ReadUpTo(_underlyingStream, encrypted.AsSpan(0, ENCRYPTED_CHUNK_SIZE));
+                if (bytesRead >= ChunkCipher.Overhead) // shorter: a torn or empty chunk, treated as empty as before
                 {
-                    // Empty or invalid chunk - initialize as empty
-                    chunk.ValidDataSize = 0;
-                    return;
+                    chunk.ValidDataSize = _cipher.Decrypt(encrypted.AsSpan(0, bytesRead), chunk.Data, chunkNumber);
                 }
-                
-                // Use FileContentCryptor to decrypt the chunk directly with the real FileHeader
-                var ciphertextMemory = new ReadOnlyMemory<byte>(encryptedData, 0, encryptedLength);
-                var decryptedChunk = _cryptor.FileContentCryptor().DecryptChunk(
-                    ciphertextMemory, 
-                    chunk.ChunkNumber, 
-                    _fileHeader, 
-                    authenticate: true
-                );
-                
-                // Copy decrypted data to chunk buffer
-                if (decryptedChunk.Length > 0)
-                {
-                    decryptedChunk.CopyTo(chunk.Data.AsMemory(0, decryptedChunk.Length));
-                    chunk.ValidDataSize = decryptedChunk.Length;
-                }
-                else
-                {
-                    chunk.ValidDataSize = 0;
-                }
+                return chunk;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not CryptoException)
             {
-                throw new CryptoException($"Failed to decrypt chunk {chunk.ChunkNumber}: {ex.Message}", ex);
+                chunk.Dispose();
+                throw new CryptoException($"Failed to decrypt chunk {chunkNumber}: {ex.Message}", ex);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(encrypted);
             }
         }
 
-
-
+        /// <summary>Encrypts and writes one chunk (truncate's re-encrypted tail).</summary>
         private void FlushChunkToDisk(ChunkBuffer chunk)
         {
             if (!chunk.IsDirty || chunk.ValidDataSize == 0)
                 return;
 
-            // Calculate the encrypted position for this chunk
-            long encryptedPosition = GetEncryptedChunkStartPosition(chunk.ChunkNumber);
-            
-            // Position the stream
-            if (_underlyingStream.CanSeek)
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(ENCRYPTED_CHUNK_SIZE);
+            try
             {
-                _underlyingStream.Position = encryptedPosition;
+                int length = _cipher.Encrypt(chunk.ValidData, encrypted, chunk.ChunkNumber);
+                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunk.ChunkNumber);
+                _underlyingStream.Write(encrypted, 0, length);
+                chunk.IsDirty = false;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(encrypted);
+            }
+        }
+
+        /// <summary>
+        /// Encrypts every dirty chunk (in parallel when there are several) into one buffer, one fixed-size slot
+        /// per chunk, then writes each run of consecutive chunks with a single write.
+        /// </summary>
+        private void FlushDirtyChunks()
+        {
+            var dirty = _activeChunks.Values
+                .Where(c => c.IsDirty && c.ValidDataSize > 0)
+                .OrderBy(c => c.ChunkNumber)
+                .ToArray();
+            if (dirty.Length == 0) return;
+
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(dirty.Length * ENCRYPTED_CHUNK_SIZE);
+            var lengths = new int[dirty.Length];
+            try
+            {
+                EncryptAll(dirty, encrypted, lengths);
+                WriteRuns(dirty, encrypted, lengths);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(encrypted); // ciphertext only: no need to wipe
             }
 
-            // Encrypt the chunk with a FRESH nonce (never reuse!)
-            var encryptedData = EncryptChunkData(chunk);
-            
-            // Write the encrypted data
-            _underlyingStream.Write(encryptedData, 0, encryptedData.Length);
-            
-            // Mark as clean
-            chunk.IsDirty = false;
+            foreach (var chunk in dirty)
+            {
+                chunk.IsDirty = false;
+            }
         }
 
-        private byte[] EncryptChunkData(ChunkBuffer chunk)
+        private void EncryptAll(ChunkBuffer[] chunks, byte[] encrypted, int[] lengths)
         {
-            // Get the data to encrypt
-            var plaintextData = chunk.GetValidData();
+            if (chunks.Length < PARALLEL_THRESHOLD)
+            {
+                for (int i = 0; i < chunks.Length; i++)
+                {
+                    lengths[i] = EncryptInto(_cipher, chunks[i], encrypted, i);
+                }
+                return;
+            }
 
-            // Use FileContentCryptor to encrypt the chunk directly with the correct chunk number
-            var encryptedChunk = _cryptor.FileContentCryptor().EncryptChunk(
-                plaintextData, 
-                chunk.ChunkNumber, 
-                _fileHeader
-            );
-            
-            return encryptedChunk.ToArray();
+            Parallel.For(0, chunks.Length,
+                () => _cipherPool.Rent(),
+                (i, _, cipher) =>
+                {
+                    lengths[i] = EncryptInto(cipher, chunks[i], encrypted, i);
+                    return cipher;
+                },
+                cipher => _cipherPool.Return(cipher));
         }
 
-        private int GetHeaderSize()
+        private static int EncryptInto(ChunkCipher cipher, ChunkBuffer chunk, byte[] encrypted, int slot) =>
+            cipher.Encrypt(chunk.ValidData, encrypted.AsSpan(slot * ENCRYPTED_CHUNK_SIZE, ENCRYPTED_CHUNK_SIZE), chunk.ChunkNumber);
+
+        /// <summary>
+        /// Writes the encrypted slots. Chunk n+1 directly follows chunk n on disk when n is full, and its slot
+        /// directly follows n's slot in the buffer, so such a run is one contiguous write.
+        /// </summary>
+        private void WriteRuns(ChunkBuffer[] chunks, byte[] encrypted, int[] lengths)
         {
-            // UVF header size
-            return 68;
+            int start = 0;
+            while (start < chunks.Length)
+            {
+                int end = start;
+                while (end + 1 < chunks.Length
+                       && chunks[end + 1].ChunkNumber == chunks[end].ChunkNumber + 1
+                       && lengths[end] == ENCRYPTED_CHUNK_SIZE)
+                {
+                    end++;
+                }
+
+                int bytes = (end - start) * ENCRYPTED_CHUNK_SIZE + lengths[end];
+                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunks[start].ChunkNumber);
+                _underlyingStream.Write(encrypted, start * ENCRYPTED_CHUNK_SIZE, bytes);
+                start = end + 1;
+            }
+        }
+
+        /// <summary>
+        /// Frees the cache: flushes all dirty chunks as one batch, then drops every chunk except the most recently
+        /// used one (a partly written tail chunk that the next write likely continues).
+        /// </summary>
+        private void MakeRoom()
+        {
+            FlushDirtyChunks();
+            var keep = _lruOrder.First?.Value;
+            foreach (long chunkNumber in _activeChunks.Keys.Where(n => n != keep).ToList())
+            {
+                RemoveFromCache(chunkNumber);
+            }
         }
 
         private void AddChunkToCache(long chunkNumber, ChunkBuffer chunk)
         {
-            // Evict old chunks if cache is full
-            while (_activeChunks.Count >= MAX_CACHED_CHUNKS)
-            {
-                EvictLRUChunk();
-            }
-
-            // Add to cache
             _activeChunks[chunkNumber] = chunk;
-            
-            // Add to LRU tracking
-            var node = _lruOrder.AddFirst(chunkNumber);
-            _lruNodes[chunkNumber] = node;
+            _lruNodes[chunkNumber] = _lruOrder.AddFirst(chunkNumber);
         }
 
-        private void EvictLRUChunk()
+        private void RemoveFromCache(long chunkNumber)
         {
-            if (_lruOrder.Count == 0) return;
-
-            // Get the least recently used chunk
-            var lruChunkNumber = _lruOrder.Last.Value;
-            var lruChunk = _activeChunks[lruChunkNumber];
-
-            // Flush if dirty
-            if (lruChunk.IsDirty)
+            if (_activeChunks.Remove(chunkNumber, out var chunk))
             {
-                FlushChunkToDisk(lruChunk);
+                chunk.Dispose();
             }
-
-            // Remove from cache
-            _activeChunks.Remove(lruChunkNumber);
-            _lruOrder.RemoveLast();
-            _lruNodes.Remove(lruChunkNumber);
-            
-            // Dispose the chunk
-            lruChunk.Dispose();
+            if (_lruNodes.Remove(chunkNumber, out var node))
+            {
+                _lruOrder.Remove(node);
+            }
         }
 
         private void UpdateLRU(long chunkNumber)
@@ -352,36 +330,34 @@ namespace UvfLib.Vault.VaultHelpers
             }
         }
 
-        private long GetEncryptedChunkStartPosition(long chunkNumber)
-        {
-            // UVF/Cryptomator file structure: [Header] + [Chunk0] + [Chunk1] + ...
-            // Each encrypted chunk = [Nonce(12)] + [Ciphertext] + [Tag(16)]
-            long headerSize = 68; // UVF header size
-            long encryptedChunkSize = GetMaxEncryptedChunkSize();
-            return headerSize + (chunkNumber * encryptedChunkSize);
-        }
+        private static long GetEncryptedChunkStartPosition(long chunkNumber) =>
+            HEADER_SIZE + chunkNumber * ENCRYPTED_CHUNK_SIZE;
 
-        private int GetMaxEncryptedChunkSize()
+        private static int ReadUpTo(Stream stream, Span<byte> buffer)
         {
-            // Max encrypted chunk = [Nonce(12)] + [MaxCiphertext(32KB)] + [Tag(16)]
-            return 12 + CLEARTEXT_CHUNK_SIZE + 16;
+            int total = 0;
+            while (total < buffer.Length)
+            {
+                int read = stream.Read(buffer.Slice(total));
+                if (read == 0) break;
+                total += read;
+            }
+            return total;
         }
 
         public void Dispose()
         {
             if (!_disposed)
             {
-                // Flush all dirty chunks
                 try
                 {
-                    FlushAll();
+                    FlushDirtyChunks();
                 }
                 catch
                 {
                     // Ignore flush errors during disposal
                 }
 
-                // Dispose all chunks
                 foreach (var chunk in _activeChunks.Values)
                 {
                     chunk.Dispose();
@@ -390,8 +366,9 @@ namespace UvfLib.Vault.VaultHelpers
                 _activeChunks.Clear();
                 _lruOrder.Clear();
                 _lruNodes.Clear();
+                _cipher.Dispose();
+                _cipherPool.Dispose();
 
-                // Dispose underlying stream if we own it
                 if (!_leaveOpen)
                 {
                     _underlyingStream?.Dispose();
@@ -402,4 +379,3 @@ namespace UvfLib.Vault.VaultHelpers
         }
     }
 }
- 

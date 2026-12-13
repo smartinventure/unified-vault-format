@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
     <RootNamespace>UvfLib.Vault</RootNamespace>
     <AssemblyName>UvfLib.Vault</AssemblyName>
+    <!-- DecryptingStream pins the caller's buffer while chunks are decrypted into it in parallel. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <!-- Package information -->
     <PackageId>UvfLib.Vault</PackageId>
