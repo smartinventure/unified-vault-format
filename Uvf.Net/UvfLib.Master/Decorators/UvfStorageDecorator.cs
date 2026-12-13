@@ -1,5 +1,6 @@
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
+using UvfLib.Master.Common;
 using UvfLib.Master.PathTranslators;
 using UvfLib.Vault;
 using Microsoft.Extensions.Logging;
@@ -461,13 +462,42 @@ namespace UvfLib.Master.Decorators
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
         {
-            // Moving directories in UVF is complex because of the 2-component structure:
-            // 1. Reference directory (with encrypted name and dir.uvf)
-            // 2. Content directory (calculated from DirId)
-            
-            // For now, throw NotImplementedException as this requires careful handling
-            // to avoid breaking the vault structure
-            throw new NotImplementedException("Directory moving in UVF vaults requires careful implementation to maintain vault integrity. Use file-level operations instead.");
+            // A UVF directory is a reference folder (named after its encrypted name, holding dir.uvf) in the parent's
+            // content directory, plus a content directory derived from its id. Only the reference folder depends on
+            // the name and parent, so only it moves; the content stays where it is.
+            if (!await PrepareDirectoryMoveAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken))
+            {
+                return;
+            }
+
+            string sourceReference = await GetReferenceDirectoryPathAsync(sourceDirectoryPath);
+            string destinationReference = await GetReferenceDirectoryPathAsync(destinationDirectoryPath);
+            await ReferenceDirectoryMover.MoveAsync(
+                _underlyingStorage, sourceReference, destinationReference, NoDiscardedEntries, cancellationToken);
+        }
+
+        private static readonly IReadOnlySet<string> NoDiscardedEntries = new HashSet<string>();
+
+        /// <summary>
+        /// The reference folder of a directory: its (encrypted) name inside the parent's content directory, as
+        /// <see cref="CreateDirectoryAsync"/> lays it out.
+        /// </summary>
+        private async Task<string> GetReferenceDirectoryPathAsync(string virtualPath)
+        {
+            string normalized = PathNormalizer.NormalizeVirtualPath(virtualPath);
+            string parentPath = Path.GetDirectoryName(normalized)?.Replace('\\', '/') ?? "/";
+            if (string.IsNullOrEmpty(parentPath))
+            {
+                parentPath = "/";
+            }
+
+            string name = Path.GetFileName(normalized);
+            var parentMetadata = await GetDirectoryMetadataAsync(parentPath);
+            string referenceName = _encryptFilenames ? _vault.EncryptFilename(name, parentMetadata) : name;
+            string parentContentDirectory = parentPath == "/"
+                ? Path.Combine(_vaultBasePath, _vault.GetRootDirectoryPath())
+                : Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(parentMetadata));
+            return Path.Combine(parentContentDirectory, referenceName);
         }
 
         #endregion

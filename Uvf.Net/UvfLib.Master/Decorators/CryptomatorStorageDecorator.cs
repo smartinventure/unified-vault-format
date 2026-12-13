@@ -564,15 +564,15 @@ namespace UvfLib.Master.Decorators
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
         {
-            // Moving directories in Cryptomator is complex because of the 4-component structure:
-            // 1. Reference directory (with encrypted name)
-            // 2. dir.c9r file (contains UUID)
-            // 3. Content directory (d/XX/XXXXXXXX/)
-            // 4. dirid.c9r file (in content directory)
-            
-            // For now, throw NotImplementedException as this requires careful handling
-            // to avoid breaking the vault structure
-            throw new NotImplementedException("Directory moving in Cryptomator vaults requires careful implementation to maintain vault integrity. Use file-level operations instead.");
+            // A Cryptomator directory is a reference folder (<encrypted name>.c9r or <hash>.c9s, holding dir.c9r)
+            // in the parent's content directory, plus a content directory d/XX/YYYY derived from its id. Only the
+            // reference folder depends on the name and parent, so only it moves; the content stays where it is.
+            if (!await PrepareDirectoryMoveAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken))
+            {
+                return;
+            }
+
+            await _cryptomatorTranslator.MoveDirectoryReferenceAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken);
         }
 
         #endregion

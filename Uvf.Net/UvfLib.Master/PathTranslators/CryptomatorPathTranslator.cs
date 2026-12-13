@@ -2,6 +2,7 @@ using StorageLib.Abstractions;
 using UvfLib.Core.Api;
 using UvfLib.Master.Abstractions;
 using UvfLib.Master.Common;
+using UvfLib.Master.Decorators;
 using UvfLib.Vault;
 using System.Runtime.InteropServices;
 using DirectoryMetadata = UvfLib.Core.Api.DirectoryMetadata;
@@ -464,35 +465,11 @@ namespace UvfLib.Master.PathTranslators
                 throw new ArgumentException("Cannot delete root directory", nameof(virtualDirPath));
             }
 
-            // Navigate to the directory and get its paths
-            string[] pathParts = virtualDirPath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-            
-            DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
-            string rootDirPathNormalized = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-            string currentReferenceDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPathNormalized);
+            // Resolve the reference folder the same way every other lookup does: a subdirectory's entry lives
+            // in its parent's CONTENT directory (and may be a shortened <hash>.c9s), not under the parent's
+            // reference folder.
+            string targetReferenceDir = (await TranslateToStoragePathAsync(virtualDirPath)).StoragePath;
 
-            // Navigate through the path, but stop before the last part (the directory to delete)
-            for (int i = 0; i < pathParts.Length - 1; i++)
-            {
-                string dirName = pathParts[i];
-                
-                // Encrypt directory name using current directory's metadata
-                string encryptedDirName = _vault.EncryptFilename(dirName, currentDirMetadata);
-                
-                // Move to the reference directory
-                currentReferenceDir = Path.Combine(currentReferenceDir, encryptedDirName);
-                
-                // Load the subdirectory metadata from dir.c9r
-                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, cancellationToken);
-            }
-
-            // Get the directory to delete
-            string targetDirName = pathParts[pathParts.Length - 1];
-            string encryptedTargetDirName = _vault.EncryptFilename(targetDirName, currentDirMetadata);
-            
-            // Reference directory path
-            string targetReferenceDir = Path.Combine(currentReferenceDir, encryptedTargetDirName);
-            
             // Get the target directory's metadata to find its content directory
             DirectoryMetadata targetDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(targetReferenceDir, cancellationToken);
             
@@ -533,6 +510,35 @@ namespace UvfLib.Master.PathTranslators
         /// <param name="shortenedDirectoryName">The shortened directory name (e.g., "ABC123.c9s")</param>
         /// <param name="originalEncryptedFilename">The original long encrypted filename to store</param>
         /// <param name="cancellationToken">Cancellation token</param>
+        /// <summary>
+        /// Moves a directory's reference folder to the place and encrypted name of <paramref name="destinationVirtualPath"/>.
+        /// The directory id (dir.c9r) moves with it, so its content directory and everything below stay valid. A
+        /// shortened source name file is dropped and a new one written when the destination name needs shortening.
+        /// </summary>
+        public async Task MoveDirectoryReferenceAsync(string sourceVirtualPath, string destinationVirtualPath, CancellationToken cancellationToken = default)
+        {
+            var source = await TranslateToStoragePathAsync(sourceVirtualPath);
+            var destination = await TranslateToStoragePathAsync(destinationVirtualPath);
+            var destinationParent = destination.ParentMetadata
+                ?? throw new IOException($"Cannot resolve the parent of '{destinationVirtualPath}'");
+
+            string destinationName = Path.GetFileName(PathNormalizer.NormalizeVirtualPath(destinationVirtualPath));
+            string fullEncryptedName = _vault.EncryptFilename(destinationName, destinationParent);
+
+            await ReferenceDirectoryMover.MoveAsync(
+                _underlyingStorage, source.StoragePath, destination.StoragePath, InflatedNameFile, cancellationToken);
+
+            if (NameShorteningHelper.NeedsShortening(fullEncryptedName))
+            {
+                string parentContentDirectory = Path.GetDirectoryName(destination.StoragePath)
+                    ?? throw new IOException($"Invalid storage path for '{destinationVirtualPath}'");
+                await CreateNameFileForShortenedDirectoryAsync(
+                    parentContentDirectory, Path.GetFileName(destination.StoragePath), fullEncryptedName, cancellationToken);
+            }
+        }
+
+        private static readonly IReadOnlySet<string> InflatedNameFile = new HashSet<string> { Constants.INFLATED_NAME_FILE };
+
         private async Task CreateNameFileForShortenedDirectoryAsync(
             string parentDirectoryPath,
             string shortenedDirectoryName,
