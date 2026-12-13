@@ -112,6 +112,15 @@ namespace UvfLib.Vault.VaultHelpers
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             if (buffer.Length - offset < count) throw new ArgumentException("Invalid offset/count combination.");
 
+            Write(new ReadOnlySpan<byte>(buffer, offset, count));
+        }
+
+        /// <summary>Writes straight from the caller's memory (no intermediate array), e.g. a native buffer.</summary>
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            CheckDisposed();
+            int count = buffer.Length;
+
             // Ensure header is written before any data
             EnsureHeaderWritten();
 
@@ -120,7 +129,7 @@ namespace UvfLib.Vault.VaultHelpers
             FillGapWithZeros();
 
             // Use ChunkManager to handle the write across potentially multiple chunks
-            _chunkManager.WriteAt(_virtualPosition, buffer, offset, count);
+            _chunkManager.WriteAt(_virtualPosition, buffer);
             
             // Update virtual position and length
             _virtualPosition += count;

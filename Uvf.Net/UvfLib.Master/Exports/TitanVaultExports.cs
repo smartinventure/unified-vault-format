@@ -1614,15 +1614,8 @@ namespace UvfLib.Master.Exports
                     return TITAN_VAULT_ERROR_INVALID_PARAMETER;
                 }
 
-                var managedBuffer = new byte[count];
-                var bytesRead = stream.Read(managedBuffer, 0, count);
-                
-                if (bytesRead > 0)
-                {
-                    Marshal.Copy(managedBuffer, 0, buffer, bytesRead);
-                }
-
-                return bytesRead;
+                // Decrypt straight into the caller's buffer: no managed copy per call.
+                return stream.Read(new Span<byte>((void*)buffer, count));
             }
             catch (Exception ex)
             {
@@ -1656,10 +1649,8 @@ namespace UvfLib.Master.Exports
                     return TITAN_VAULT_ERROR_INVALID_PARAMETER;
                 }
 
-                var managedBuffer = new byte[count];
-                Marshal.Copy(buffer, managedBuffer, 0, count);
-                
-                stream.Write(managedBuffer, 0, count);
+                // Encrypt straight from the caller's buffer: no managed copy per call.
+                stream.Write(new ReadOnlySpan<byte>((void*)buffer, count));
                 return count;
             }
             catch (Exception ex)
