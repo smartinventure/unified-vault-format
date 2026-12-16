@@ -79,10 +79,10 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync("/share/sub/deeper/file.bin"));
         }
 
-        // Cryptomator only: it shortens long encrypted names into <hash>.c9s folders. UVF directory names are not
-        // shortened, so a name this long exceeds the 255-byte file name limit of the storage before any move.
+        // Both formats store such a name under its hash.
         [TestMethod]
         [DataRow(TestVaultFormat.Cryptomator)]
+        [DataRow(TestVaultFormat.Uvf)]
         public async Task MoveAsync_LongNames_RoundTripThroughShortening(TestVaultFormat format)
         {
             await using var vault = await RecordedVault.CreateAsync(format);
@@ -158,6 +158,7 @@ namespace UvfLib.Tests.integration
 
         [TestMethod]
         [DataRow(TestVaultFormat.Cryptomator)]
+        [DataRow(TestVaultFormat.Uvf)]
         public async Task CreateDirectoryAsync_LongName_ListsAndHoldsFiles(TestVaultFormat format)
         {
             await using var vault = await RecordedVault.CreateAsync(format);

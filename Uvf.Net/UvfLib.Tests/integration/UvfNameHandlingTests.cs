@@ -158,7 +158,7 @@ namespace UvfLib.Tests.integration
             await using var vault = await UvfNamesOnDisk.CreateAsync();
             string[] before = vault.StoredNames();
 
-            foreach (string path in new[] { "/secret\0name", "/secret\uD800", "/.." })
+            foreach (string path in new[] { "/secret\0name", "/secret\uD800", "/..", "/new/..", "/new/secret\0name" })
             {
                 await Assert.ThrowsExceptionAsync<IOException>(() => vault.Storage.WriteAllBytesAsync(path, First));
                 await Assert.ThrowsExceptionAsync<IOException>(() => vault.Storage.CreateDirectoryAsync(path));
@@ -179,7 +179,7 @@ namespace UvfLib.Tests.integration
             await storage.CreateSymlinkAsync("/secretlink", "/secrettarget");
 
             await storage.ReadDirAsync("/");
-            await storage.ReadDirAsync(path);
+            await Assert.ThrowsExceptionAsync<DirectoryNotFoundException>(() => storage.ReadDirAsync(path));
             await storage.FileExistsAsync(path);
             await storage.DirectoryExistsAsync(path);
             await storage.IsSymlinkAsync(path);

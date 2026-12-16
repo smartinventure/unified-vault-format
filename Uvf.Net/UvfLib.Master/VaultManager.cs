@@ -294,9 +294,12 @@ namespace UvfLib.Master
                 throw new InvalidOperationException("Vault is not open");
         }
 
-        private static string NormalizePath(string path)
+        private string NormalizePath(string path)
         {
             if (string.IsNullOrEmpty(path)) return "/";
+
+            // The UVF storage has its own rules: a backslash can be part of a name there.
+            if (_vaultFormat == VaultFormat.UvfV3) return path;
 
             // Replace backslashes with forward slashes
             path = path.Replace("\\", "/");

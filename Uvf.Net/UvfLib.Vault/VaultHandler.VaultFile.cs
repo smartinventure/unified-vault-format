@@ -42,7 +42,8 @@ namespace UvfLib.Vault
             ArgumentNullException.ThrowIfNull(payload);
             UvfName.EnsureNormalizationAvailable();
             var masterkey = new UVFMasterkeyImpl(payload, specVersion);
-            return new VaultHandler(new UvfLib.Core.V3.CryptorImpl(masterkey, CsPrng), masterkey);
+            return new VaultHandler(
+                new UvfLib.Core.V3.CryptorImpl(masterkey, CsPrng), masterkey, new NameShortening(payload.NameShorteningThreshold));
         }
 
         /// <summary>

@@ -1,83 +1,96 @@
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
+using UvfLib.Master.Common;
 using UvfLib.Vault;
 
 namespace UvfLib.Master.Decorators
 {
     /// <summary>
-    /// Finds out what is stored under an encrypted name before something is created, replaced or deleted there. Unlike
-    /// the "exists" checks, an error is never taken for "nothing there": it is thrown. No message has a cleartext name.
+    /// Finds out what is stored under an encrypted name. An error of the storage is never taken for "nothing there": it
+    /// is thrown. No message has a cleartext name.
     /// </summary>
-    internal sealed class UvfEntryInspector
+    internal sealed class UvfEntryInspector(IStorage storage, VaultHandler vault, NameShortening shortening)
     {
-        private readonly IStorage _storage;
-        private readonly VaultHandler _vault;
-
-        public UvfEntryInspector(IStorage storage, VaultHandler vault)
+        public async Task<UvfEntry> FindAsync(UvfNode node, CancellationToken cancellationToken)
         {
-            _storage = storage ?? throw new ArgumentNullException(nameof(storage));
-            _vault = vault ?? throw new ArgumentNullException(nameof(vault));
-        }
-
-        /// <exception cref="IOException">The folder has a dir.uvf that cannot be read, or also a symlink.uvf.</exception>
-        public async Task<UvfEntry> FindAsync(UvfEntryLocation location, CancellationToken cancellationToken)
-        {
-            if (UvfEntryLocation.IsStorableName(location.FilePath)
-                && await IsFileAsync(location.FilePath, cancellationToken).ConfigureAwait(false))
-            {
-                return new UvfEntry(UvfEntryKind.File);
-            }
-
-            string referenceFolder = location.ReferenceFolder;
-            FileObject? folder = location.CanBeFolder
-                ? await _storage.TryGetFileInfoAsync(referenceFolder, cancellationToken).ConfigureAwait(false)
+            FileObject? stored = shortening.CanStore(node.CiphertextName)
+                ? await storage.TryGetFileInfoAsync(node.StoredPath, cancellationToken).ConfigureAwait(false)
                 : null;
-            if (folder is null)
+            if (stored is null)
             {
                 return new UvfEntry(UvfEntryKind.None);
             }
 
-            if (!folder.IsDirectory)
+            return stored.IsDirectory
+                ? await LookIntoFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false) with { Stored = stored }
+                : new UvfEntry(UvfEntryKind.File, stored);
+        }
+
+        /// <summary>The directory stored at the node, or null if there is none that can be entered.</summary>
+        /// <exception cref="IOException">Its dir.uvf cannot be read.</exception>
+        public async Task<DirectoryMetadata?> TryReadDirectoryAsync(UvfNode node, CancellationToken cancellationToken)
+        {
+            if (!shortening.CanStore(node.CiphertextName))
             {
-                return new UvfEntry(UvfEntryKind.File);
+                return null;
             }
 
-            string dirFile = Path.Combine(referenceFolder, _vault.GetDirectoryMetadataFilename());
-            string symlinkFile = Path.Combine(referenceFolder, _vault.GetSymlinkMetadataFilename());
-            bool isDirectory = await ExistsAsync(dirFile, cancellationToken).ConfigureAwait(false);
-            bool isSymlink = await ExistsAsync(symlinkFile, cancellationToken).ConfigureAwait(false);
-            if (isDirectory && isSymlink)
+            UvfEntry entry = await LookIntoFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false);
+            return entry.Kind == UvfEntryKind.DamagedDirectory
+                ? throw new IOException($"The metadata of a directory cannot be decrypted: {node.StoredPath}")
+                : entry.Metadata;
+        }
+
+        /// <summary>What a folder is. One that does not exist counts as a leftover.</summary>
+        public async Task<UvfEntry> LookIntoFolderAsync(string folder, CancellationToken cancellationToken)
+        {
+            string dirFile = Path.Combine(folder, UvfFolderFiles.Directory);
+            FileObject? directory = await storage.TryGetFileInfoAsync(dirFile, cancellationToken).ConfigureAwait(false);
+            bool isSymlink = await ExistsAsync(Path.Combine(folder, UvfFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+            if (directory is null)
             {
-                throw new IOException($"The entry is both a directory and a symlink: {referenceFolder}");
+                return new UvfEntry(isSymlink ? UvfEntryKind.Symlink : UvfEntryKind.Leftover);
             }
 
-            if (isDirectory)
+            if (isSymlink)
             {
-                return new UvfEntry(UvfEntryKind.Directory, await ReadMetadataAsync(dirFile, cancellationToken).ConfigureAwait(false));
+                return new UvfEntry(UvfEntryKind.Ambiguous);
             }
 
-            return new UvfEntry(isSymlink ? UvfEntryKind.Symlink : UvfEntryKind.Leftover);
+            DirectoryMetadata? metadata = await TryReadMetadataAsync(dirFile, directory, cancellationToken).ConfigureAwait(false);
+            return new UvfEntry(metadata is null ? UvfEntryKind.DamagedDirectory : UvfEntryKind.Directory, Metadata: metadata);
+        }
+
+        /// <summary>The content of a dir.uvf, or of a temporary one; null if it cannot be decrypted.</summary>
+        public async Task<DirectoryMetadata?> TryReadMetadataAsync(string dirFile, FileObject info, CancellationToken cancellationToken)
+        {
+            if (info.IsDirectory || info.Size > UvfFolderFiles.MaxSize)
+            {
+                return null;
+            }
+
+            byte[] content = await StorageFileContent.ReadAsync(storage, dirFile, info.Size, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return vault.DecryptDirectoryMetadata(content);
+            }
+            catch (Exception ex) when (ex is CryptoException or ArgumentException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Whether a file, and not a folder, is stored at the path.</summary>
-        public async Task<bool> IsFileAsync(string filePath, CancellationToken cancellationToken) =>
-            await _storage.TryGetFileInfoAsync(filePath, cancellationToken).ConfigureAwait(false) is { IsDirectory: false };
+        public async Task<bool> IsFileAsync(string path, CancellationToken cancellationToken) =>
+            await storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false) is { IsDirectory: false };
+
+        /// <summary>Whether a folder, and not a file, is stored at the path.</summary>
+        public async Task<bool> IsFolderAsync(string path, CancellationToken cancellationToken) =>
+            await storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false) is { IsDirectory: true };
 
         /// <summary>Whether a file or folder is stored at the path.</summary>
         public async Task<bool> ExistsAsync(string path, CancellationToken cancellationToken) =>
-            await _storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false) is not null;
-
-        private async Task<DirectoryMetadata> ReadMetadataAsync(string dirFile, CancellationToken cancellationToken)
-        {
-            try
-            {
-                byte[] content = await Common.StorageFileContent.ReadAsync(_storage, dirFile, cancellationToken).ConfigureAwait(false);
-                return _vault.DecryptDirectoryMetadata(content);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                throw new IOException($"A directory exists, but its metadata cannot be read: {dirFile}", ex);
-            }
-        }
+            await storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false) is not null;
     }
 }

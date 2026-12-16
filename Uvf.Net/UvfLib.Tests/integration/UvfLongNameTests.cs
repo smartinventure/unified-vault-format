@@ -6,11 +6,15 @@ using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using StorageLib.Abstractions;
 using StorageLib.Streaming;
+using UvfLib.Core.Jwe;
 using static UvfLib.Tests.integration.StoredEntries;
 
 namespace UvfLib.Tests.integration
 {
-    /// <summary>Names whose encrypted form does not fit into a file name of the storage (255 bytes).</summary>
+    /// <summary>
+    /// Names whose encrypted form does not fit into a file name of the storage (255 bytes): they are shortened, or
+    /// refused before anything is written if the vault has name shortening turned off.
+    /// </summary>
     [TestClass]
     public class UvfLongNameTests
     {
@@ -54,9 +58,9 @@ namespace UvfLib.Tests.integration
         [TestMethod]
         [DataRow("")]
         [DataRow(".dir")]
-        public async Task Create_FolderNameTooLong_ThrowsAndWritesNothing(string extension)
+        public async Task CreateFolder_NameTooLongWithoutShortening_ThrowsAndWritesNothing(string extension)
         {
-            await using var vault = await CreateWithDirectoryAsync("/dir");
+            await using var vault = await CreateWithoutShorteningAsync();
             string path = LongPath(173, extension);
             var before = Snapshot(vault);
 
@@ -68,20 +72,21 @@ namespace UvfLib.Tests.integration
             };
             foreach (Func<Task> operation in operations)
             {
-                await AssertThrowsIOExceptionAsync(operation);
+                await AssertTooLongAsync(operation);
                 AssertUnchanged(before, vault);
             }
         }
 
         [TestMethod]
-        [DataRow(false)]
-        [DataRow(true)]
-        public async Task MoveAsync_FileToLongNameWithoutExtension_ThrowsAndChangesNothing(bool overwrite)
+        [DataRow(false, "")]
+        [DataRow(true, "")]
+        [DataRow(true, ".txt")]
+        public async Task MoveAsync_FileToTooLongNameWithoutShortening_ThrowsAndChangesNothing(bool overwrite, string extension)
         {
-            await using var vault = await CreateWithDirectoryAsync("/dir");
+            await using var vault = await CreateWithoutShorteningAsync();
             var before = Snapshot(vault);
 
-            await AssertThrowsIOExceptionAsync(() => vault.Manager.MoveAsync("/dir/a.txt", LongPath(173, ""), overwrite));
+            await AssertTooLongAsync(() => vault.Manager.MoveAsync("/dir/a.txt", LongPath(173, extension), overwrite));
 
             AssertUnchanged(before, vault);
         }
@@ -117,20 +122,44 @@ namespace UvfLib.Tests.integration
             Assert.AreEqual("ab", await vault.Manager.ReadAllTextAsync(path));
         }
 
-        /// <summary>Only names with an extension are shortened.</summary>
+        /// <summary>Also not the folder the file would be in.</summary>
         [TestMethod]
-        [DataRow("")]
-        [DataRow("/new")]
-        public async Task CreateFile_LongNameWithoutExtension_ThrowsAndWritesNothing(string parent)
+        [DataRow("", "")]
+        [DataRow("/new", "")]
+        [DataRow("/new", ".txt")]
+        public async Task CreateFile_TooLongNameWithoutShortening_ThrowsAndWritesNothing(string parent, string extension)
         {
-            await using var vault = await RecordedVault.CreateAsync(TestVaultFormat.Uvf);
-            string path = parent + LongPath(200, "");
+            await using var vault = await CreateWithoutShorteningAsync();
+            string path = parent + LongPath(200, extension);
             var before = Snapshot(vault);
+            Func<Task>[] operations =
+            {
+                () => vault.Manager.WriteAllBytesAsync(path, Content),
+                () => vault.Manager.AppendAllTextAsync(path, "b"),
+                () => OpenAsync(vault, path, OpenFlags.Create | OpenFlags.WriteOnly),
+            };
 
-            await AssertThrowsIOExceptionAsync(() => vault.Manager.AppendAllTextAsync(path, "b"));
-            AssertUnchanged(before, vault);
-            await AssertThrowsIOExceptionAsync(() => OpenAsync(vault, path, OpenFlags.Create | OpenFlags.WriteOnly));
-            AssertUnchanged(before, vault);
+            foreach (Func<Task> operation in operations)
+            {
+                await AssertTooLongAsync(operation);
+                AssertUnchanged(before, vault);
+            }
+        }
+
+        /// <summary>172 bytes are stored as 255, the most a common file system allows.</summary>
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow(-1)]
+        public async Task Create_LongestNameWithoutShortening_IsStoredAsItIs(int? threshold)
+        {
+            await using var vault = await CreateWithoutShorteningAsync(threshold);
+            string path = LongPath(172, string.Empty);
+
+            await vault.Manager.WriteAllBytesAsync(path, Content);
+
+            Assert.IsTrue(vault.PhysicalFiles().Any(stored => Path.GetFileName(stored).Length == 255));
+            CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync(path));
+            await AssertTooLongAsync(() => vault.Manager.WriteAllBytesAsync(path + "x", Content));
         }
 
         [TestMethod]
@@ -153,24 +182,33 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync(LongPath(length, ".dix") + "/a.txt"));
         }
 
-        private static string LongPath(int length, string extension) => "/" + new string('a', length - extension.Length) + extension;
+        /// <summary>With /dir/a.txt.</summary>
+        private static async Task<RecordedVault> CreateWithoutShorteningAsync(int? threshold = null)
+        {
+            RecordedVault vault = await RecordedVault.CreateAsync(
+                TestVaultFormat.Uvf, UvfVaultOptions.Default with { NameShorteningThreshold = threshold });
+            await vault.Manager.WriteAllBytesAsync("/dir/a.txt", Content);
+            return vault;
+        }
 
-        private static Task<Stream> OpenAsync(RecordedVault vault, string path, OpenFlags flags)
-            => ((IStreamStorage)vault.Manager.EncryptingStorage).OpenAsync(path, flags, CancellationToken.None);
-
-        private static async Task AssertThrowsIOExceptionAsync(Func<Task> operation)
+        private static async Task AssertTooLongAsync(Func<Task> operation)
         {
             try
             {
                 await operation();
             }
-            catch (IOException)
+            catch (IOException ex)
             {
-                return; // also a derived type
+                Assert.IsTrue(ex is PathTooLongException || ex.InnerException is PathTooLongException, ex.ToString());
+                return;
             }
 
             Assert.Fail("No exception.");
         }
 
+        private static string LongPath(int length, string extension) => "/" + new string('a', length - extension.Length) + extension;
+
+        private static Task<Stream> OpenAsync(RecordedVault vault, string path, OpenFlags flags)
+            => ((IStreamStorage)vault.Manager.EncryptingStorage).OpenAsync(path, flags, CancellationToken.None);
     }
 }

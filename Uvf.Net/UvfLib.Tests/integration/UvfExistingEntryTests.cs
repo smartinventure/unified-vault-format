@@ -24,9 +24,7 @@ namespace UvfLib.Tests.integration
         {
             await using var vault = await CreateWithDirectoryAsync("/dir");
             var original = Snapshot(vault);
-            FailOn(vault, new[] { nameof(IStorage.DeleteDirectoryAsync) }, call => call == 2);
-            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.EncryptingStorage.DeleteDirectoryAsync("/dir"));
-            vault.Recorder.BeforeCall = null;
+            Directory.Delete(Path.GetDirectoryName(vault.PhysicalFiles().Single(IsContent))!, recursive: true);
             byte[] reference = File.ReadAllBytes(ReferenceDirUvf(vault));
             Assert.IsFalse(await vault.Manager.DirectoryExistsAsync("/dir"));
 
@@ -45,8 +43,9 @@ namespace UvfLib.Tests.integration
             // The content directory is named after the ID, so the same folders mean the same ID.
             CollectionAssert.AreEqual(
                 original.Where(entry => entry.EndsWith('/')).ToArray(), Snapshot(vault).Where(entry => entry.EndsWith('/')).ToArray());
-            string copy = vault.PhysicalFiles().Single(path => Path.GetFileName(path) == "dir.uvf" && path != ReferenceDirUvf(vault));
-            CollectionAssert.AreNotEqual(reference, File.ReadAllBytes(copy));
+            string[] copies = vault.PhysicalFiles().Where(path => Path.GetFileName(path) == "dir.uvf" && path != ReferenceDirUvf(vault)).ToArray();
+            Assert.AreEqual(2, copies.Length, "Of the directory and of the root.");
+            Assert.IsFalse(copies.Any(copy => File.ReadAllBytes(copy).SequenceEqual(reference)));
         }
 
         [TestMethod]

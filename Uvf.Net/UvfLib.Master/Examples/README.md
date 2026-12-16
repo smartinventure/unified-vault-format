@@ -15,8 +15,8 @@ This project provides storage decorators that implement transparent encryption/d
 │  └─────────────────┘  └─────────────────────────────────┘   │
 │            │                          │                     │
 │  ┌─────────▼────────┐       ┌─────────▼──────────┐         │
-│  │ UvfPathTranslator│       │CryptomatorPathTranslator │     │
-│  │ (IVaultPathTranslator)   │ (IVaultPathTranslator)   │     │
+│  │ UvfNodeResolver  │       │CryptomatorPathTranslator │     │
+│  │ (internal)       │       │ (IVaultPathTranslator)   │     │
 │  └──────────────────┘       └──────────────────────────┘     │
 ├─────────────────────────────────────────────────────────────┤
 │                    StorageLib (NuGet)                       │

@@ -14,7 +14,14 @@ namespace UvfLib.Master.Common
         public static async Task<byte[]> ReadAsync(IStorage storage, string path, CancellationToken cancellationToken = default)
         {
             FileObject info = await storage.GetFileInfoAsync(path, cancellationToken).ConfigureAwait(false);
-            byte[] content = new byte[info.Size];
+            return await ReadAsync(storage, path, info.Size, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Reads the whole file, for a caller that already knows its size and has checked it.</summary>
+        /// <exception cref="IOException">The file ended before that size.</exception>
+        public static async Task<byte[]> ReadAsync(IStorage storage, string path, long size, CancellationToken cancellationToken)
+        {
+            byte[] content = new byte[size];
             IntPtr fileHandle = await storage.OpenAsync(path, OpenFlags.ReadOnly, cancellationToken).ConfigureAwait(false);
             GCHandle pin = GCHandle.Alloc(content, GCHandleType.Pinned);
             try

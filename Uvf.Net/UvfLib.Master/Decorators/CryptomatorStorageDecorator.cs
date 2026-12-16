@@ -33,7 +33,6 @@ namespace UvfLib.Master.Decorators
             string? vaultBasePath = null,
             ILogger? logger = null)
             : base(underlyingStorage, vault, 
-                   new CryptomatorPathTranslator(vault, underlyingStorage, vaultBasePath ?? underlyingStorage.BaseFolderOrContainer),
                    vaultBasePath ?? underlyingStorage.BaseFolderOrContainer)
         {
             if (!_vault.IsCryptomatorV8())
@@ -41,11 +40,13 @@ namespace UvfLib.Master.Decorators
                 throw new ArgumentException("VaultHandler must be configured for Cryptomator V8 format", nameof(vault));
             }
             
-            _cryptomatorTranslator = (CryptomatorPathTranslator)_pathTranslator;
+            _cryptomatorTranslator = new CryptomatorPathTranslator(vault, underlyingStorage, _vaultBasePath);
             _logger = logger;
         }
 
-        // Path translation is now handled by CryptomatorPathTranslator
+        /// <inheritdoc/>
+        private protected override async Task<string> GetStoredPathAsync(string virtualPath, CancellationToken cancellationToken)
+            => (await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false)).StoragePath;
 
         #region Directory Operations
 
@@ -161,7 +162,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // Translate virtual path to storage path
-                var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath);
                 
                 // For directories, we need to read from the content directory, not the reference directory
                 // The pathResult.StoragePath for directories points to the reference directory

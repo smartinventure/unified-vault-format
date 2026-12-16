@@ -45,6 +45,21 @@ namespace UvfLib.Tests.integration
             };
         }
 
+        /// <summary>Like ThrowsException, but also accepts a derived type.</summary>
+        public static async Task AssertThrowsIOExceptionAsync(Func<Task> operation)
+        {
+            try
+            {
+                await operation();
+            }
+            catch (IOException)
+            {
+                return;
+            }
+
+            Assert.Fail("No exception.");
+        }
+
         public static bool IsContent(string path) => Path.GetFileName(path) is not ("dir.uvf" or "vault.uvf" or "symlink.uvf");
 
         /// <summary>The dir.uvf in the folder with the encrypted name; the other copy is in the content directory.</summary>

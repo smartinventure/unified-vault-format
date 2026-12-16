@@ -1,0 +1,49 @@
+using StorageLib.Abstractions;
+using UvfLib.Master.Common;
+
+namespace UvfLib.Master.Decorators
+{
+    /// <summary>
+    /// Renames nodes whose stored name no application writes that knows name shortening: conflicting copies of a sync
+    /// service, and names that should have been shortened (file-name-shortening/README.md, "Sync Conflicts").
+    /// </summary>
+    internal sealed class SyncConflictResolver(
+        IStorage storage,
+        UvfNodeResolver resolver,
+        UvfEntryInspector inspector,
+        ShortenedNameStore longNames,
+        UvfNodeMover mover,
+        ChangeLock changes)
+    {
+        /// <summary>Writes the sidecar first, then renames the node. An existing node is never replaced.</summary>
+        /// <param name="node">Where the node belongs.</param>
+        /// <param name="found">The node as found in the same directory.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <exception cref="IOException">There is another node already, or the storage failed.</exception>
+        public async Task StoreAsCanonicalAsync(UvfNode node, FileObject found, CancellationToken cancellationToken)
+        {
+            resolver.EnsureStorable(node);
+            string source = Path.Combine(node.ParentContentPath, found.Filename);
+            using (await changes.EnterAsync(cancellationToken).ConfigureAwait(false))
+            {
+                UvfEntry existing = await inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);
+                bool isFree = existing.Kind == UvfEntryKind.None || (existing.Kind == UvfEntryKind.Leftover && found.IsDirectory);
+                if (!isFree)
+                {
+                    throw new IOException("There is already a node with this name.");
+                }
+
+                await longNames.WriteSidecarAsync(node, cancellationToken).ConfigureAwait(false);
+                if (found.IsDirectory)
+                {
+                    await mover.MoveFolderAsync(source, node.StoredPath, overwrite: false, cancellationToken).ConfigureAwait(false);
+                    await StorageDirectory.DeleteTreeAsync(storage, source, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await mover.MoveFileAsync(source, node.StoredPath, overwrite: false, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+}

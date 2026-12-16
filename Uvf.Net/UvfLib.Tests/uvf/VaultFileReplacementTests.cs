@@ -173,13 +173,14 @@ public class VaultFileReplacementTests
             seedsOfReader = reader.SeedDigests.Count;
             throw new FileNotFoundException("The temporary file is not there any more.");
         });
+        folder.Recorder.ClearCalls();
 
         await vault.RotateSeedAsync(VaultFolder.Admin);
 
         Assert.AreEqual(2, seedsOfReader);
         folder.AssertVaultIsThere();
         await AssertStoredAsync(folder, vault);
-        Assert.AreEqual(1, folder.Recorder.Calls.Count(call => call == nameof(IStorage.MoveAsync)) - 1, "Nothing may be moved again.");
+        Assert.AreEqual(1, folder.Recorder.Calls.Count(call => call == nameof(IStorage.MoveAsync)), "Nothing may be moved again.");
     }
 
     [TestMethod]

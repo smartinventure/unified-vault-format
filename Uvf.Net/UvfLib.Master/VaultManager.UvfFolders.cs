@@ -16,7 +16,7 @@ namespace UvfLib.Master
         /// <param name="adminPassword">The admin password.</param>
         /// <param name="userId">The new user.</param>
         /// <param name="userPassword">The new user's password.</param>
-        /// <param name="pins">See <see cref="LoadUvfVaultAsync(string, char[], string, SeedPins)"/>.</param>
+        /// <param name="pins">See <see cref="LoadUvfVaultAsync(string, char[], string, SeedPins, Microsoft.Extensions.Logging.ILogger)"/>.</param>
         /// <returns>The digests to pin from now on.</returns>
         /// <exception cref="FileNotFoundException">There is no UVF vault.</exception>
         public static Task<IReadOnlyList<byte[]>> AddUserToVaultAsync(
@@ -55,7 +55,7 @@ namespace UvfLib.Master
         /// <summary>Everybody who can open the vault besides the administrator, see <see cref="Users"/>.</summary>
         /// <param name="vaultPath">The vault's folder.</param>
         /// <param name="password">The password of the administrator or of any user.</param>
-        /// <param name="pins">See <see cref="LoadUvfVaultAsync(string, char[], string, SeedPins)"/>.</param>
+        /// <param name="pins">See <see cref="LoadUvfVaultAsync(string, char[], string, SeedPins, Microsoft.Extensions.Logging.ILogger)"/>.</param>
         public static async Task<IReadOnlyList<VaultRecipient>> GetVaultUsersAsync(string vaultPath, char[] password, SeedPins? pins = null)
         {
             IStorage storage = await OpenLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);

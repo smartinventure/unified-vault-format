@@ -1,6 +1,5 @@
 using StorageLib.Abstractions;
 using StorageLib.Streaming;
-using UvfLib.Master.Abstractions;
 using UvfLib.Master.Common;
 using UvfLib.Vault;
 using System.Runtime.ExceptionServices;
@@ -20,7 +19,6 @@ namespace UvfLib.Master.Decorators
         protected readonly IStorage _underlyingStorage;
         private protected readonly UnderlyingFiles _underlyingFiles;
         protected readonly VaultHandler _vault;
-        protected readonly IVaultPathTranslator _pathTranslator;
         protected readonly string _vaultBasePath;
         protected bool _disposed;
 
@@ -31,13 +29,11 @@ namespace UvfLib.Master.Decorators
         protected CryptorStorageDecoratorBase(
             IStorage underlyingStorage,
             VaultHandler vault,
-            IVaultPathTranslator pathTranslator,
             string vaultBasePath)
         {
             _underlyingStorage = underlyingStorage ?? throw new ArgumentNullException(nameof(underlyingStorage));
             _underlyingFiles = new UnderlyingFiles(underlyingStorage);
             _vault = vault ?? throw new ArgumentNullException(nameof(vault));
-            _pathTranslator = pathTranslator ?? throw new ArgumentNullException(nameof(pathTranslator));
             _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
         }
 
@@ -69,10 +65,13 @@ namespace UvfLib.Master.Decorators
             
             try
             {
-                // 1. Translate virtual path to physical path (via vault path translator)
-                var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
-                string physicalPath = pathResult.StoragePath;
-                
+                // 1. Translate virtual path to physical path. Some storages also create the file for Truncate.
+                bool mayCreate = (flags & (OpenFlags.Create | OpenFlags.Truncate)) != 0;
+                using StoredFileTarget target = mayCreate
+                    ? await PrepareFileCreationAsync(virtualPath, cancellationToken)
+                    : new StoredFileTarget(await GetStoredPathAsync(virtualPath, cancellationToken));
+                string physicalPath = target.Path;
+
                 // 2. Open underlying file handle. Writing into an existing file needs its header and the
                 // chunks around the change, so a write-only handle is opened read-write below. Append is
                 // handled by CryptoHandle, which positions every write itself.
@@ -367,7 +366,20 @@ namespace UvfLib.Master.Decorators
 
         #region Abstract Methods - Format Specific
 
-        // Path translation is now handled by the IVaultPathTranslator
+        /// <summary>Where the storage holds the content of a file, whether or not it exists.</summary>
+        private protected abstract Task<string> GetStoredPathAsync(string virtualPath, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Like <see cref="GetStoredPathAsync"/>, for a file that is created there if it does not exist. The result is
+        /// disposed as soon as the file exists.
+        /// </summary>
+        private protected virtual async Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
+            => new(await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false));
+
+        /// <summary>Throws if no file can have this path. Called before a missing parent directory is created.</summary>
+        private protected virtual void EnsureCanBeCreated(string virtualPath)
+        {
+        }
 
         // Directory operations - format specific
         public abstract Task CreateDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default);
@@ -408,8 +420,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // 1. Translate virtual path to physical path
-                var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
-                string physicalPath = pathResult.StoragePath;
+                string physicalPath = await GetStoredPathAsync(virtualPath, cancellationToken);
                 
                 // 2. Open the underlying file and wrap its stream with decryption
                 return await OpenStreamAsync(physicalPath, OpenFlags.ReadOnly, stream => _vault.GetDecryptingStream(stream, leaveOpen: false), cancellationToken);
@@ -450,12 +461,13 @@ namespace UvfLib.Master.Decorators
                 }
                 if (parentDir != "/" && !await DirectoryExistsAsync(parentDir, cancellationToken))
                 {
+                    EnsureCanBeCreated(virtualPath);
                     await CreateDirectoryAsync(parentDir, cancellationToken);
                 }
                 
                 // 2. Translate virtual path to physical path
-                var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
-                string physicalPath = pathResult.StoragePath;
+                using StoredFileTarget target = await PrepareFileCreationAsync(virtualPath, cancellationToken);
+                string physicalPath = target.Path;
                 
                 // 3. Ensure physical parent directory exists
                 string? physicalParentDir = Path.GetDirectoryName(physicalPath);
@@ -493,8 +505,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // 1. Translate virtual path to physical path
-                var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
-                string physicalPath = pathResult.StoragePath;
+                string physicalPath = await GetStoredPathAsync(virtualPath, cancellationToken);
                 
                 // 2. Open the underlying file
                 // Note: For read/write streams, we might need a more sophisticated wrapper
@@ -774,7 +785,7 @@ namespace UvfLib.Master.Decorators
             => _underlyingStorage.FileExistsAsync(physicalPath, cancellationToken);
 
         /// <summary>Removes an empty directory that a moved one replaces, and throws when something else is there.</summary>
-        protected virtual async Task ClearDirectoryMoveDestinationAsync(string destination, CancellationToken cancellationToken)
+        private async Task ClearDirectoryMoveDestinationAsync(string destination, CancellationToken cancellationToken)
         {
             if (await FileExistsAsync(destination, cancellationToken).ConfigureAwait(false))
             {

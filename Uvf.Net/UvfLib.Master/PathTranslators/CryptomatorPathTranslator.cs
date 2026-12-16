@@ -44,7 +44,6 @@ namespace UvfLib.Master.PathTranslators
         #region IVaultPathTranslator Properties
 
         public UvfLib.Master.Abstractions.VaultFormat Format => UvfLib.Master.Abstractions.VaultFormat.CryptomatorV8;
-        public bool IsEncryptionEnabled => true; // Cryptomator is always encrypted
         public string BaseStoragePath => _vaultBasePath;
 
         #endregion
@@ -66,7 +65,6 @@ namespace UvfLib.Master.PathTranslators
                 {
                     StoragePath = rootStoragePath,
                     ContentDirectoryPath = rootStoragePath,
-                    IsEncrypted = true,
                     RequiresDirectoryCreation = false
                 };
             }
@@ -132,7 +130,6 @@ namespace UvfLib.Master.PathTranslators
                     ContentDirectoryPath = finalDirReferencePath,
                     EncryptedFilename = actualFinalDirectoryName,
                     ParentMetadata = currentDirMetadata,
-                    IsEncrypted = true,
                     RequiresDirectoryCreation = true
                 };
             }
@@ -168,7 +165,6 @@ namespace UvfLib.Master.PathTranslators
                     ContentDirectoryPath = contentDir,
                     EncryptedFilename = actualFileName,
                     ParentMetadata = currentDirMetadata,
-                    IsEncrypted = true,
                     RequiresDirectoryCreation = isShortened // Shortened files need directory creation
                 };
             }

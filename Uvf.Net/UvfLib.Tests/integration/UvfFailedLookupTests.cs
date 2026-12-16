@@ -107,10 +107,11 @@ namespace UvfLib.Tests.integration
         {
             await using var vault = await CreateWithDirectoryAsync("/dir");
 
-            // The look for symlink.uvf, made for the entry.
+            // The second one is the look into the folder of the entry.
+            int listings = 0;
             vault.Recorder.BeforeCall = name =>
             {
-                if (name == nameof(IStorage.FileExistsAsync))
+                if (name == nameof(IStorage.ReadDirAsync) && ++listings == 2)
                 {
                     throw new OperationCanceledException();
                 }

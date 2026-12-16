@@ -36,6 +36,7 @@ namespace UvfLib.Vault
         private readonly UvfLib.Core.Api.Cryptor _cryptor;
         private readonly UvfLib.Core.Common.PerpetualMasterkey? _perpetualMasterkey; // Cryptomator only
         private readonly UVFMasterkeyImpl? _uvfMasterkey; // UVF only
+        private readonly NameShortening? _nameShortening; // UVF only
         private static readonly RandomNumberGenerator CsPrng = RandomNumberGenerator.Create(); // Static instance for loading
         private bool _disposed = false;
 
@@ -70,11 +71,17 @@ namespace UvfLib.Vault
             _perpetualMasterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
         }
 
-        private VaultHandler(UvfLib.Core.V3.CryptorImpl cryptor, UVFMasterkeyImpl masterkey)
+        private VaultHandler(UvfLib.Core.V3.CryptorImpl cryptor, UVFMasterkeyImpl masterkey, NameShortening nameShortening)
         {
             _cryptor = cryptor;
             _uvfMasterkey = masterkey;
+            _nameShortening = nameShortening;
         }
+
+        /// <summary>How the vault stores long names.</summary>
+        /// <exception cref="InvalidOperationException">This is not a UVF vault.</exception>
+        internal NameShortening NameShortening
+            => _nameShortening ?? throw new InvalidOperationException("This is only supported for UVF vaults.");
 
         private UVFMasterkeyImpl UvfMasterkey
             => _uvfMasterkey ?? throw new InvalidOperationException("This is only supported for UVF vaults.");
@@ -341,29 +348,6 @@ namespace UvfLib.Vault
         }
 
         /// <summary>
-        /// Gets the physical vault path for a directory based on its DirId string (Base64Url encoded).
-        /// Useful for finding a child directory's physical path when its DirId is known from parent metadata.
-        /// </summary>
-        /// <param name="dirIdBase64Url">The Base64Url encoded DirId of the directory.</param>
-        /// <param name="seedId">The seed ID associated with this directory (e.g., from parent or vault default).</param>
-        /// <returns>The relative physical path (e.g., "d/XX/YYYY...").</returns>
-        public string GetDirectoryPathByDirIdString(string dirIdBase64Url, int seedId)
-        {
-            if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
-            if (string.IsNullOrEmpty(dirIdBase64Url)) throw new ArgumentNullException(nameof(dirIdBase64Url));
-
-            var dirCryptor = _cryptor.DirectoryContentCryptor();
-            if (dirCryptor == null) throw new InvalidOperationException("Directory cryptor not available.");
-
-            byte[] dirIdBytes = Base64Url.Decode(dirIdBase64Url);
-            // Create a temporary DirectoryMetadata instance to pass to the existing DirPath method.
-            // The children list can be empty as it's not used by DirPath itself.
-            // Use the factory method instead of the internal constructor
-            var tempMetadata = dirCryptor.NewDirectoryMetadata(); // Use factory method
-            return dirCryptor.DirPath(tempMetadata);
-        }
-
-        /// <summary>
         /// Calculates the expected size of an encrypted file based on its original size.
         /// </summary>
         /// <param name="sourceFileSize">The size of the source file in bytes</param>
@@ -513,7 +497,7 @@ namespace UvfLib.Vault
             try
             {
                 // Convert symlink target to UTF-8 bytes (Normalization Form C as per UVF spec)
-                targetBytes = System.Text.Encoding.UTF8.GetBytes(symlinkTarget.Normalize(System.Text.NormalizationForm.FormC));
+                targetBytes = UvfSymlinkTarget.ToCleartextBytes(symlinkTarget);
                 return UvfSmallFile.Encrypt(UvfNodeType.Symlink, (UvfLib.Core.V3.CryptorImpl)_cryptor, targetBytes);
             }
             catch (Exception ex) when (!(ex is ArgumentNullException || ex is InvalidOperationException))
@@ -534,7 +518,7 @@ namespace UvfLib.Vault
         /// <exception cref="ArgumentNullException">If encryptedSymlinkBytes is null</exception>
         /// <exception cref="InvalidOperationException">If this is not a UVF vault or the cryptor is not available</exception>
         /// <exception cref="AuthenticationFailedException">If the encrypted data authentication fails</exception>
-        /// <exception cref="InvalidCiphertextException">If the file is truncated, or its spec version or seed is unknown</exception>
+        /// <exception cref="InvalidCiphertextException">If the file is truncated, its spec version or seed is unknown, or the target is not UTF-8</exception>
         /// <exception cref="CryptoException">If decryption fails for another reason</exception>
         public string DecryptSymlinkTarget(byte[] encryptedSymlinkBytes)
         {
@@ -548,8 +532,7 @@ namespace UvfLib.Vault
                 targetBytes = UvfSmallFile.Decrypt(
                     UvfNodeType.Symlink, (UvfLib.Core.V3.CryptorImpl)_cryptor, encryptedSymlinkBytes, out _);
 
-                // Convert back to string (UTF-8 Normalization Form C)
-                return System.Text.Encoding.UTF8.GetString(targetBytes);
+                return UvfSymlinkTarget.FromCleartextBytes(targetBytes);
             }
             catch (Exception ex) when (ex is not (CryptoException or InvalidOperationException))
             {

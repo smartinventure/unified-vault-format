@@ -15,10 +15,22 @@ namespace UvfLib.Tests.integration
     /// </summary>
     public class RecordingStorageProxy : DispatchProxy
     {
+        private const string MoveArrow = " -> ";
+
         private readonly ConcurrentQueue<string> _calls = new();
+        private readonly ConcurrentQueue<string> _changes = new();
         private IStorage _target = null!;
 
         public List<string> Calls => _calls.ToList();
+
+        /// <summary>
+        /// The calls that created, moved or deleted something, with the paths below the vault, e.g.
+        /// <c>MoveAsync /d/a -> /d/b</c>. An OpenAsync counts if it can create the file.
+        /// </summary>
+        public List<string> Changes => _changes.ToList();
+
+        /// <summary>Runs before each call that has a path, with the name of the member and the (first) path.</summary>
+        public Action<string, string>? BeforePath { get; set; }
 
         /// <summary>Runs before each call, with the name of the member.</summary>
         public Action<string>? BeforeCall { get; set; }
@@ -44,6 +56,7 @@ namespace UvfLib.Tests.integration
         public void ClearCalls()
         {
             _calls.Clear();
+            _changes.Clear();
             Interlocked.Exchange(ref _bytesWritten, 0);
         }
 
@@ -53,6 +66,12 @@ namespace UvfLib.Tests.integration
 
             _calls.Enqueue(targetMethod.Name);
             BeforeCall?.Invoke(targetMethod.Name);
+            if (args is { Length: > 0 } && args[0] is string path)
+            {
+                BeforePath?.Invoke(targetMethod.Name, path);
+                RecordChange(targetMethod.Name, path, args);
+            }
+
             if (targetMethod.Name == nameof(IStorage.WriteAsync) && args is { Length: > 3 } && args[3] is long size)
             {
                 Interlocked.Add(ref _bytesWritten, size);
@@ -73,6 +92,21 @@ namespace UvfLib.Tests.integration
             {
                 ExceptionDispatchInfo.Throw(exception.InnerException);
                 throw;
+            }
+        }
+
+        private void RecordChange(string member, string path, object?[] args)
+        {
+            bool isChange = member switch
+            {
+                nameof(IStorage.OpenAsync) => args[1] is OpenFlags flags && (flags & OpenFlags.Create) != 0,
+                nameof(IStorage.CreateDirectoryAsync) or nameof(IStorage.DeleteAsync) => true,
+                nameof(IStorage.DeleteDirectoryAsync) or nameof(IStorage.MoveAsync) => true,
+                _ => false,
+            };
+            if (isChange)
+            {
+                _changes.Enqueue($"{member} {path}" + (member == nameof(IStorage.MoveAsync) ? MoveArrow + args[1] : string.Empty));
             }
         }
     }
