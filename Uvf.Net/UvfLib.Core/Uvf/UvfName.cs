@@ -10,8 +10,8 @@ namespace UvfLib.Core.Uvf;
 /// </summary>
 public static class UvfName
 {
-    private const string ComposedSample = "é";
-    private const string DecomposedSample = "é";
+    private const string ComposedSample = "\u00E9";
+    private const string DecomposedSample = "e\u0301";
     private const int Base64GroupLength = 4;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);

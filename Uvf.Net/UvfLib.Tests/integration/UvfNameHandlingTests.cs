@@ -16,8 +16,8 @@ namespace UvfLib.Tests.integration
     [TestClass]
     public class UvfNameHandlingTests
     {
-        private const string NfcName = "Café";
-        private const string NfdName = "Café";
+        private const string NfcName = "Caf\u00E9";
+        private const string NfdName = "Cafe\u0301";
         private const string NfcPath = "/" + NfcName;
         private const string NfdPath = "/" + NfdName;
 
@@ -141,8 +141,14 @@ namespace UvfLib.Tests.integration
             FileObject[] entries = (await vault.Storage.ReadDirAsync("/")).ToArray();
 
             CollectionAssert.AreEquivalent(new[] { "good.txt", "gooddir" }, entries.Select(entry => entry.Filename).ToArray());
+            string[] errorTypes = Enumerable.Repeat("InvalidNameException", 5)
+                .Append("InvalidCiphertextException")
+                .Append("AuthenticationFailedException")
+                .Append("InvalidCiphertextException")
+                .Append("ArgumentException")
+                .Append("InvalidNameException").ToArray();
             string[] expected = unusable.Append(unusableDirectory)
-                .Select(name => $"Skipped a directory entry that cannot be read: {name}").ToArray();
+                .Zip(errorTypes, (name, error) => $"Skipped a directory entry that cannot be read: {name} ({error})").ToArray();
             CollectionAssert.AreEquivalent(expected, vault.Logger.Entries);
         }
 

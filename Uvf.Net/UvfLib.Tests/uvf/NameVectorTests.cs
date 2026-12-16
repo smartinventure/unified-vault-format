@@ -35,15 +35,15 @@ public class NameVectorTests
     }
 
     [TestMethod]
-    [DataRow("Café.txt")]
-    [DataRow("Café.txt")]
+    [DataRow("Caf\u00E9.txt")]
+    [DataRow("Cafe\u0301.txt")]
     public void EncryptFilename_EitherNormalizationForm_GivesSameCiphertextName(string input)
     {
         SpecVectors vectors = SpecVectors.Load(2);
         SpecName cafe = vectors.Names.Single(name => name.CiphertextName == CafeCiphertextName);
 
         Assert.AreEqual(CafeCiphertextName, Cryptor(vectors, cafe).EncryptFilename(input, cafe.ParentDirId));
-        Assert.AreEqual("Café.txt", Cryptor(vectors, cafe).DecryptFilename(CafeCiphertextName, cafe.ParentDirId));
+        Assert.AreEqual("Caf\u00E9.txt", Cryptor(vectors, cafe).DecryptFilename(CafeCiphertextName, cafe.ParentDirId));
     }
 
     private static FileNameCryptorImpl Cryptor(SpecVectors vectors, SpecName name)

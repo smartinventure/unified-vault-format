@@ -13,7 +13,10 @@ internal static class InvariantGlobalizationProcess
     public const string CheckCommand = "check-normalization";
     public const string CreateUvfCommand = "create-uvf";
     public const string LoadUvfCommand = "load-uvf";
+    public const string LoadUvfWithKeyCommand = "load-uvf-with-key";
+    public const string RecoverUvfCommand = "recover-uvf";
     public const string CryptomatorCommand = "create-and-load-cryptomator";
+    public const string KeyUser = "alice";
     public const string Password = "invariant-pass-123";
     public const string Success = "OK";
 
@@ -51,6 +54,9 @@ internal static class InvariantGlobalizationProcess
                 CheckCommand => Task.Run(UvfName.EnsureNormalizationAvailable),
                 CreateUvfCommand => VaultManager.CreateUvfVaultAsync(command[1], Password.ToCharArray()),
                 LoadUvfCommand => VaultManager.LoadUvfVaultAsync(command[1], Password.ToCharArray()),
+                LoadUvfWithKeyCommand => VaultManager.LoadUvfVaultWithEncryptedKeyAsync(
+                    command[1], Convert.FromBase64String(command[2]), Password.ToCharArray(), KeyUser),
+                RecoverUvfCommand => RecoverUvfAsync(command[1], command[2]),
                 CryptomatorCommand => CreateAndLoadCryptomatorAsync(command[1]),
                 _ => throw new ArgumentException($"Unknown command {command[0]}"),
             });
@@ -60,6 +66,12 @@ internal static class InvariantGlobalizationProcess
         {
             Console.WriteLine($"{exception.GetType().Name}: {exception.Message}");
         }
+    }
+
+    private static async Task RecoverUvfAsync(string directory, string recoveryKey)
+    {
+        using var storage = await StorageFactory.CreateInitializedLocalStorageAsync(directory);
+        await VaultManager.RecoverUvfVaultAsync(storage, VaultManager.StorageRoot, recoveryKey, Password.ToCharArray());
     }
 
     private static async Task CreateAndLoadCryptomatorAsync(string directory)

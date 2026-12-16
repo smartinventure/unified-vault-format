@@ -533,7 +533,7 @@ namespace UvfLib.Master.Decorators
             }
 
             // Check file existence
-            bool fileExists = await FileExistsAsync(path, cancellationToken);
+            bool fileExists = await FileExistsOrThrowAsync(path, cancellationToken);
 
             // Handle Create + Exclusive combination
             if (shouldCreate && isExclusive && fileExists)
@@ -661,7 +661,7 @@ namespace UvfLib.Master.Decorators
             // For encrypted files, we need to read existing content, append, and rewrite
             // This is not as efficient as regular file append, but necessary for encryption
             string existingContent = "";
-            if (await FileExistsAsync(path))
+            if (await FileExistsOrThrowAsync(path))
             {
                 existingContent = await ReadAllTextAsync(path, encoding, cancellationToken);
             }
@@ -755,6 +755,20 @@ namespace UvfLib.Master.Decorators
                 throw new IOException($"Cannot move directory '{source}' into itself");
             }
 
+            await ClearDirectoryMoveDestinationAsync(destination, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>
+        /// Whether the file exists, for callers that create or replace it if not. A format whose
+        /// <see cref="FileExistsAsync"/> also says no after an error must throw here.
+        /// </summary>
+        protected virtual Task<bool> FileExistsOrThrowAsync(string path, CancellationToken cancellationToken = default)
+            => FileExistsAsync(path, cancellationToken);
+
+        /// <summary>Removes an empty directory that a moved one replaces, and throws when something else is there.</summary>
+        protected virtual async Task ClearDirectoryMoveDestinationAsync(string destination, CancellationToken cancellationToken)
+        {
             if (await FileExistsAsync(destination, cancellationToken).ConfigureAwait(false))
             {
                 throw new IOException($"Cannot replace file '{destination}' with a directory");
@@ -770,8 +784,6 @@ namespace UvfLib.Master.Decorators
 
                 await DeleteDirectoryAsync(destination, cancellationToken).ConfigureAwait(false);
             }
-
-            return true;
         }
 
         /// <summary>

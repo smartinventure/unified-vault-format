@@ -4,6 +4,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UvfLib.Core.Api;
 using UvfLib.Core.Uvf;
 using UvfLib.Core.V3;
+using UvfLib.Master;
 
 namespace UvfLib.Tests.Uvf;
 
@@ -11,8 +12,8 @@ namespace UvfLib.Tests.Uvf;
 [TestClass]
 public class UvfNameTests
 {
-    private const string Composed = "Café";
-    private const string Decomposed = "Café";
+    private const string Composed = "Caf\u00E9";
+    private const string Decomposed = "Cafe\u0301";
 
     private static readonly UVFMasterkeyImpl Masterkey = SpecVectors.Load(2).CreateMasterkey();
     private static readonly DirectoryMetadataImpl Parent = new(Masterkey.GetInitialRevision(), Masterkey.GetRootDirId());
@@ -156,7 +157,7 @@ public class UvfNameTests
     [DataRow("AAEC ")]
     [DataRow("AA\nEC")]
     [DataRow("A")]
-    [DataRow("AAECé")]
+    [DataRow("AAEC\u00E9")]
     [DataRow("AA.C")]
     public void DecodeCanonicalBase64Url_OtherText_Throws(string text)
         => Assert.ThrowsException<FormatException>(() => UvfName.DecodeCanonicalBase64Url(text));
@@ -185,17 +186,31 @@ public class UvfNameTests
     }
 
     [TestMethod]
-    public async Task LoadUvfVault_InvariantGlobalization_Throws()
+    public async Task OpenUvfVault_InvariantGlobalization_ThrowsAndWritesNothing()
     {
         string directory = NewDirectoryPath();
+        char[] password = InvariantGlobalizationProcess.Password.ToCharArray();
         try
         {
-            (await UvfLib.Master.VaultManager.CreateUvfVaultAsync(
-                directory, InvariantGlobalizationProcess.Password.ToCharArray())).Dispose();
+            using VaultManager vault = await VaultManager.CreateUvfVaultAsync(directory, password);
+            string recoveryKey = await vault.CreateRecoveryKeyAsync(password);
+            (byte[] publicKey, byte[] privateKey) = VaultManager.GenerateUserKeyPair(password);
+            await VaultManager.AddPublicKeyUserAsync(directory, password, InvariantGlobalizationProcess.KeyUser, publicKey);
+            string[] files = Directory.GetFiles(directory);
+            byte[] vaultFile = File.ReadAllBytes(files.Single());
 
-            string output = InvariantGlobalizationProcess.Run(InvariantGlobalizationProcess.LoadUvfCommand, directory);
-
-            StringAssert.StartsWith(output, nameof(PlatformNotSupportedException));
+            foreach (string[] command in new[]
+            {
+                new[] { InvariantGlobalizationProcess.LoadUvfCommand, directory },
+                new[] { InvariantGlobalizationProcess.LoadUvfWithKeyCommand, directory, Convert.ToBase64String(privateKey) },
+                new[] { InvariantGlobalizationProcess.RecoverUvfCommand, directory, recoveryKey },
+            })
+            {
+                StringAssert.StartsWith(
+                    InvariantGlobalizationProcess.Run(command), nameof(PlatformNotSupportedException), command[0]);
+                CollectionAssert.AreEqual(files, Directory.GetFiles(directory), command[0]);
+                CollectionAssert.AreEqual(vaultFile, File.ReadAllBytes(files[0]), command[0]);
+            }
         }
         finally
         {

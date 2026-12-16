@@ -48,6 +48,38 @@ namespace UvfLib.Master.Common
         public static Task WriteToDiskAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default) =>
             WriteAsync(storage, path, content, (handle, token) => storage.FlushToDiskAsync(path, handle, token), cancellationToken);
 
+        /// <summary>
+        /// Creates the file with this content. It appears complete or not at all, and an existing file is never
+        /// replaced: the content is written next to it and then moved.
+        /// </summary>
+        /// <exception cref="IOException">The file exists, or the storage failed.</exception>
+        public static async Task WriteNewAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default)
+        {
+            string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await WriteAsync(storage, temporaryPath, content, cancellationToken).ConfigureAwait(false);
+                await storage.MoveAsync(temporaryPath, path, overwrite: false, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await TryDeleteAsync(storage, temporaryPath).ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        private static async Task TryDeleteAsync(IStorage storage, string path)
+        {
+            try
+            {
+                await storage.DeleteAsync(path, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The caller reports why the write failed. A temporary file that stays behind is never read.
+            }
+        }
+
         private static async Task WriteAsync(
             IStorage storage, string path, byte[] content, Func<IntPtr, CancellationToken, Task> beforeClose, CancellationToken cancellationToken)
         {

@@ -1,3 +1,4 @@
+using UvfLib.Tests.Uvf;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UvfLib.Core.Common;
 using System;
@@ -185,38 +186,36 @@ namespace UvfLib.Tests.V3
             [DisplayName("Decrypt file with incorrect seed")]
             public void TestDecryptMalformed3()
             {
-                DirectoryMetadataImpl differentRevision = new DirectoryMetadataImpl(
-                    DirectoryContentCryptorImplTest.masterkey.GetFirstRevision(),
-                    new byte[32]); // Removed null for children
+                using UVFMasterkeyImpl seeds = SpecVectors.Load(2).CreateMasterkey();
+                var right = new DirectoryMetadataImpl(seeds.GetInitialRevision(), new byte[32]);
+                var otherSeed = new DirectoryMetadataImpl(seeds.GetCurrentRevision(), new byte[32]);
+                Assert.AreNotEqual(right.SeedId, otherSeed.SeedId);
 
-                IDirectoryContentCryptor.Decrypting differentRevisionDec =
-                    DirectoryContentCryptorImplTest.dirCryptor.FileNameDecryptor(differentRevision);
-
-                Assert.ThrowsException<AuthenticationFailedException>(() =>
-                {
-                    differentRevisionDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg.uvf");
-                });
+                AssertOnlyDecryptsWith(seeds, right, otherSeed);
             }
 
             [TestMethod]
             [DisplayName("Decrypt file with incorrect dirId")]
             public void TestDecryptMalformed4()
             {
-                // Create a different, but valid, 32-byte directory ID
-                byte[] differentDirId = new byte[32];
-                Array.Fill(differentDirId, (byte)0xFF); // Fill with a different value
+                using UVFMasterkeyImpl seeds = SpecVectors.Load(2).CreateMasterkey();
+                byte[] otherDirId = new byte[32];
+                Array.Fill(otherDirId, (byte)0xFF);
 
-                DirectoryMetadataImpl differentDirIdMetadata = new DirectoryMetadataImpl(
-                    DirectoryContentCryptorImplTest.masterkey.GetCurrentRevision(), // Use current revision like in setup
-                    differentDirId); // Removed null for children
+                AssertOnlyDecryptsWith(
+                    seeds,
+                    new DirectoryMetadataImpl(seeds.GetInitialRevision(), new byte[32]),
+                    new DirectoryMetadataImpl(seeds.GetInitialRevision(), otherDirId));
+            }
 
-                IDirectoryContentCryptor.Decrypting differentDirIdDec =
-                    DirectoryContentCryptorImplTest.dirCryptor.FileNameDecryptor(differentDirIdMetadata);
+            private static void AssertOnlyDecryptsWith(UVFMasterkeyImpl seeds, DirectoryMetadataImpl right, DirectoryMetadataImpl wrong)
+            {
+                DirectoryContentCryptor cryptor = CryptorProvider.ForScheme(CryptorProvider.Scheme.UVF_DRAFT)
+                    .Provide(seeds, CSPRNG).DirectoryContentCryptor();
+                string ciphertext = cryptor.FileNameEncryptor(right).Encrypt("file1.txt");
 
-                Assert.ThrowsException<AuthenticationFailedException>(() =>
-                {
-                    differentDirIdDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg.uvf");
-                });
+                Assert.AreEqual("file1.txt", cryptor.FileNameDecryptor(right).Decrypt(ciphertext));
+                Assert.ThrowsException<AuthenticationFailedException>(() => cryptor.FileNameDecryptor(wrong).Decrypt(ciphertext));
             }
         }
     }
