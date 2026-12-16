@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Threading.Tasks;
 using StorageLib.Abstractions;
 
 namespace UvfLib.Tests.integration
@@ -21,6 +22,9 @@ namespace UvfLib.Tests.integration
 
         /// <summary>Runs before each call, with the name of the member.</summary>
         public Action<string>? BeforeCall { get; set; }
+
+        /// <summary>Runs after each call has taken effect, with the name of the member. An exception looks like a lost reply.</summary>
+        public Action<string>? AfterCall { get; set; }
 
         private long _bytesWritten;
 
@@ -56,7 +60,14 @@ namespace UvfLib.Tests.integration
 
             try
             {
-                return targetMethod.Invoke(_target, args);
+                object? result = targetMethod.Invoke(_target, args);
+                if (AfterCall != null)
+                {
+                    (result as Task)?.GetAwaiter().GetResult();
+                    AfterCall(targetMethod.Name);
+                }
+
+                return result;
             }
             catch (TargetInvocationException exception) when (exception.InnerException is not null)
             {

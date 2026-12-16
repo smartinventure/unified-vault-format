@@ -298,7 +298,8 @@ namespace UvfLib.Vault.VaultHelpers
 
         /// <summary>
         /// Writes what is still in memory and closes the file. If that fails, the exception is thrown for a UVF file
-        /// after everything is closed. For Cryptomator v8 it is ignored, as it has always been.
+        /// after everything is closed, and an error of closing the file is then not reported, as only the first one
+        /// means lost data. For Cryptomator v8 it is ignored, as it has always been.
         /// </summary>
         protected override void Dispose(bool disposing)
         {
@@ -324,13 +325,21 @@ namespace UvfLib.Vault.VaultHelpers
                         error = _layout.HasEofBlock ? ExceptionDispatchInfo.Capture(ex) : null;
                     }
 
+                    _disposed = true;
                     _chunkManager.Dispose();
                     _fileHeader.Dispose(); // the content key
 
                     // Dispose underlying stream if we own it
                     if (!_leaveOpen)
                     {
-                        _underlyingStream?.Dispose();
+                        try
+                        {
+                            _underlyingStream.Dispose();
+                        }
+                        catch when (error != null)
+                        {
+                            // The first error is thrown below.
+                        }
                     }
                 }
                 _disposed = true;

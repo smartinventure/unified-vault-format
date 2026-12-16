@@ -40,20 +40,111 @@ namespace UvfLib.Master.Decorators
 
         public async Task MoveAsync(string source, string destination, bool overwrite, CancellationToken cancellationToken)
         {
-            await storage.MoveAsync(source, destination, overwrite, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await storage.MoveAsync(source, destination, overwrite, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await FollowFailedMoveAsync(source, destination, overwrite).ConfigureAwait(false);
+                throw;
+            }
+
             _openFiles.Move(source, destination);
         }
 
         public async Task DeleteAsync(string path, CancellationToken cancellationToken)
         {
-            await storage.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await storage.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await DetachMissingAsync(path).ConfigureAwait(false);
+                throw;
+            }
+
             _openFiles.Detach(path);
         }
 
         public async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken)
         {
-            await storage.DeleteDirectoryAsync(path, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await storage.DeleteDirectoryAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await DetachMissingAsync(path).ConfigureAwait(false);
+                throw;
+            }
+
             _openFiles.Detach(path);
+        }
+
+        /// <summary>
+        /// A move that failed may still have moved the file, or only deleted the one it was to replace. Where that stays
+        /// unclear, the open file is detached: its handles keep its length, but never share it with another file.
+        /// </summary>
+        private async Task FollowFailedMoveAsync(string source, string destination, bool overwrite)
+        {
+            IReadOnlyList<string> sources = _openFiles.PathsAtOrBelow(source);
+            foreach (string path in _openFiles.PathsAtOrBelow(destination).Except(sources))
+            {
+                // With overwrite, a file that is there can be the old one or a copy of the source.
+                if (overwrite || await ExistsAsync(path).ConfigureAwait(false) != true)
+                {
+                    _openFiles.Detach(path);
+                }
+            }
+
+            foreach (string path in sources)
+            {
+                bool? isStillThere = await ExistsAsync(path).ConfigureAwait(false);
+                if (isStillThere == true)
+                {
+                    continue;
+                }
+
+                string newPath = destination + path[source.Length..];
+                if (isStillThere == false && await ExistsAsync(newPath).ConfigureAwait(false) == true)
+                {
+                    _openFiles.Move(path, newPath);
+                }
+                else
+                {
+                    _openFiles.Detach(path);
+                }
+            }
+        }
+
+        /// <summary>A delete that failed may still have deleted the file, or some files of a folder.</summary>
+        private async Task DetachMissingAsync(string path)
+        {
+            foreach (string openPath in _openFiles.PathsAtOrBelow(path))
+            {
+                if (await ExistsAsync(openPath).ConfigureAwait(false) != true)
+                {
+                    _openFiles.Detach(openPath);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether there is a file, or null if the storage does not tell. Runs while another error is reported, so it
+        /// throws nothing and ignores that the caller may have cancelled.
+        /// </summary>
+        private async Task<bool?> ExistsAsync(string path)
+        {
+            try
+            {
+                return await storage.FileExistsAsync(path, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         /// <summary>

@@ -125,15 +125,27 @@ namespace UvfLib.Master.Decorators
                 }
             }
 
+            ExceptionDispatchInfo? writeError = null;
             try
             {
                 // Writes what the crypto streams still hold. The handle is closed even if that fails.
                 cryptoHandle.Dispose();
             }
-            finally
+            catch (Exception ex)
+            {
+                writeError = ExceptionDispatchInfo.Capture(ex);
+            }
+
+            try
             {
                 await CloseUnderlyingHandleAsync(cryptoHandle, cancellationToken).ConfigureAwait(false);
             }
+            catch when (writeError != null)
+            {
+                // The first error is thrown below, as it means lost data.
+            }
+
+            writeError?.Throw();
         }
 
         private async Task CloseUnderlyingHandleAsync(CryptoHandle cryptoHandle, CancellationToken cancellationToken)

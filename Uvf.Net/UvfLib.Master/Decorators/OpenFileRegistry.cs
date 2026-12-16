@@ -61,6 +61,15 @@ namespace UvfLib.Master.Decorators
             }
         }
 
+        /// <summary>The paths of the open files at <paramref name="path"/> or, if it is a folder, in it.</summary>
+        public IReadOnlyList<string> PathsAtOrBelow(string path)
+        {
+            lock (_lock)
+            {
+                return KeysAtOrBelow(KeyOf(path));
+            }
+        }
+
         /// <summary>The file, or the folder with everything in it, was deleted. A new file at its path is another one.</summary>
         public void Detach(string path)
         {

@@ -1110,9 +1110,9 @@ namespace UvfLib.Master.Exports
                     return TITAN_VAULT_ERROR_INVALID_PARAMETER;
                 }
 
+                RemoveHandle(vaultHandle);
                 vault.CloseVaultAsync().Wait();
                 vault.Dispose();
-                RemoveHandle(vaultHandle);
 
                 return TITAN_VAULT_SUCCESS;
             }

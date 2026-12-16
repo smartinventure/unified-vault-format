@@ -51,11 +51,53 @@ namespace UvfLib.Tests.integration
             Stream stream = await vault.Manager.OpenWriteAsync(FilePath, requestRandomWrite: true);
             stream.Write(Data(10));
             FailWrites(vault);
-            IntPtr handle = RegisterStream(stream);
+            IntPtr handle = Register("_streamHandles", stream);
 
             Assert.AreEqual(expectedSign, Math.Sign(CloseStream(handle)));
 
             Assert.IsTrue(CloseStream(handle) < 0, "the handle is still known");
+        }
+
+        [TestMethod]
+        public async Task CloseVaultExport_OpenFileCannotBeWritten_ReturnsAnErrorAndFreesTheHandle()
+        {
+            await using RecordedVault vault = await RecordedVault.CreateAsync(TestVaultFormat.Uvf);
+            await OpenWithUnsavedDataAsync(vault, asStream: false);
+            FailWrites(vault);
+            IntPtr handle = Register("_vaultHandles", vault.Manager);
+
+            Assert.IsTrue(CallExport(nameof(TitanVaultExports.CloseVault), handle) < 0);
+
+            Assert.IsTrue(CallExport(nameof(TitanVaultExports.CloseVault), handle) < 0, "the handle is still known");
+        }
+
+        [DataTestMethod]
+        [DataRow(false, "close failed")]
+        [DataRow(true, "No space left on device")]
+        public async Task DisposeTwice_ClosingTheHandleFails_ReportsTheMostImportantErrorOnce(bool flushFails, string expected)
+        {
+            await using RecordedVault vault = await RecordedVault.CreateAsync(TestVaultFormat.Uvf);
+            await vault.Manager.WriteAllBytesAsync(FilePath, Data(100));
+            Stream stream = await vault.Manager.OpenWriteAsync(FilePath, requestRandomWrite: true);
+            stream.Write(Data(10));
+            FailClose(vault, flushFails);
+
+            IOException error = Assert.ThrowsException<IOException>(stream.Dispose);
+            stream.Dispose();
+
+            Assert.AreEqual(expected, error.Message);
+        }
+
+        [TestMethod]
+        public async Task CloseHandle_FlushAndCloseFail_ReportsTheFlushError()
+        {
+            await using RecordedVault vault = await RecordedVault.CreateAsync(TestVaultFormat.Uvf);
+            OpenVaultFile file = await OpenWithUnsavedDataAsync(vault, asStream: false);
+            FailClose(vault, flushFails: true);
+
+            IOException error = await Assert.ThrowsExceptionAsync<IOException>(file.CloseAsync);
+
+            Assert.AreEqual("No space left on device", error.Message);
         }
 
         [TestMethod]
@@ -96,22 +138,37 @@ namespace UvfLib.Tests.integration
             }
         };
 
-        private static IntPtr RegisterStream(Stream stream)
+        private static void FailClose(RecordedVault vault, bool flushFails) => vault.Recorder.BeforeCall = name =>
         {
-            FieldInfo field = typeof(TitanVaultExports).GetField("_streamHandles", BindingFlags.NonPublic | BindingFlags.Static)!;
-            IntPtr handle = new(stream.GetHashCode());
-            Assert.IsTrue(((ConcurrentDictionary<IntPtr, Stream>)field.GetValue(null)!).TryAdd(handle, stream));
+            if (name == nameof(IStorage.CloseAsync))
+            {
+                throw new IOException("close failed");
+            }
+
+            if (flushFails && name == nameof(IStorage.WriteAsync))
+            {
+                throw new IOException("No space left on device");
+            }
+        };
+
+        private static IntPtr Register<T>(string field, T target) where T : notnull
+        {
+            object handles = typeof(TitanVaultExports).GetField(field, BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+            IntPtr handle = new(target.GetHashCode());
+            Assert.IsTrue(((ConcurrentDictionary<IntPtr, T>)handles).TryAdd(handle, target));
             return handle;
         }
 
         /// <summary>Calls the export as native code does.</summary>
-        private static int CloseStream(IntPtr handle)
+        private static int CallExport(string name, IntPtr handle)
         {
-            IntPtr export = typeof(TitanVaultExports).GetMethod(nameof(TitanVaultExports.CloseStream))!.MethodHandle.GetFunctionPointer();
-            return Marshal.GetDelegateForFunctionPointer<CloseStreamFunction>(export)(handle);
+            IntPtr export = typeof(TitanVaultExports).GetMethod(name)!.MethodHandle.GetFunctionPointer();
+            return Marshal.GetDelegateForFunctionPointer<HandleFunction>(export)(handle);
         }
 
+        private static int CloseStream(IntPtr handle) => CallExport(nameof(TitanVaultExports.CloseStream), handle);
+
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-        private delegate int CloseStreamFunction(IntPtr streamHandle);
+        private delegate int HandleFunction(IntPtr handle);
     }
 }
