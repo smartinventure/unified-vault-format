@@ -23,6 +23,9 @@ public sealed class EcdhPrivateKey : IRecipientKey
     }
 
     /// <inheritdoc />
+    public long GetCost(JweRecipientEntry entry) => 0;
+
+    /// <inheritdoc />
     public byte[]? TryUnwrap(JweRecipientEntry entry)
     {
         if (!CanUnwrap(entry))

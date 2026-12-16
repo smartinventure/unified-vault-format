@@ -16,6 +16,7 @@ public static class UvfPayloadValidator
 
     /// <summary>Has to pass before any key is derived from the payload.</summary>
     /// <exception cref="InvalidVaultFileException">A check failed. The vault must not be unlocked.</exception>
+    /// <exception cref="VaultFileRolledBackException">A pinned seed is missing.</exception>
     /// <exception cref="ArgumentException">The payload was parsed for another spec version than that of the file.</exception>
     public static void Validate(JweFile file, UvfPayload payload, SeedPins pins)
     {
@@ -38,7 +39,7 @@ public static class UvfPayloadValidator
         ValidateRecipients(file.Recipients, payload.RecipientDetails);
         if (!pins.AreAllIn(ValidateSeeds(payload)))
         {
-            throw new InvalidVaultFileException("A pinned seed is missing: the vault file is an older or forged version.");
+            throw new VaultFileRolledBackException();
         }
     }
 

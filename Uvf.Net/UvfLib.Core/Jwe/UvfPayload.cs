@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
 using UvfLib.Core.Uvf;
+using ZeroingOperations = System.Security.Cryptography.CryptographicOperations;
 
 namespace UvfLib.Core.Jwe;
 
@@ -137,6 +138,20 @@ public sealed class UvfPayload
         }
 
         return JsonSerializer.SerializeToUtf8Bytes(this, UvfJsonContext.Default.UvfPayload);
+    }
+
+    /// <summary>An independent copy of everything, including unknown members.</summary>
+    internal UvfPayload Clone()
+    {
+        byte[] utf8Json = ToUtf8Json();
+        try
+        {
+            return Parse(utf8Json, SpecVersion);
+        }
+        finally
+        {
+            ZeroingOperations.ZeroMemory(utf8Json);
+        }
     }
 
     // Before spec version 2 the member has no meaning and may have any value, which has to be preserved.

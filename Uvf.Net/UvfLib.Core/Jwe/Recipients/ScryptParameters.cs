@@ -65,6 +65,12 @@ public sealed class ScryptParameters
     /// <summary>A copy of the salt.</summary>
     public byte[] Salt => (byte[])_salt.Clone();
 
+    /// <summary>
+    /// What a key derivation costs, in PBKDF2-SHA512 iterations. One unit of N * r * p took as long as 0.64 iterations on
+    /// a fast and 0.87 on a slow core of an RK3588; it counts as one.
+    /// </summary>
+    internal long CostInIterations => (long)Cost * BlockSize * Parallelization;
+
     /// <exception cref="InvalidVaultFileException">A member is missing, malformed or out of bounds.</exception>
     internal static ScryptParameters Read(JsonObject members)
     {
@@ -76,6 +82,14 @@ public sealed class ScryptParameters
             ? throw new InvalidVaultFileException(problem)
             : new ScryptParameters(salt, cost, blockSize, parallelization);
     }
+
+    /// <summary>Reads a committed cost and adds a fresh salt.</summary>
+    /// <exception cref="InvalidVaultFileException">A member is missing or malformed.</exception>
+    /// <exception cref="ArgumentException">A value is out of bounds.</exception>
+    internal static ScryptParameters ReadCost(JsonObject members) => new(
+        JsonMembers.GetInt32(members, CostMember),
+        JsonMembers.GetInt32(members, BlockSizeMember),
+        JsonMembers.GetInt32(members, ParallelizationMember));
 
     /// <summary>The cost without the salt, for the recipientDetails.</summary>
     internal JsonObject CostToJson() => new()

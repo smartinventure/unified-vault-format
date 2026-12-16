@@ -53,6 +53,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="UvfLib.Core.Tests" />
+    <InternalsVisibleTo Include="UvfLib.Tests" />
     <InternalsVisibleTo Include="UvfLib.Storage" />
   </ItemGroup>
 

@@ -153,7 +153,7 @@ public class UvfPayloadValidatorTests
     {
         var pins = new SeedPins(new[] { Vectors.Seeds[0].SeedDigest, Vectors.Seeds[2].SeedDigest });
 
-        AssertRejected(() => new VaultFileSample().Open(pins), "pinned");
+        Assert.ThrowsException<VaultFileRolledBackException>(() => new VaultFileSample().Open(pins));
     }
 
     [TestMethod]
@@ -162,7 +162,7 @@ public class UvfPayloadValidatorTests
         byte[] digest = (byte[])Vectors.Seeds[1].SeedDigest.Clone();
         digest[^1] ^= 1;
 
-        AssertRejected(() => new VaultFileSample().Open(new SeedPins(new[] { digest })), "pinned");
+        Assert.ThrowsException<VaultFileRolledBackException>(() => new VaultFileSample().Open(new SeedPins(new[] { digest })));
     }
 
     [TestMethod]

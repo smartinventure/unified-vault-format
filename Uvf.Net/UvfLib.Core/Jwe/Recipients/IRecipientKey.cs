@@ -9,6 +9,13 @@ public interface IRecipientKey
     bool CanUnwrap(JweRecipientEntry entry);
 
     /// <summary>
+    /// What <see cref="TryUnwrap"/> costs for this recipient, in PBKDF2-SHA512 iterations; 0 without password-based key
+    /// derivation. A file can contain any number of expensive recipients, so the search for the right one is limited.
+    /// </summary>
+    /// <exception cref="InvalidVaultFileException">The parameters of the key derivation are malformed or out of bounds.</exception>
+    long GetCost(JweRecipientEntry entry);
+
+    /// <summary>
     /// Unwraps the content encryption key, which the caller wipes. Returns null if the key belongs to somebody else,
     /// for instance because the password is wrong.
     /// </summary>

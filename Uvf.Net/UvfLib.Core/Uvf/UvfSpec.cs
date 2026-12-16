@@ -21,6 +21,9 @@ public static class UvfSpec
     /// <summary>Threshold that turns file name shortening off explicitly.</summary>
     public const int NameShorteningDisabled = -1;
 
+    /// <summary>Threshold for new vaults, the value the specification recommends.</summary>
+    public const int DefaultNameShorteningThreshold = 220;
+
     /// <summary>The only file format of spec versions 1 and 2.</summary>
     public const string FileFormat = "AES-256-GCM-32k";
 

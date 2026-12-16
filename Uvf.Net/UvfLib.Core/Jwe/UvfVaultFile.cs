@@ -1,0 +1,188 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using UvfLib.Core.Api;
+using UvfLib.Core.Common;
+using UvfLib.Core.Jwe.Recipients;
+using UvfLib.Core.Uvf;
+using ZeroingOperations = System.Security.Cryptography.CryptographicOperations;
+
+namespace UvfLib.Core.Jwe;
+
+/// <summary>
+/// The file vault.uvf, which holds the seeds of a vault and the list of those who can open it. Open or create it, change
+/// it, and write the bytes that <see cref="Save"/> returns. Dispose it to wipe keys of changes that were not saved.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Everybody who can open the file can read and change everything in the vault, and can also write a payload of their
+/// own, for instance with another recipient. Review <see cref="Users"/> before saving. Only somebody with the admin
+/// password can save with this class.
+/// </para>
+/// <para>
+/// After every save, store <see cref="SeedDigests"/> outside the vault and pass them to the next <c>Open</c>. Without
+/// them, a removed user with access to the storage can put the old file back.
+/// </para>
+/// <para>Instances are not thread-safe.</para>
+/// </remarks>
+public sealed partial class UvfVaultFile : IDisposable
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private readonly VaultFileSettings _settings;
+    private readonly JsonObject _protectedHeader;
+
+    // The file as read or last saved. Null until a new vault is saved for the first time.
+    private JweFile? _file;
+    private string? _adminKeyId;
+    private bool _isDisposed;
+
+    private UvfVaultFile(JsonObject protectedHeader, UvfPayload payload, VaultFileSettings settings)
+    {
+        _protectedHeader = protectedHeader;
+        _settings = settings;
+        Payload = payload;
+        _details = CopyDetails(payload);
+    }
+
+    /// <summary>
+    /// The payload as read or last saved; changes show up in it when they are saved. It contains the seeds: never log
+    /// it. Don't modify it.
+    /// </summary>
+    public UvfPayload Payload { get; private set; }
+
+    /// <summary>The spec version of the file.</summary>
+    public int SpecVersion => Payload.SpecVersion;
+
+    /// <summary>The digests to pin: those of all seeds in <see cref="Payload"/>. They are not secret.</summary>
+    public IReadOnlyList<byte[]> SeedDigests => SeedPins.DigestsOf(Payload);
+
+    /// <summary>Creates the file of a new vault with its first seed. It has no users yet, and nothing is written.</summary>
+    /// <exception cref="ArgumentException">An option is out of bounds.</exception>
+    public static UvfVaultFile Create(UvfVaultOptions options, char[] adminPassword)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(options.Kdf);
+        options.Kdf.Validate();
+        return Create(options, adminPassword, VaultFileSettings.Default);
+    }
+
+    /// <summary>Opens, checks and decrypts a file.</summary>
+    /// <param name="content">The content of vault.uvf.</param>
+    /// <param name="key">The password or private key of the administrator or of any user.</param>
+    /// <param name="pins">The stored digests of all seeds this application has seen in the vault.</param>
+    /// <param name="expectedRecipient">
+    /// The user ID or kid the key probably belongs to, which is tried first. With many users this saves a lot of time.
+    /// It may be wrong. Without it, the administrator comes first.
+    /// </param>
+    /// <exception cref="InvalidCredentialException">The password or key is wrong.</exception>
+    /// <exception cref="VaultFileRolledBackException">A pinned seed is missing: the file is an older or forged version.</exception>
+    /// <exception cref="InvalidVaultFileException">The file is damaged or does not conform to the specification.</exception>
+    /// <exception cref="RecipientSearchLimitException">The right recipient was not found in reasonable time.</exception>
+    public static UvfVaultFile Open(byte[] content, IRecipientKey key, SeedPins pins, string? expectedRecipient = null)
+        => Open(content, key, pins, expectedRecipient, VaultFileSettings.Default);
+
+    internal static UvfVaultFile Create(UvfVaultOptions options, char[] adminPassword, VaultFileSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(adminPassword);
+        JsonObject protectedHeader = UvfProtectedHeader.Create(options.SpecVersion);
+        EnsureThresholdAllowed(options);
+        var payload = new UvfPayload
+        {
+            SpecVersion = options.SpecVersion,
+            FileFormat = UvfSpec.FileFormat,
+            NameFormat = UvfSpec.NameFormat,
+            Kdf = UvfSpec.KdfName,
+            KdfSalt = Base64Url.Encode(RandomNumberGenerator.GetBytes(UvfSpec.KdfSaltLength)),
+            NameShorteningThreshold = options.NameShorteningThreshold,
+        };
+        SeedRotation.AddSeed(payload, settings.DrawSeed);
+        payload.InitialSeed = payload.LatestSeed;
+
+        using var password = new PasswordKey(adminPassword);
+        var admin = new AdminSession(VaultKeyIds.Admin, escrow: null);
+        admin.SetPassword(password, options.Kdf);
+        var details = new RecipientDetails();
+        admin.NextKey!.WriteTo(details);
+        payload.RecipientDetails[admin.KeyId] = details;
+        return new UvfVaultFile(protectedHeader, payload, settings) { _adminKeyId = admin.KeyId, _pendingAdmin = admin };
+    }
+
+    internal static UvfVaultFile Open(
+        byte[] content,
+        IRecipientKey key,
+        SeedPins pins,
+        string? expectedRecipient,
+        VaultFileSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(pins);
+        JweFile file = Parse(content);
+        JweRecipientEntry opened = RecipientSearch.Find(
+            RecipientSearch.Order(file.Recipients, expectedRecipient), key, RecipientSearchLimits.Default, out byte[] cek);
+        UvfPayload payload = ReadPayload(file, cek, pins);
+        return new UvfVaultFile(file.ProtectedHeader, payload, settings)
+        {
+            _file = file,
+            _adminKeyId = AdminSession.FindAdminKeyId(payload, opened.KeyId),
+        };
+    }
+
+    /// <summary>Wipes the keys of changes that were not saved.</summary>
+    public void Dispose()
+    {
+        ForgetChanges();
+        _isDisposed = true;
+    }
+
+    private static JweFile Parse(byte[] content)
+    {
+        JweFile file;
+        try
+        {
+            file = JweFile.Parse(StrictUtf8.GetString(content));
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidVaultFileException("The vault file is not valid UTF-8.");
+        }
+
+        // The validator checks this too, but only after the search, in which copies of one recipient would cost time.
+        if (file.Recipients.DistinctBy(entry => entry.KeyId, StringComparer.Ordinal).Count() != file.Recipients.Count)
+        {
+            throw new InvalidVaultFileException("Two recipients have the same kid.");
+        }
+
+        return file;
+    }
+
+    // Wipes the content encryption key.
+    private static UvfPayload ReadPayload(JweFile file, byte[] cek, SeedPins pins)
+    {
+        byte[]? utf8Json = null;
+        try
+        {
+            utf8Json = file.Decrypt(cek);
+            UvfPayload payload = UvfPayload.Parse(utf8Json, file.SpecVersion);
+            UvfPayloadValidator.Validate(file, payload, pins);
+            return payload;
+        }
+        finally
+        {
+            ZeroingOperations.ZeroMemory(cek);
+            ZeroingOperations.ZeroMemory(utf8Json);
+        }
+    }
+
+    private static void EnsureThresholdAllowed(UvfVaultOptions options)
+    {
+        bool isAllowed = options.NameShorteningThreshold is null
+            || (options.SpecVersion >= UvfSpec.NameShorteningVersion
+                && options.NameShorteningThreshold is UvfSpec.NameShorteningDisabled or >= UvfSpec.MinNameShorteningThreshold);
+        if (!isAllowed)
+        {
+            throw new ArgumentException("The name shortening threshold is not allowed for this spec version.", nameof(options));
+        }
+    }
+}

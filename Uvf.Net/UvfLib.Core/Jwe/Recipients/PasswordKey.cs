@@ -51,6 +51,20 @@ public sealed class PasswordKey : IRecipientKey, IDisposable
     }
 
     /// <inheritdoc />
+    public long GetCost(JweRecipientEntry entry)
+    {
+        if (!CanUnwrap(entry))
+        {
+            return 0;
+        }
+
+        long costOfOneForm = PasswordRecipient.Matches(entry)
+            ? Pbes2Parameters.Read(entry.Members).Iterations
+            : ScryptRecipient.ReadParameters(entry).CostInIterations;
+        return _asTyped is null ? costOfOneForm : costOfOneForm * 2;
+    }
+
+    /// <inheritdoc />
     public byte[]? TryUnwrap(JweRecipientEntry entry)
     {
         byte[]? cek = TryUnwrap(entry, out byte[]? kek);

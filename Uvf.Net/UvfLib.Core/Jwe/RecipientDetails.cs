@@ -21,4 +21,7 @@ public sealed class RecipientDetails
     /// <summary>Members the specification doesn't define. They are preserved when the file is written.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement> Other { get; set; } = new();
+
+    /// <summary>A copy whose members can be replaced independently.</summary>
+    internal RecipientDetails Clone() => new() { Alg = Alg, Jwk = Jwk, Other = new Dictionary<string, JsonElement>(Other) };
 }
