@@ -14,8 +14,6 @@ namespace UvfLib.Master.Common
     /// </summary>
     internal sealed class VaultFileStore
     {
-        private const string TemporarySuffix = ".tmp";
-
         private readonly IStorage _storage;
         private readonly string _vaultBasePath;
 
@@ -55,109 +53,115 @@ namespace UvfLib.Master.Common
             await StorageFileContent.WriteToDiskAsync(_storage, PathOf(fileName), content, cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>Fails if the file exists, and also if that can't be determined.</summary>
-        /// <exception cref="IOException">The file exists, or the storage failed.</exception>
-        public async Task EnsureMissingAsync(string fileName, CancellationToken cancellationToken = default)
+        /// <summary>The content, or null if the storage says that there is no such file. Other errors are thrown.</summary>
+        public async Task<byte[]?> TryReadAllBytesAsync(string fileName, CancellationToken cancellationToken)
         {
-            if (await _storage.TryGetFileInfoAsync(PathOf(fileName), cancellationToken).ConfigureAwait(false) is not null)
+            string path = PathOf(fileName);
+            if (await IsMissingAsync(path, cancellationToken).ConfigureAwait(false))
             {
-                throw new IOException($"The folder already contains a vault: {fileName} exists.");
+                return null;
+            }
+
+            try
+            {
+                return await StorageFileContent.ReadAsync(_storage, path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Somebody may have moved it away just now.
+                if (await IsMissingAsync(path, cancellationToken).ConfigureAwait(false))
+                {
+                    return null;
+                }
+
+                throw;
+            }
+        }
+
+        /// <summary>The names of the files that interrupted or running replacements of a file have written.</summary>
+        public async Task<IReadOnlyList<string>> ListTemporaryFilesAsync(string fileName, CancellationToken cancellationToken)
+        {
+            string directory = PathNormalizer.NormalizeVirtualPath(_vaultBasePath);
+            try
+            {
+                IEnumerable<FileObject> entries = await _storage.ReadDirAsync(directory, true, cancellationToken).ConfigureAwait(false);
+                return entries
+                    .Where(entry => !entry.IsDirectory && VaultTemporaryFile.IsNameFor(fileName, entry.Filename))
+                    .Select(entry => entry.Filename)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return Array.Empty<string>();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (await IsMissingAsync(directory, cancellationToken).ConfigureAwait(false))
+                {
+                    return Array.Empty<string>();
+                }
+
+                throw;
             }
         }
 
         /// <summary>Creates the file and waits until it is on the disk. An existing file is never replaced.</summary>
-        /// <exception cref="IOException">The file exists, or the storage failed.</exception>
+        /// <exception cref="IOException">
+        /// The file exists, or a file of an interrupted save does, or the storage failed.
+        /// </exception>
         public async Task CreateAsync(string fileName, byte[] content, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(content);
             await EnsureMissingAsync(fileName, cancellationToken).ConfigureAwait(false);
             await EnsureBaseDirectoryAsync(cancellationToken).ConfigureAwait(false);
-            await StorageFileContent.WriteNewToDiskAsync(_storage, PathOf(fileName), content, cancellationToken).ConfigureAwait(false);
+            await new VaultFileReplacement(this, fileName, content).CreateAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Replaces the file, or creates it. The content is written to a file next to it, flushed to the disk and then
-        /// moved over the old one, so there is always a complete file.
-        /// </summary>
-        /// <exception cref="IOException">The storage failed. The old file is still there.</exception>
+        /// <summary>Fails if the file or one of an interrupted save exists, and also if that can't be determined.</summary>
+        /// <exception cref="IOException">There is such a file, or the storage failed.</exception>
+        public async Task EnsureMissingAsync(string fileName, CancellationToken cancellationToken = default)
+        {
+            if (!await IsMissingAsync(PathOf(fileName), cancellationToken).ConfigureAwait(false))
+            {
+                throw new IOException($"The folder already contains a vault: {fileName} exists.");
+            }
+
+            IReadOnlyList<string> temporaryFiles = await ListTemporaryFilesAsync(fileName, cancellationToken).ConfigureAwait(false);
+            if (temporaryFiles.Count > 0)
+            {
+                throw new IOException(
+                    $"The folder already contains a vault: {fileName} is missing, but these files of interrupted saves exist: " +
+                    $"{string.Join(", ", temporaryFiles)}.");
+            }
+        }
+
+        /// <summary>Replaces the file, whatever it contains, or creates it. See <see cref="VaultFileReplacement"/>.</summary>
+        /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
         public Task ReplaceAsync(string fileName, byte[] content, CancellationToken cancellationToken)
-            => ReplaceAsync(fileName, content, static () => Task.CompletedTask, cancellationToken);
+            => new VaultFileReplacement(this, fileName, content).ReplaceAsync(expected: null, cancellationToken);
 
         /// <summary>
-        /// Like <see cref="ReplaceAsync(string, byte[], CancellationToken)"/>, but only if the file still has the
-        /// expected content.
+        /// Replaces the file, but only if it still has the expected content. See <see cref="VaultFileReplacement"/>.
         /// </summary>
-        /// <remarks>
-        /// Storages can't compare and replace in one step. The comparison is the last thing before the move, so what
-        /// remains is the time of one move: if somebody else replaces the file exactly then, their change is lost.
-        /// </remarks>
-        /// <exception cref="VaultFileChangedException">The file has another content. Nothing was replaced.</exception>
-        /// <exception cref="IOException">
-        /// The storage failed. Normally the old file is still there. If the storage can't be read either, the new one may
-        /// have taken its place.
-        /// </exception>
-        public async Task ReplaceAsync(string fileName, byte[] expected, byte[] content, CancellationToken cancellationToken)
-        {
-            try
-            {
-                await ReplaceAsync(fileName, content, EnsureExpectedAsync, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not VaultFileChangedException)
-            {
-                // The move may have taken effect although the reply got lost.
-                if (!await HasContentAsync(fileName, content).ConfigureAwait(false))
-                {
-                    throw;
-                }
-            }
+        /// <exception cref="VaultFileChangedException">The file has another content.</exception>
+        /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
+        public Task ReplaceAsync(string fileName, byte[] expected, byte[] content, CancellationToken cancellationToken)
+            => new VaultFileReplacement(this, fileName, content).ReplaceAsync(expected, cancellationToken);
 
-            async Task EnsureExpectedAsync()
-            {
-                byte[] current = await ReadAllBytesAsync(fileName, cancellationToken).ConfigureAwait(false);
-                if (!current.AsSpan().SequenceEqual(expected))
-                {
-                    throw new VaultFileChangedException();
-                }
-            }
-        }
+        /// <summary>Moves a file within the vault's folder. Not atomic if it overwrites.</summary>
+        public Task MoveAsync(string source, string destination, bool overwrite)
+            => _storage.MoveAsync(PathOf(source), PathOf(destination), overwrite, CancellationToken.None);
 
-        private async Task ReplaceAsync(string fileName, byte[] content, Func<Task> beforeMove, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(content);
-            string temporaryPath = PathOf(fileName + TemporarySuffix);
-            try
-            {
-                await StorageFileContent.WriteToDiskAsync(_storage, temporaryPath, content, cancellationToken).ConfigureAwait(false);
+        /// <summary>Deletes a file if that is possible.</summary>
+        public Task TryDeleteAsync(string fileName) => StorageFileContent.TryDeleteAsync(_storage, PathOf(fileName));
 
-                // The name is always the same, so another process may have written to the file as well.
-                byte[] written = await StorageFileContent.ReadAsync(_storage, temporaryPath, cancellationToken).ConfigureAwait(false);
-                if (!written.AsSpan().SequenceEqual(content))
-                {
-                    throw new IOException($"The storage did not keep the new content of {fileName}.");
-                }
+        /// <summary>See <see cref="VaultFileLocks"/>.</summary>
+        public Task<IDisposable> LockAsync(CancellationToken cancellationToken)
+            => VaultFileLocks.EnterAsync(_storage, PathNormalizer.NormalizeVirtualPath(_vaultBasePath), cancellationToken);
 
-                await beforeMove().ConfigureAwait(false);
-                await _storage.MoveAsync(temporaryPath, PathOf(fileName), overwrite: true, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await StorageFileContent.TryDeleteAsync(_storage, temporaryPath).ConfigureAwait(false);
-                throw;
-            }
-        }
-
-        private async Task<bool> HasContentAsync(string fileName, byte[] content)
-        {
-            try
-            {
-                byte[] current = await ReadAllBytesAsync(fileName, CancellationToken.None).ConfigureAwait(false);
-                return current.AsSpan().SequenceEqual(content);
-            }
-            catch (Exception)
-            {
-                return false; // the caller reports the first error
-            }
-        }
+        private async Task<bool> IsMissingAsync(string path, CancellationToken cancellationToken)
+            => await _storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false) is null;
 
         public async Task EnsureBaseDirectoryAsync(CancellationToken cancellationToken = default)
         {

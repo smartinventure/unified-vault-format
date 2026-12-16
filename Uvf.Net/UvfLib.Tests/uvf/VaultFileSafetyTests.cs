@@ -38,17 +38,17 @@ public class VaultFileSafetyTests
     }
 
     [TestMethod]
-    public async Task ReplaceAsync_LongerTemporaryFileLeftBehind_WritesExactContent()
+    public async Task ReplaceAsync_FileOfAnotherSaver_IsLeftAlone()
     {
         using var directory = new TempDirectory();
         File.WriteAllBytes(directory.VaultFile, s_old);
-        File.WriteAllBytes(directory.VaultFile + ".tmp", new byte[10_000]);
+        File.WriteAllBytes($"{directory.VaultFile}.{Guid.NewGuid():N}.tmp", new byte[10_000]);
         (IStorage storage, RecordingStorageProxy recorder) = await OpenStorageAsync(directory);
 
         await new VaultFileStore(storage, "/").ReplaceAsync(FileName, s_new, CancellationToken.None);
 
         CollectionAssert.AreEqual(s_new, File.ReadAllBytes(directory.VaultFile));
-        Assert.AreEqual(1, directory.Files().Length);
+        Assert.AreEqual(2, directory.Files().Length);
         List<string> calls = recorder.Calls;
         Assert.IsTrue(
             calls.IndexOf(nameof(IStorage.FlushToDiskAsync)) is >= 0 and var flush && flush < calls.IndexOf(nameof(IStorage.MoveAsync)),
@@ -150,7 +150,7 @@ public class VaultFileSafetyTests
         await Assert.ThrowsExceptionAsync<VaultFileChangedException>(vault.AddBobAsync);
 
         CollectionAssert.AreEqual(s_old, File.ReadAllBytes(vault.Directory.VaultFile));
-        Assert.IsFalse(File.Exists(vault.Directory.VaultFile + ".tmp"));
+        Assert.AreEqual(0, Directory.GetFiles(vault.Directory.Path, "*.tmp").Length);
     }
 
     [TestMethod]

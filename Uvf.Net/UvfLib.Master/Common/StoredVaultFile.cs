@@ -41,9 +41,12 @@ namespace UvfLib.Master.Common
         public static async Task<(StoredVaultFile Stored, UvfPayload Payload)> OpenAsync(
             VaultFileStore store, IRecipientKey key, SeedPins pins, string? expectedRecipient, CancellationToken cancellationToken)
         {
-            byte[] content = await store.ReadAllBytesAsync(FileName, cancellationToken).ConfigureAwait(false);
-            using UvfVaultFile file = UvfVaultFile.Open(content, key, pins, expectedRecipient);
-            return (new StoredVaultFile(content, file), file.Payload);
+            (byte[] content, UvfVaultFile file) = await new VaultFileReader(store, key, pins, expectedRecipient)
+                .OpenAsync(known: null, cancellationToken).ConfigureAwait(false);
+            using (file)
+            {
+                return (new StoredVaultFile(content, file), file.Payload);
+            }
         }
 
         /// <summary>Like <see cref="OpenAsync(VaultFileStore, IRecipientKey, SeedPins, string, CancellationToken)"/>, with a password.</summary>
@@ -68,18 +71,16 @@ namespace UvfLib.Master.Common
         private static async Task<(StoredVaultFile Stored, UvfPayload Payload)> EditAsync(
             VaultFileStore store, VaultFileEdit edit, SeedPins pins, byte[]? known, CancellationToken cancellationToken)
         {
-            byte[] current = await store.ReadAllBytesAsync(FileName, cancellationToken).ConfigureAwait(false);
-            if (known is not null && !current.AsSpan().SequenceEqual(known))
-            {
-                throw new VaultFileChangedException();
-            }
-
             using var key = new PasswordKey(edit.AdminPassword);
-            using UvfVaultFile file = UvfVaultFile.Open(current, key, pins);
-            edit.Change(file);
-            byte[] next = file.Save(edit.NewAdminPassword ?? edit.AdminPassword);
-            await store.ReplaceAsync(FileName, current, next, cancellationToken).ConfigureAwait(false);
-            return (new StoredVaultFile(next, file), file.Payload);
+            (byte[] current, UvfVaultFile file) = await new VaultFileReader(store, key, pins, expectedRecipient: null)
+                .OpenAsync(known, cancellationToken).ConfigureAwait(false);
+            using (file)
+            {
+                edit.Change(file);
+                byte[] next = file.Save(edit.NewAdminPassword ?? edit.AdminPassword);
+                await store.ReplaceAsync(FileName, current, next, cancellationToken).ConfigureAwait(false);
+                return (new StoredVaultFile(next, file), file.Payload);
+            }
         }
     }
 }

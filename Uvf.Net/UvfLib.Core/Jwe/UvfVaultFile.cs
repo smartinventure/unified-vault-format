@@ -115,6 +115,21 @@ public sealed partial class UvfVaultFile : IDisposable
     public static UvfVaultFile Open(byte[] content, IRecipientKey key, SeedPins pins, string? expectedRecipient = null)
         => Open(content, key, pins, expectedRecipient, VaultFileSettings.Default);
 
+    /// <summary>Whether the content has the form of a vault file. An incompletely written file does not.</summary>
+    public static bool HasValidForm(byte[] content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        try
+        {
+            Parse(content);
+            return true;
+        }
+        catch (InvalidVaultFileException)
+        {
+            return false;
+        }
+    }
+
     internal static UvfVaultFile Create(UvfVaultOptions options, char[] adminPassword, VaultFileSettings settings)
     {
         ArgumentNullException.ThrowIfNull(adminPassword);

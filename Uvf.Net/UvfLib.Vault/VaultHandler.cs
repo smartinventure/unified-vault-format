@@ -364,45 +364,6 @@ namespace UvfLib.Vault
         }
 
         /// <summary>
-        /// Gets the vault-specific physical path for a directory based on its Base64Url encoded DirId.
-        /// Example: "d/AB/CDEFG..."
-        /// </summary>
-        /// <param name="dirIdBase64Url">The Base64Url encoded DirId of the directory.</param>
-        /// <returns>The relative physical path within the vault.</returns>
-        /// <exception cref="ArgumentNullException">If dirIdBase64Url is null.</exception>
-        /// <exception cref="ArgumentException">If dirIdBase64Url is empty or invalid Base64Url, or if the DirId length is incorrect after decoding.</exception>
-        public string GetDirectoryPathByDirId(string dirIdBase64Url)
-        {
-            if (string.IsNullOrEmpty(dirIdBase64Url))
-            {
-                throw new ArgumentException("DirId (Base64Url) cannot be null or empty.", nameof(dirIdBase64Url));
-            }
-
-            byte[] dirIdBytes;
-            try
-            {
-                dirIdBytes = Base64Url.Decode(dirIdBase64Url);
-            }
-            catch (FormatException ex)
-            {
-                throw new ArgumentException("Invalid Base64Url format for DirId.", nameof(dirIdBase64Url), ex);
-            }
-
-            if (dirIdBytes.Length != UvfLib.Core.V3.Constants.DIR_ID_SIZE)
-            {
-                throw new ArgumentException($"Decoded DirId must be {UvfLib.Core.V3.Constants.DIR_ID_SIZE} bytes long.", nameof(dirIdBase64Url));
-            }
-
-            FileNameCryptor fileNameCryptor = _cryptor.FileNameCryptor(UvfMasterkey.GetCurrentRevision());
-            if (!(fileNameCryptor is FileNameCryptorImpl fileNameCryptorImpl))
-            {
-                throw new InvalidOperationException("Unable to get FileNameCryptorImpl instance for hashing DirId.");
-            }
-            string hashedDirId = fileNameCryptorImpl.HashDirectoryId(dirIdBytes);
-            return UvfLib.Core.V3.Constants.VAULT_DIR_PREFIX + hashedDirId.Substring(0, 2) + "/" + hashedDirId.Substring(2);
-        }
-
-        /// <summary>
         /// Calculates the expected size of an encrypted file based on its original size.
         /// </summary>
         /// <param name="sourceFileSize">The size of the source file in bytes</param>
