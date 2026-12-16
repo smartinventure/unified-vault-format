@@ -2,7 +2,6 @@
 // Copyright (c) Smart In Venture 2025- https://www.speedbits.io
 // Licensed under AGPL-3.0 (commercial licenses available); see LICENSE.
 
-using System.Runtime.InteropServices;
 using StorageLib.Abstractions;
 
 namespace UvfLib.Master.Common
@@ -42,35 +41,7 @@ namespace UvfLib.Master.Common
                 throw new FileNotFoundException($"Vault file not found: {fileName}", fileName);
             }
 
-            byte[] content = new byte[info.Size];
-            IntPtr fileHandle = await _storage.OpenAsync(path, OpenFlags.ReadOnly, cancellationToken).ConfigureAwait(false);
-            GCHandle pin = GCHandle.Alloc(content, GCHandleType.Pinned);
-            try
-            {
-                int total = 0;
-                while (total < content.Length)
-                {
-                    int read = await _storage.ReadAsync(path, fileHandle, total, content.Length - total, pin.AddrOfPinnedObject() + total, cancellationToken).ConfigureAwait(false);
-                    if (read <= 0)
-                    {
-                        break;
-                    }
-
-                    total += read;
-                }
-
-                if (total != content.Length)
-                {
-                    throw new IOException($"Vault file '{fileName}' ended after {total} of {content.Length} bytes.");
-                }
-
-                return content;
-            }
-            finally
-            {
-                pin.Free();
-                await _storage.CloseAsync(path, fileHandle, cancellationToken).ConfigureAwait(false);
-            }
+            return await StorageFileContent.ReadAsync(_storage, path, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task WriteAllBytesAsync(string fileName, byte[] content, CancellationToken cancellationToken = default)
@@ -78,23 +49,7 @@ namespace UvfLib.Master.Common
             ArgumentNullException.ThrowIfNull(content);
             await EnsureBaseDirectoryAsync(cancellationToken).ConfigureAwait(false);
 
-            string path = PathOf(fileName);
-            IntPtr fileHandle = await _storage.OpenAsync(path, OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, cancellationToken).ConfigureAwait(false);
-            GCHandle pin = GCHandle.Alloc(content, GCHandleType.Pinned);
-            try
-            {
-                if (content.Length > 0)
-                {
-                    await _storage.WriteAsync(path, fileHandle, 0, content.Length, pin.AddrOfPinnedObject(), cancellationToken).ConfigureAwait(false);
-                }
-
-                await _storage.FlushToDiskAsync(path, fileHandle, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                pin.Free();
-                await _storage.CloseAsync(path, fileHandle, cancellationToken).ConfigureAwait(false);
-            }
+            await StorageFileContent.WriteToDiskAsync(_storage, PathOf(fileName), content, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task EnsureBaseDirectoryAsync(CancellationToken cancellationToken = default)

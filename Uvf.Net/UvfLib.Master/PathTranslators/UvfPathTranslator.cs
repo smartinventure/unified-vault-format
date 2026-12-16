@@ -243,20 +243,8 @@ namespace UvfLib.Master.PathTranslators
                 throw new DirectoryNotFoundException($"Directory metadata file not found: {dirUvfPath}");
             }
             
-            // Read the dir.uvf file
-            var fileInfo = await _underlyingStorage.GetFileInfoAsync(dirUvfPath);
-            var buffer = new byte[fileInfo.Size];
-            
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirUvfPath, OpenFlags.ReadOnly);
-            try
-            {
-                await _underlyingStorage.ReadAsync(dirUvfPath, fileHandle, 0, fileInfo.Size, System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(buffer, 0));
-                return _vault.DecryptDirectoryMetadata(buffer);
-            }
-            finally
-            {
-                await _underlyingStorage.CloseAsync(dirUvfPath, fileHandle);
-            }
+            byte[] content = await Common.StorageFileContent.ReadAsync(_underlyingStorage, dirUvfPath).ConfigureAwait(false);
+            return _vault.DecryptDirectoryMetadata(content);
         }
 
         #endregion

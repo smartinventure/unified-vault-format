@@ -5,7 +5,6 @@ using UvfLib.Master.PathTranslators;
 using UvfLib.Vault;
 using Microsoft.Extensions.Logging;
 using System.IO;
-using System.Runtime.InteropServices;
 
 namespace UvfLib.Master.Decorators
 {
@@ -118,15 +117,7 @@ namespace UvfLib.Master.Decorators
                 // Create dir.uvf metadata file in reference directory
                 byte[] encryptedMetadata = _vault.EncryptDirectoryMetadata(newDirMetadata);
                 string dirUvfPath = Path.Combine(referenceDirectory, _vault.GetDirectoryMetadataFilename());
-                IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirUvfPath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
-                try
-                {
-                    await _underlyingStorage.WriteAsync(dirUvfPath, fileHandle, 0, encryptedMetadata.Length, Marshal.UnsafeAddrOfPinnedArrayElement(encryptedMetadata, 0), cancellationToken);
-                }
-                finally
-                {
-                    await _underlyingStorage.CloseAsync(dirUvfPath, fileHandle, cancellationToken);
-                }
+                await Common.StorageFileContent.WriteAsync(_underlyingStorage, dirUvfPath, encryptedMetadata, cancellationToken);
                 
                 // Create content directory where files will be stored
                 string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(newDirMetadata));
@@ -135,18 +126,10 @@ namespace UvfLib.Master.Decorators
                 // CRITICAL: Create second dir.uvf file in content directory for disaster recovery
                 // This allows recovery even if the parent directory is lost
                 string contentDirUvfPath = Path.Combine(contentDirectory, _vault.GetDirectoryMetadataFilename());
-                IntPtr contentFileHandle = await _underlyingStorage.OpenAsync(contentDirUvfPath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
-                try
-                {
-                    // IMPORTANT: Both dir.uvf files must be encrypted independently (different ciphertexts)
-                    // Even though they contain the same dirId, they must be encrypted separately
-                    byte[] contentEncryptedMetadata = _vault.EncryptDirectoryMetadata(newDirMetadata);
-                    await _underlyingStorage.WriteAsync(contentDirUvfPath, contentFileHandle, 0, contentEncryptedMetadata.Length, Marshal.UnsafeAddrOfPinnedArrayElement(contentEncryptedMetadata, 0), cancellationToken);
-                }
-                finally
-                {
-                    await _underlyingStorage.CloseAsync(contentDirUvfPath, contentFileHandle, cancellationToken);
-                }
+                // IMPORTANT: Both dir.uvf files must be encrypted independently (different ciphertexts)
+                // Even though they contain the same dirId, they must be encrypted separately
+                byte[] contentEncryptedMetadata = _vault.EncryptDirectoryMetadata(newDirMetadata);
+                await Common.StorageFileContent.WriteAsync(_underlyingStorage, contentDirUvfPath, contentEncryptedMetadata, cancellationToken);
             }
             catch (Exception ex)
             {
@@ -749,20 +732,8 @@ namespace UvfLib.Master.Decorators
             }
             
             // Read and decrypt the dir.uvf file
-            // First get file info to determine size
-            var fileInfo = await _underlyingStorage.GetFileInfoAsync(dirUvfPath, cancellationToken);
-            var buffer = new byte[fileInfo.Size];
-            
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirUvfPath, OpenFlags.ReadOnly, cancellationToken);
-            try
-            {
-                await _underlyingStorage.ReadAsync(dirUvfPath, fileHandle, 0, fileInfo.Size, Marshal.UnsafeAddrOfPinnedArrayElement(buffer, 0), cancellationToken);
-                return _vault.DecryptDirectoryMetadata(buffer);
-            }
-            finally
-            {
-                await _underlyingStorage.CloseAsync(dirUvfPath, fileHandle, cancellationToken);
-            }
+            byte[] content = await Common.StorageFileContent.ReadAsync(_underlyingStorage, dirUvfPath, cancellationToken);
+            return _vault.DecryptDirectoryMetadata(content);
         }
 
         #endregion
@@ -829,15 +800,7 @@ namespace UvfLib.Master.Decorators
                 
                 // Create symlink.uvf file in the symlink directory
                 string symlinkUvfPath = Path.Combine(symlinkDirectory, _vault.GetSymlinkMetadataFilename());
-                IntPtr fileHandle = await _underlyingStorage.OpenAsync(symlinkUvfPath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
-                try
-                {
-                    await _underlyingStorage.WriteAsync(symlinkUvfPath, fileHandle, 0, encryptedTarget.Length, Marshal.UnsafeAddrOfPinnedArrayElement(encryptedTarget, 0), cancellationToken);
-                }
-                finally
-                {
-                    await _underlyingStorage.CloseAsync(symlinkUvfPath, fileHandle, cancellationToken);
-                }
+                await Common.StorageFileContent.WriteAsync(_underlyingStorage, symlinkUvfPath, encryptedTarget, cancellationToken);
                 
                 _logger?.LogDebug("Created UVF symlink: {SymlinkPath} -> {TargetPath}", symlinkPath, targetPath);
             }
@@ -908,19 +871,8 @@ namespace UvfLib.Master.Decorators
                 }
                 
                 // Read and decrypt the symlink.uvf file
-                var fileInfo = await _underlyingStorage.GetFileInfoAsync(symlinkUvfPath, cancellationToken);
-                var buffer = new byte[fileInfo.Size];
-                
-                IntPtr fileHandle = await _underlyingStorage.OpenAsync(symlinkUvfPath, OpenFlags.ReadOnly, cancellationToken);
-                try
-                {
-                    await _underlyingStorage.ReadAsync(symlinkUvfPath, fileHandle, 0, fileInfo.Size, Marshal.UnsafeAddrOfPinnedArrayElement(buffer, 0), cancellationToken);
-                    return _vault.DecryptSymlinkTarget(buffer);
-                }
-                finally
-                {
-                    await _underlyingStorage.CloseAsync(symlinkUvfPath, fileHandle, cancellationToken);
-                }
+                byte[] encryptedTarget = await Common.StorageFileContent.ReadAsync(_underlyingStorage, symlinkUvfPath, cancellationToken);
+                return _vault.DecryptSymlinkTarget(encryptedTarget);
             }
             catch (Exception ex) when (!(ex is FileNotFoundException || ex is InvalidOperationException || ex is ArgumentException))
             {
