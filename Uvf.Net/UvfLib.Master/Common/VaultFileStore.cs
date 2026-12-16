@@ -4,6 +4,7 @@
 
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
+using UvfLib.Core.Jwe;
 
 namespace UvfLib.Master.Common
 {
@@ -128,12 +129,23 @@ namespace UvfLib.Master.Common
             }
 
             IReadOnlyList<string> temporaryFiles = await ListTemporaryFilesAsync(fileName, cancellationToken).ConfigureAwait(false);
-            if (temporaryFiles.Count > 0)
+            if (temporaryFiles.Count == 0)
             {
-                throw new IOException(
-                    $"The folder already contains a vault: {fileName} is missing, but these files of interrupted saves exist: " +
-                    $"{string.Join(", ", temporaryFiles)}.");
+                return;
             }
+
+            var incomplete = new List<string>();
+            foreach (string name in temporaryFiles)
+            {
+                byte[]? content = await TryReadAllBytesAsync(name, cancellationToken).ConfigureAwait(false);
+                if (content is not null && !UvfVaultFile.HasValidForm(content))
+                {
+                    incomplete.Add(name);
+                }
+            }
+
+            var cause = new VaultFileMissingException(temporaryFiles, incomplete);
+            throw new IOException($"No vault was created in this folder. {cause.Message}", cause);
         }
 
         /// <summary>Replaces the file, whatever it contains, or creates it. See <see cref="VaultFileReplacement"/>.</summary>

@@ -137,6 +137,7 @@ public class VaultFileReplacementTests
 
         folder.AssertVaultIsThere();
         Assert.IsFalse(File.Exists(folder.VaultFile));
+        StringAssert.Contains(error.Message, "outdated");
         StringAssert.Contains(error.Message, Path.GetFileName(folder.TemporaryFiles.Single()));
     }
 

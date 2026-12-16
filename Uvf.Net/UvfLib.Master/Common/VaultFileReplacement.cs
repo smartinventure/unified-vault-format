@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using UvfLib.Core.Api;
+using UvfLib.Core.Jwe;
 
 namespace UvfLib.Master.Common
 {
@@ -11,14 +12,16 @@ namespace UvfLib.Master.Common
     /// The new version is written to a file with a name of its own, flushed to the disk, read back, and then moved over
     /// the old one. Storages do that move in two steps: they delete the old file, then rename the new one. If the second
     /// step fails, the temporary file is the only copy of the seeds. So it is deleted only after the storage has just
-    /// shown that there is a vault file. <see cref="VaultFileReader"/> finishes a move that a crash interrupted.
+    /// shown that there is a vault file, and not a damaged one. <see cref="VaultFileReader"/> finishes a move that a crash interrupted.
     /// </para>
     /// <para>
     /// Within the reach of <see cref="VaultFileLocks"/>, the old file can't change between the comparison and the move.
     /// Beyond it, storages can't compare and replace in one step, and a gap the length of one move remains: if two
     /// savers have both compared before either of them moves, the later move wins. The change of the other one is lost,
     /// for instance a removed user is back, although that saver was told that it succeeded. If it also added a seed, what
-    /// it writes with that seed can't be read by anybody else, and not by itself after reopening.
+    /// it writes with that seed can't be read by anybody else, and not by itself after reopening. Creating has the same
+    /// gap: a move that must not overwrite is a check and then a rename on Linux, so of two vaults that are created in
+    /// one folder at the same moment, the first can be lost although its creation was reported as successful.
     /// </para>
     /// </remarks>
     internal sealed class VaultFileReplacement(VaultFileStore store, string fileName, byte[] content)
@@ -62,7 +65,7 @@ namespace UvfLib.Master.Common
             }
             catch (Exception error)
             {
-                throw await GiveUpAsync(error, isWritten).ConfigureAwait(false);
+                throw await GiveUpAsync(error, expected, isWritten).ConfigureAwait(false);
             }
 
             using (entered)
@@ -75,7 +78,7 @@ namespace UvfLib.Master.Common
                 }
                 catch (Exception error)
                 {
-                    throw await GiveUpAsync(error, isWritten: true).ConfigureAwait(false);
+                    throw await GiveUpAsync(error, expected, isWritten: true).ConfigureAwait(false);
                 }
 
                 await MoveIntoPlaceAsync(expected, overwrite: isReplacing).ConfigureAwait(false);
@@ -109,27 +112,31 @@ namespace UvfLib.Master.Common
             return current.AsSpan().SequenceEqual(expected) ? true : throw new VaultFileChangedException();
         }
 
-        // Before the move: deletes the temporary file if there is a vault file. Throws the error, or returns one that
-        // names the temporary file if that is complete and has to be kept.
-        private async Task<Exception> GiveUpAsync(Exception error, bool isWritten)
+        // Before the move: deletes the temporary file if there is an undamaged vault file. Throws the error, or returns one
+        // that names the temporary file if that is complete and has to be kept.
+        private async Task<Exception> GiveUpAsync(Exception error, byte[]? expected, bool isWritten)
         {
-            bool isVaultFileThere;
+            byte[]? current;
             try
             {
-                isVaultFileThere = await store.TryReadAllBytesAsync(fileName, CancellationToken.None).ConfigureAwait(false) is not null;
+                current = await store.TryReadAllBytesAsync(fileName, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception)
             {
-                isVaultFileThere = false;
+                current = null;
             }
 
-            if (isVaultFileThere)
+            if (current is not null && IsUndamaged(current, expected))
             {
                 await store.TryDeleteAsync(_temporaryName).ConfigureAwait(false);
             }
             else if (isWritten)
             {
-                return KeepTemporaryFile(error);
+                // It was not compared with the stored file, or differs from it.
+                return new IOException(
+                    $"Saving {fileName} failed, and {fileName} is missing, damaged or can't be read. Keep {_temporaryName}, " +
+                    $"which has the change, but don't just rename it if {fileName} is there again: it may be based on an outdated version.",
+                    error);
             }
 
             ExceptionDispatchInfo.Throw(error);
@@ -146,6 +153,14 @@ namespace UvfLib.Master.Common
                 Exception? secondError = await TryMoveAsync(overwrite: false).ConfigureAwait(false);
                 moveError ??= secondError;
                 current = await ReadBackAsync(moveError).ConfigureAwait(false) ?? throw KeepTemporaryFile(moveError);
+            }
+
+            if (!IsUndamaged(current, expected))
+            {
+                throw new IOException(
+                    $"Saving {fileName} failed, and {fileName} is damaged now. Keep {_temporaryName}, which holds the new vault file: " +
+                    $"the administrator can replace {fileName} with it, unless another change has been saved since.",
+                    moveError);
             }
 
             if (moveError is not null)
@@ -194,6 +209,12 @@ namespace UvfLib.Master.Common
 
         private bool HasOwnContent(byte[] stored) => stored.AsSpan().SequenceEqual(content);
 
+        private bool IsUndamaged(byte[] stored, byte[]? expected)
+            => HasOwnContent(stored)
+                || (expected is not null && stored.AsSpan().SequenceEqual(expected))
+                || UvfVaultFile.HasValidForm(stored);
+
+        // After the move has begun, so the stored file was compared before.
         private IOException KeepTemporaryFile(Exception? cause)
             => new(
                 $"Saving {fileName} failed. Keep {_temporaryName}: if {fileName} is missing, it holds the vault file, " +

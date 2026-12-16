@@ -12,7 +12,8 @@ namespace UvfLib.Master.Common
     /// Files of interrupted saves are only looked at while vault.uvf is missing. One is put in place only if it is
     /// certainly the latest: it opens with the key and has all pinned seeds, and every other one lacks a pinned seed.
     /// A file that does not open with the key blocks the choice, because it can be a later one, from which just this user
-    /// was removed. The number of seeds says nothing either: a save that failed can have added one.
+    /// was removed. An incomplete one always blocks it for the same reason: a computer that lost its power can have lost
+    /// a part of the latest file, and pins from before that save accept the older ones too. The number of seeds says nothing either: a save that failed can have added one.
     /// </remarks>
     internal sealed class VaultFileReader(VaultFileStore store, IRecipientKey key, SeedPins pins, string? expectedRecipient)
     {
@@ -90,12 +91,19 @@ namespace UvfLib.Master.Common
             InvalidCredentialException? wrongKey = null;
             bool hasOpened = false;
             bool hasUnknown = false;
+            var incomplete = new List<string>();
             foreach (string name in names)
             {
                 byte[]? content = await store.TryReadAllBytesAsync(name, cancellationToken).ConfigureAwait(false);
-                if (content is null || !UvfVaultFile.HasValidForm(content))
+                if (content is null)
                 {
-                    continue; // moved meanwhile, or not written completely, so its move never began
+                    continue; // moved meanwhile
+                }
+
+                if (!UvfVaultFile.HasValidForm(content))
+                {
+                    incomplete.Add(name);
+                    continue;
                 }
 
                 try
@@ -117,13 +125,13 @@ namespace UvfLib.Master.Common
                 }
             }
 
-            if (qualified.Count == 1 && wrongKey is null && !hasUnknown)
+            if (qualified.Count == 1 && wrongKey is null && !hasUnknown && incomplete.Count == 0)
             {
                 return (qualified[0], null);
             }
 
             bool isOnlyTheKeyWrong = wrongKey is not null && qualified.Count == 0 && !hasOpened && !hasUnknown;
-            return (null, isOnlyTheKeyWrong ? wrongKey : new VaultFileMissingException(names));
+            return (null, isOnlyTheKeyWrong ? wrongKey : new VaultFileMissingException(names, incomplete));
         }
     }
 }

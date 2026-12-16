@@ -38,6 +38,29 @@ public class VaultFileCreationTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CreateUvfVault_IncompleteFile_SaysWhatCanBeDone(bool hasCompleteOne)
+    {
+        using VaultFolder folder = await VaultFolder.CreateAsync();
+        (await folder.CreateVaultAsync()).Dispose();
+        byte[] content = File.ReadAllBytes(folder.VaultFile);
+        File.Delete(folder.VaultFile);
+        string incomplete = folder.AddTemporaryFile(content[..100]);
+        if (hasCompleteOne)
+        {
+            folder.AddTemporaryFile(content);
+        }
+
+        var error = await Assert.ThrowsExceptionAsync<IOException>(folder.CreateVaultAsync);
+
+        StringAssert.Contains(error.Message, Path.GetFileName(incomplete));
+        Assert.AreEqual(!hasCompleteOne, error.Message.Contains("they can be deleted", StringComparison.Ordinal));
+        Assert.AreEqual(hasCompleteOne, error.Message.Contains("can bring back a removed user", StringComparison.Ordinal));
+        Assert.AreEqual(hasCompleteOne ? 2 : 1, folder.TemporaryFiles.Length);
+    }
+
+    [TestMethod]
     public async Task CreateUvfVault_OnlyTheReplyIsLost_Succeeds()
     {
         using VaultFolder folder = await VaultFolder.CreateAsync();

@@ -77,7 +77,8 @@ namespace UvfLib.Master.Common
             }
             catch (Exception)
             {
-                // The caller reports why the write failed. A temporary file that stays behind is never read.
+                // The caller reports why the write failed. A temporary file that stays behind is not read, except those of
+                // vault.uvf while that is missing, see VaultFileReader.
             }
         }
 

@@ -15,7 +15,7 @@ public class VaultFileSafetyTests
 {
     private const string FileName = "vault.uvf";
     private const string AdminPassword = "admin password";
-    private static readonly byte[] s_old = Encoding.UTF8.GetBytes("old content, longer than the new one");
+    private static readonly byte[] s_old = VaultFiles.WithUsers();
     private static readonly byte[] s_new = Encoding.UTF8.GetBytes("new content");
 
     [TestMethod]

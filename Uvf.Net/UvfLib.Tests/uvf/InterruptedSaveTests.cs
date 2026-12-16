@@ -86,17 +86,24 @@ public class InterruptedSaveTests
     }
 
     [TestMethod]
-    public async Task Load_DamagedFileNextToAGoodOne_TakesTheGoodOne()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Load_IncompleteFileNextToACompleteOne_ChangesNothing(bool hasPins)
     {
+        // The incomplete one is the latest save, which removed bob. Pins from before that don't tell.
         using CrashedVault vault = await CrashedVault.CreateAsync();
-        vault.Folder.AddTemporaryFile(vault.WithBob[..(vault.WithBob.Length / 2)]);
-        vault.Folder.AddTemporaryFile(Array.Empty<byte>());
-        vault.Folder.AddTemporaryFile(vault.WithBob);
+        string older = vault.Folder.AddTemporaryFile(vault.WithBob);
+        string latest = vault.Folder.AddTemporaryFile(vault.BobRemoved[..(vault.BobRemoved.Length / 2)]);
+        SeedPins? pins = hasPins ? vault.PinsOfWithBob : null;
 
-        using VaultManager opened = await vault.Folder.LoadAsync();
+        await vault.AssertUndecidedAsync(() => vault.Folder.LoadAsync(VaultFolder.Bob, pins), older, latest);
+        VaultFileMissingException error =
+            await vault.AssertUndecidedAsync(() => vault.Folder.LoadAsync(pins: pins), older, latest);
 
-        CollectionAssert.AreEqual(vault.WithBob, File.ReadAllBytes(vault.Folder.VaultFile));
-        Assert.AreEqual(2, vault.Folder.TemporaryFiles.Length);
+        CollectionAssert.AreEqual(new[] { Path.GetFileName(latest) }, error.IncompleteFileNames.ToArray());
+        StringAssert.Contains(error.Message, $"Incomplete: {Path.GetFileName(latest)}.");
+        StringAssert.Contains(error.Message, "can bring back a removed user");
+        Assert.IsFalse(error.Message.Contains("deleted", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -104,8 +111,13 @@ public class InterruptedSaveTests
     {
         using CrashedVault vault = await CrashedVault.CreateAsync();
         string damaged = vault.Folder.AddTemporaryFile(vault.WithBob[..^1]);
+        string empty = vault.Folder.AddTemporaryFile(Array.Empty<byte>());
 
-        await vault.AssertUndecidedAsync(() => vault.Folder.LoadAsync(), damaged);
+        VaultFileMissingException error = await vault.AssertUndecidedAsync(() => vault.Folder.LoadAsync(), damaged, empty);
+
+        Assert.AreEqual(2, error.IncompleteFileNames.Count);
+        StringAssert.Contains(error.Message, "None of them can be used");
+        Assert.IsFalse(error.Message.Contains("rename", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -169,7 +181,7 @@ public class InterruptedSaveTests
 
     /// <summary>A folder without vault.uvf, and versions of that file.</summary>
     private sealed record CrashedVault(
-        VaultFolder Folder, byte[] WithBob, byte[] BobRemoved, byte[] PasswordChanged, SeedPins PinsOfBobRemoved, string RecoveryKey) : IDisposable
+        VaultFolder Folder, byte[] WithBob, byte[] BobRemoved, byte[] PasswordChanged, SeedPins PinsOfWithBob, SeedPins PinsOfBobRemoved, string RecoveryKey) : IDisposable
     {
         public static async Task<CrashedVault> CreateAsync()
         {
@@ -179,16 +191,17 @@ public class InterruptedSaveTests
             await vault.WriteAllTextAsync("/file.txt", "content");
             string recoveryKey = await vault.CreateRecoveryKeyAsync(VaultFolder.Admin);
             byte[] withBob = File.ReadAllBytes(folder.VaultFile);
+            var pinsOfWithBob = new SeedPins(vault.SeedDigests);
             await VaultManager.ChangeUvfAdminPasswordAsync(folder.Path, VaultFolder.Admin, NewPassword.ToCharArray());
             byte[] passwordChanged = File.ReadAllBytes(folder.VaultFile);
             File.WriteAllBytes(folder.VaultFile, withBob);
             await vault.RemoveUserAsync(VaultFolder.Admin, "bob");
             byte[] bobRemoved = File.ReadAllBytes(folder.VaultFile);
             File.Delete(folder.VaultFile);
-            return new CrashedVault(folder, withBob, bobRemoved, passwordChanged, new SeedPins(vault.SeedDigests), recoveryKey);
+            return new CrashedVault(folder, withBob, bobRemoved, passwordChanged, pinsOfWithBob, new SeedPins(vault.SeedDigests), recoveryKey);
         }
 
-        public async Task AssertUndecidedAsync(Func<Task> open, params string[] files)
+        public async Task<VaultFileMissingException> AssertUndecidedAsync(Func<Task> open, params string[] files)
         {
             string[] before = files.Select(HashOf).ToArray();
 
@@ -198,6 +211,7 @@ public class InterruptedSaveTests
             Assert.IsFalse(error.Message.Contains("bob", StringComparison.Ordinal));
             Assert.IsFalse(File.Exists(Folder.VaultFile));
             CollectionAssert.AreEqual(before, files.Select(HashOf).ToArray());
+            return error;
         }
 
         public void Dispose() => Folder.Dispose();
