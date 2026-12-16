@@ -1,0 +1,47 @@
+namespace UvfLib.Core.Uvf;
+
+/// <summary>Constants of the Unified Vault Format specification (https://github.com/encryption-alliance/unified-vault-format).</summary>
+public static class UvfSpec
+{
+    /// <summary>Spec versions this library reads.</summary>
+    public static readonly IReadOnlyList<int> SupportedVersions = new[] { 1, 2 };
+
+    /// <summary>Spec version written for new vaults.</summary>
+    public const int DefaultVersion = 2;
+
+    /// <summary>KDF context for the seed digest the seed ID is taken from.</summary>
+    public const string SeedDigestContext = "seedDigest";
+
+    /// <summary>KDF context for the root directory ID.</summary>
+    public const string RootDirIdContext = "rootDirId";
+
+    /// <summary>KDF context for the header key of regular files.</summary>
+    public const string FileHeaderContext = "fileHeader";
+
+    /// <summary>KDF context for the header key of directory metadata.</summary>
+    public const string DirHeaderContext = "dirHeader";
+
+    /// <summary>KDF context for the header key of symlink metadata.</summary>
+    public const string SymlinkHeaderContext = "symlinkHeader";
+
+    /// <summary>KDF context for the AES-SIV encryption key (first half of the 64 bytes).</summary>
+    public const string SivContext = "siv";
+
+    /// <summary>KDF context for the AES-SIV MAC key.</summary>
+    public const string HmacContext = "hmac";
+
+    /// <summary>Output length of the 32-byte contexts.</summary>
+    public const int Key32Length = 32;
+
+    /// <summary>Output length of the 64-byte contexts.</summary>
+    public const int Key64Length = 64;
+
+    /// <summary>Length of a seed in bytes.</summary>
+    public const int SeedLength = 32;
+
+    /// <summary>Length of a seed ID in bytes.</summary>
+    public const int SeedIdLength = 4;
+
+    /// <summary>Prefix of every vendor-specific name this library adds to UVF structures.</summary>
+    public const string VendorPrefix = "io.speedbits.uvf.";
+}
