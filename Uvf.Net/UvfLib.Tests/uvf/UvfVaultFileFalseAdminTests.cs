@@ -13,6 +13,7 @@ public class UvfVaultFileFalseAdminTests
 {
     private const string NewPassword = "new password";
     private const string ForeignKeyId = "com.example.other";
+    private const string OtherForeignKeyId = "com.example.second";
 
     private static readonly byte[] Content = WithUsers();
 
@@ -78,15 +79,7 @@ public class UvfVaultFileFalseAdminTests
     public void Save_PasswordOfForeignRecipientBesideAdmin_Refused()
     {
         VaultFileSample sample = LoadAsBob();
-        using var mallory = new PasswordKey(NewPassword.ToCharArray());
-        Pbes2Parameters parameters = Pbes2Parameters.CreateNew(1_000);
-        JweRecipientEntry entry = PasswordRecipient.Wrap(ForeignKeyId, parameters, mallory.DeriveKek(parameters), sample.Cek);
-        sample.Recipients.Add((JsonNode)new JsonObject
-        {
-            ["header"] = entry.Header,
-            ["encrypted_key"] = UvfLib.Core.Common.Base64Url.Encode(entry.EncryptedKey),
-        });
-        sample.Payload["recipientDetails"]![ForeignKeyId] = new JsonObject { ["alg"] = entry.Algorithm };
+        AddPasswordRecipient(sample, ForeignKeyId, NewPassword);
         sample.Remove(BobKeyId);
         sample.Remove(AnnaKeyId);
 
@@ -111,6 +104,40 @@ public class UvfVaultFileFalseAdminTests
         Assert.ThrowsException<InvalidOperationException>(() => vault.RemoveRecipient(ForeignKeyId));
         AssertOpens(saved, AdminPassword);
         AssertOpens(saved, BobPassword);
+    }
+
+    // Two password recipients of another application, opened with a key pair: either could be the administrator. A
+    // password that turns out to be the wrong one must not settle it.
+    [TestMethod]
+    public void Save_FailedWithOtherForeignPassword_AdministratorStaysOpen()
+    {
+        using UvfVaultFile vault = OpenAsCarol(WithTwoForeignPasswordRecipients());
+        RecipientNotRewrappableException e = Assert.ThrowsException<RecipientNotRewrappableException>(() => vault.Save(NewPassword));
+        Assert.AreEqual(ForeignKeyId, e.KeyId);
+        Assert.IsTrue(vault.Users.Any(user => user.KeyId == OtherForeignKeyId), "The failed password settled the administrator.");
+
+        vault.RemoveRecipient(OtherForeignKeyId);
+        byte[] saved = vault.Save();
+
+        AssertOpens(saved, AdminPassword);
+        AssertDoesNotOpen(saved, NewPassword);
+    }
+
+    [TestMethod]
+    public void ChangeAdminPassword_AdministratorUnknown_SettledOnlyIfAccepted()
+    {
+        using UvfVaultFile vault = OpenAsCarol(WithTwoForeignPasswordRecipients());
+
+        Assert.ThrowsException<InvalidCredentialException>(
+            () => vault.ChangeAdminPassword("wrong".ToCharArray(), "next".ToCharArray()));
+        Assert.IsTrue(vault.Users.Any(user => user.KeyId == ForeignKeyId));
+
+        vault.RemoveRecipient(OtherForeignKeyId);
+        vault.ChangeAdminPassword(AdminPassword.ToCharArray(), "next".ToCharArray());
+
+        Assert.IsFalse(vault.Users.Any(user => user.KeyId == ForeignKeyId));
+        Assert.ThrowsException<InvalidOperationException>(() => vault.RemoveRecipient(ForeignKeyId));
+        AssertOpens(vault.Save("next"), "next");
     }
 
     [TestMethod]
@@ -141,6 +168,30 @@ public class UvfVaultFileFalseAdminTests
         using UvfVaultFile carol = OpenAsCarol(content);
 
         Assert.ThrowsException<InvalidVaultFileException>(() => carol.Save(AdminPassword));
+    }
+
+    // The admin under a foreign kid, carol, and a second recipient whose password is NewPassword.
+    private static byte[] WithTwoForeignPasswordRecipients()
+    {
+        VaultFileSample sample = LoadAsBob();
+        sample.Remove(BobKeyId);
+        sample.Remove(AnnaKeyId);
+        sample.Rename(AdminKeyId, ForeignKeyId);
+        AddPasswordRecipient(sample, OtherForeignKeyId, NewPassword);
+        return sample.ToBytes();
+    }
+
+    private static void AddPasswordRecipient(VaultFileSample sample, string keyId, string password)
+    {
+        using var key = new PasswordKey(password.ToCharArray());
+        Pbes2Parameters parameters = Pbes2Parameters.CreateNew(1_000);
+        JweRecipientEntry entry = PasswordRecipient.Wrap(keyId, parameters, key.DeriveKek(parameters), sample.Cek);
+        sample.Recipients.Add((JsonNode)new JsonObject
+        {
+            ["header"] = entry.Header,
+            ["encrypted_key"] = UvfLib.Core.Common.Base64Url.Encode(entry.EncryptedKey),
+        });
+        sample.Payload["recipientDetails"]![keyId] = new JsonObject { ["alg"] = entry.Algorithm };
     }
 
     private static VaultFileSample LoadAsBob() => VaultFileSample.Load(Content, BobKeyId, BobPassword);

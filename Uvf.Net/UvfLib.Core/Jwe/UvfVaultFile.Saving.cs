@@ -39,7 +39,7 @@ public sealed partial class UvfVaultFile
             }
 
             byte[] content = Write(admin, admin.NextKey!);
-            Adopt(content, admin.KeyId, admin.NextKey!);
+            Adopt(content, admin);
             return content;
         }
         finally
@@ -62,8 +62,6 @@ public sealed partial class UvfVaultFile
         try
         {
             EnsureUsable(admin);
-            _adminKeyId = admin.KeyId;
-            _adminCost = admin.Cost;
             return admin;
         }
         catch
@@ -136,19 +134,26 @@ public sealed partial class UvfVaultFile
     }
 
     // Opens the new file like any application would, so that one that can't be opened is never handed out, and takes over
-    // its content. Nothing has been changed before that point.
-    private void Adopt(byte[] content, string adminKeyId, AdminKey adminKey)
+    // its content. Nothing has been changed before that point, not even who the administrator is: in a file of another
+    // application the password decides that, and one that fails must not settle it.
+    private void Adopt(byte[] content, AdminSession admin)
     {
         JweFile file = Parse(content);
-        byte[] cek = adminKey.TryUnwrap(file.Recipients.Single(entry => entry.KeyId == adminKeyId))
+        byte[] cek = admin.NextKey!.TryUnwrap(file.Recipients.Single(entry => entry.KeyId == admin.KeyId))
             ?? throw new InvalidVaultFileException("The new vault file does not open with the admin password.");
         UvfPayload payload = ReadPayload(file, cek, new SeedPins(SeedDigests));
 
         _file = file;
-        _adminKeyId = adminKeyId;
+        SettleAdmin(admin);
         _payload = payload;
         _details = CopyDetails(payload);
         ForgetChanges();
+    }
+
+    private void SettleAdmin(AdminSession admin)
+    {
+        _adminKeyId = admin.KeyId;
+        _adminCost = admin.Cost;
     }
 
     private void ForgetChanges()

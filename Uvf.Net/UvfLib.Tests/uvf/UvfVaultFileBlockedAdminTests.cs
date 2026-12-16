@@ -127,6 +127,26 @@ public class UvfVaultFileBlockedAdminTests
         AssertOpens(vault.Save(NewPassword), NewPassword);
     }
 
+    // A new password gives the copy a key of its own, so it is an ordinary user's entry again.
+    [TestMethod]
+    public void Save_CopyOfAdminEntryGetsNewPassword_Works()
+    {
+        VaultFileSample sample = LoadAsBob();
+        JsonObject copy = sample.RecipientOf(AdminKeyId).DeepClone().AsObject();
+        copy["header"]!["kid"] = BobKeyId;
+        sample.Recipients.Remove(sample.RecipientOf(BobKeyId));
+        sample.Recipients.Add((JsonNode)copy);
+        using UvfVaultFile vault = Open(sample.ToBytes());
+        AssertNotRewrappable(vault, BobKeyId);
+
+        vault.ChangeUserPassword("bob", NewPassword.ToCharArray());
+        byte[] saved = vault.Save();
+
+        AssertOpens(saved, AdminPassword);
+        AssertOpens(saved, NewPassword);
+        AssertDoesNotOpen(saved, BobPassword);
+    }
+
     // The right password is not called wrong if the file has no entry it could belong to.
     [TestMethod]
     public void Save_AdminEntryWithPublicKeyAlgorithm_InvalidVaultFile()

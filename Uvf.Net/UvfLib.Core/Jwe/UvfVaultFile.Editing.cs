@@ -18,8 +18,8 @@ public sealed partial class UvfVaultFile
 
     /// <summary>
     /// Everybody except the administrator who can open the file after the next save, including recipients that other
-    /// applications added, and a public key that somebody put in the administrator's place. In a file of another application, opened with a user's key, the administrator is not known
-    /// and is listed as well.
+    /// applications added, and a public key that somebody put in the administrator's place. In a file of another
+    /// application, opened with a user's key, the administrator is not known and is listed as well.
     /// </summary>
     public IReadOnlyList<VaultRecipient> Users
     {
@@ -145,6 +145,7 @@ public sealed partial class UvfVaultFile
         {
             admin.SetPassword(next);
             _pendingAdmin = admin;
+            SettleAdmin(admin);
         }
         finally
         {
