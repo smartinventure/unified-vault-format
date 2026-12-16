@@ -29,6 +29,9 @@ namespace UvfLib.Tests.integration
         /// <summary>The encrypted files below the vault.</summary>
         public string[] PhysicalFiles() => Directory.GetFiles(_directory, "*", SearchOption.AllDirectories);
 
+        /// <summary>The folders below the vault, also empty ones.</summary>
+        public string[] PhysicalFolders() => Directory.GetDirectories(_directory, "*", SearchOption.AllDirectories);
+
         public static async Task<RecordedVault> CreateAsync(TestVaultFormat format)
         {
             string directory = Path.Combine(Path.GetTempPath(), $"uvf-recorded-{format}-{Guid.NewGuid():N}");

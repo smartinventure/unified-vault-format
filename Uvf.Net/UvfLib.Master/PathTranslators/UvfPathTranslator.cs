@@ -137,6 +137,37 @@ namespace UvfLib.Master.PathTranslators
             return Convert.ToHexString(hashBytes).Substring(0, 16);
         }
 
+        /// <summary>The name a file or folder with this encrypted name gets. Only names with an extension are shortened.</summary>
+        internal string GetStoredName(string virtualPath, string encryptedName)
+            => IsDirectory(virtualPath) ? encryptedName : ShortenFileName(encryptedName);
+
+        private string ShortenFileName(string encryptedFileName)
+        {
+            // Check if the encrypted filename is too long for Windows filesystem
+            // Windows has a 260 character path limit, but let's be conservative and use 200 for filename
+            const int MAX_FILENAME_LENGTH = 200;
+            if (encryptedFileName.Length > MAX_FILENAME_LENGTH)
+            {
+                // Simple truncation approach - take first part + hash of full name + extension
+                string hashSuffix = GetFileNameHash(encryptedFileName);
+                string baseExtension = GetEncryptedFileExtension();
+                int availableLength = MAX_FILENAME_LENGTH - hashSuffix.Length - baseExtension.Length - 1; // -1 for underscore
+                
+                if (availableLength > 0)
+                {
+                    string truncatedBase = encryptedFileName.Substring(0, Math.Min(availableLength, encryptedFileName.Length - baseExtension.Length));
+                    encryptedFileName = truncatedBase + "_" + hashSuffix + baseExtension;
+                }
+                else
+                {
+                    // Fallback: just use hash + extension
+                    encryptedFileName = hashSuffix + baseExtension;
+                }
+            }
+
+            return encryptedFileName;
+        }
+
         private async Task<VaultPathResult> TranslateEncryptedPathAsync(string virtualPath)
         {
             // Split the virtual path into directory parts and filename
@@ -191,30 +222,7 @@ namespace UvfLib.Master.PathTranslators
             else
             {
                 // Final component is a file
-                string encryptedFileName = _vault.EncryptFilename(finalComponent, currentDirMetadata);
-                
-                // Check if the encrypted filename is too long for Windows filesystem
-                // Windows has a 260 character path limit, but let's be conservative and use 200 for filename
-                const int MAX_FILENAME_LENGTH = 200;
-                if (encryptedFileName.Length > MAX_FILENAME_LENGTH)
-                {
-                    // Simple truncation approach - take first part + hash of full name + extension
-                    string hashSuffix = GetFileNameHash(encryptedFileName);
-                    string baseExtension = GetEncryptedFileExtension();
-                    int availableLength = MAX_FILENAME_LENGTH - hashSuffix.Length - baseExtension.Length - 1; // -1 for underscore
-                    
-                    if (availableLength > 0)
-                    {
-                        string truncatedBase = encryptedFileName.Substring(0, Math.Min(availableLength, encryptedFileName.Length - baseExtension.Length));
-                        encryptedFileName = truncatedBase + "_" + hashSuffix + baseExtension;
-                    }
-                    else
-                    {
-                        // Fallback: just use hash + extension
-                        encryptedFileName = hashSuffix + baseExtension;
-                    }
-                }
-                
+                string encryptedFileName = ShortenFileName(_vault.EncryptFilename(finalComponent, currentDirMetadata));
                 string encryptedFilePath = Path.Combine(currentContentPath, encryptedFileName);
                 
                 // Debug output to track path translation; never the cleartext path
@@ -235,7 +243,9 @@ namespace UvfLib.Master.PathTranslators
         {
             string dirUvfPath = Path.Combine(referenceDirectoryPath, GetMetadataFileName());
             
-            if (!await _underlyingStorage.FileExistsAsync(dirUvfPath))
+            // Unlike FileExistsAsync, this does not take an error for a missing file.
+            if (!Decorators.UvfEntryLocation.IsStorableName(referenceDirectoryPath)
+                || await _underlyingStorage.TryGetFileInfoAsync(dirUvfPath).ConfigureAwait(false) is null)
             {
                 throw new DirectoryNotFoundException($"Directory metadata file not found: {dirUvfPath}");
             }

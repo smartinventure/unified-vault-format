@@ -468,7 +468,7 @@ namespace UvfLib.Master.Decorators
                 // existing file and needs read access to its header and chunks. The sequential stream replaces the
                 // file, as File.Create does: leftover chunks of a longer old file would stay behind under a
                 // different file key.
-                bool physicalFileExists = await _underlyingStorage.FileExistsAsync(physicalPath, cancellationToken);
+                bool physicalFileExists = await StoredFileExistsAsync(physicalPath, cancellationToken);
                 OpenFlags underlyingFlags = requestRandomWrite && physicalFileExists
                     ? OpenFlags.ReadWrite
                     : OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate;
@@ -765,6 +765,13 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         protected virtual Task<bool> FileExistsOrThrowAsync(string path, CancellationToken cancellationToken = default)
             => FileExistsAsync(path, cancellationToken);
+
+        /// <summary>
+        /// Whether the encrypted file exists in the storage below. If not, it is created or replaced, so a format may
+        /// use a check here that throws after an error.
+        /// </summary>
+        protected virtual Task<bool> StoredFileExistsAsync(string physicalPath, CancellationToken cancellationToken)
+            => _underlyingStorage.FileExistsAsync(physicalPath, cancellationToken);
 
         /// <summary>Removes an empty directory that a moved one replaces, and throws when something else is there.</summary>
         protected virtual async Task ClearDirectoryMoveDestinationAsync(string destination, CancellationToken cancellationToken)

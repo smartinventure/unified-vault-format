@@ -57,7 +57,8 @@ namespace UvfLib.Master.Decorators
         /// 1. Reference directory with encrypted name in parent
         /// 2. dir.uvf file containing encrypted metadata
         /// 3. Content directory calculated from DirId
-        /// An existing directory is left as it is.
+        /// An existing directory keeps its ID and its content. Only a missing content directory is restored, as it is
+        /// after an interrupted deletion.
         /// </summary>
         /// <exception cref="IOException">
         /// A file or symlink has the name, or it is unclear what is there. Nothing was written then.
@@ -93,14 +94,16 @@ namespace UvfLib.Master.Decorators
                 await _creation.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    UvfEntryKind existing = await GetEntryKindAsync(directoryPath, cancellationToken).ConfigureAwait(false);
-                    if (existing == UvfEntryKind.Directory)
+                    UvfEntryLocation location = await LocateEntryAsync(directoryPath).ConfigureAwait(false);
+                    UvfEntry existing = await _inspector.FindAsync(location, cancellationToken).ConfigureAwait(false);
+                    if (existing.Metadata is not null)
                     {
+                        await RestoreContentDirectoryAsync(existing.Metadata, cancellationToken).ConfigureAwait(false);
                         return;
                     }
 
-                    EnsureFree(existing);
-                    await CreateDirectoryEntryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+                    EnsureFree(existing.Kind, location);
+                    await CreateDirectoryEntryAsync(location.ReferenceFolder, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -118,19 +121,11 @@ namespace UvfLib.Master.Decorators
         /// The dir.uvf in the reference folder makes the directory exist, so it comes last: an interrupted creation
         /// can be repeated, and never leaves a directory without content directory.
         /// </summary>
-        private async Task CreateDirectoryEntryAsync(string directoryPath, CancellationToken cancellationToken)
+        private async Task CreateDirectoryEntryAsync(string referenceDirectory, CancellationToken cancellationToken)
         {
-            string referenceDirectory = await GetReferenceDirectoryPathAsync(directoryPath).ConfigureAwait(false);
             var metadata = _vault.CreateNewDirectoryMetadata();
 
-            string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(metadata));
-            await Common.StorageDirectory.CreateWithParentsAsync(_underlyingStorage, contentDirectory, cancellationToken).ConfigureAwait(false);
-
-            // The copy in the content directory allows recovery if the parent directory is lost. Both files hold the
-            // same directory ID, but each is encrypted on its own.
-            string contentDirUvfPath = Path.Combine(contentDirectory, _vault.GetDirectoryMetadataFilename());
-            await Common.StorageFileContent.WriteAsync(
-                _underlyingStorage, contentDirUvfPath, _vault.EncryptDirectoryMetadata(metadata), cancellationToken).ConfigureAwait(false);
+            await CreateContentDirectoryAsync(metadata, cancellationToken).ConfigureAwait(false);
 
             await _underlyingStorage.CreateDirectoryAsync(referenceDirectory, cancellationToken).ConfigureAwait(false);
             string dirUvfPath = Path.Combine(referenceDirectory, _vault.GetDirectoryMetadataFilename());
@@ -138,20 +133,74 @@ namespace UvfLib.Master.Decorators
                 _underlyingStorage, dirUvfPath, _vault.EncryptDirectoryMetadata(metadata), cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>What is stored under the name of a virtual path other than the root. Errors are thrown.</summary>
-        private async Task<UvfEntryKind> GetEntryKindAsync(string virtualPath, CancellationToken cancellationToken)
+        /// <summary>
+        /// The dir.uvf in the content directory allows recovery if the parent directory is lost. It holds the same
+        /// directory ID as the one in the reference folder, but is encrypted on its own.
+        /// </summary>
+        private async Task CreateContentDirectoryAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
-            var pathResult = await _uvfTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
-            string referenceDirectory = await GetReferenceDirectoryPathAsync(virtualPath).ConfigureAwait(false);
-            return await _inspector.GetKindAsync(pathResult.StoragePath, referenceDirectory, cancellationToken).ConfigureAwait(false);
+            string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(metadata));
+            await Common.StorageDirectory.CreateWithParentsAsync(_underlyingStorage, contentDirectory, cancellationToken).ConfigureAwait(false);
+            await Common.StorageFileContent.WriteNewAsync(
+                _underlyingStorage,
+                Path.Combine(contentDirectory, _vault.GetDirectoryMetadataFilename()),
+                _vault.EncryptDirectoryMetadata(metadata),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>The dir.uvf in it is written last, so it also tells whether an earlier attempt was completed.</summary>
+        private async Task RestoreContentDirectoryAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
+        {
+            string copy = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(metadata), _vault.GetDirectoryMetadataFilename());
+            if (!await _inspector.ExistsAsync(copy, cancellationToken).ConfigureAwait(false))
+            {
+                await CreateContentDirectoryAsync(metadata, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Where an entry other than the root is stored, if it exists.</summary>
+        /// <exception cref="DirectoryNotFoundException">The parent directory does not exist.</exception>
+        private async Task<UvfEntryLocation> LocateEntryAsync(string virtualPath)
+        {
+            string normalized = PathNormalizer.NormalizeVirtualPath(virtualPath);
+            string referenceFolder;
+            try
+            {
+                referenceFolder = await GetReferenceDirectoryPathAsync(normalized).ConfigureAwait(false);
+            }
+            catch (FileNotFoundException ex)
+            {
+                throw new DirectoryNotFoundException(ex.Message, ex);
+            }
+
+            if (!_encryptFilenames)
+            {
+                var pathResult = await _uvfTranslator.TranslateToStoragePathAsync(normalized).ConfigureAwait(false);
+                return new UvfEntryLocation(pathResult.StoragePath, referenceFolder);
+            }
+
+            string fileName = _uvfTranslator.GetStoredName(normalized, Path.GetFileName(referenceFolder));
+            return new UvfEntryLocation(Path.Combine(Path.GetDirectoryName(referenceFolder)!, fileName), referenceFolder);
+        }
+
+        /// <summary>What is stored under the name of a virtual path other than the root. Errors are thrown.</summary>
+        private async Task<UvfEntry> FindEntryAsync(string virtualPath, CancellationToken cancellationToken)
+        {
+            UvfEntryLocation location = await LocateEntryAsync(virtualPath).ConfigureAwait(false);
+            return await _inspector.FindAsync(location, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>A new entry may take an unused name, or the folder an interrupted creation left behind.</summary>
-        private static void EnsureFree(UvfEntryKind existing)
+        private static void EnsureFree(UvfEntryKind existing, UvfEntryLocation? newFolder = null)
         {
             if (existing is not (UvfEntryKind.None or UvfEntryKind.Leftover))
             {
                 throw new IOException($"The name is already in use ({existing}).");
+            }
+
+            if (newFolder is { CanBeFolder: false })
+            {
+                throw new PathTooLongException("The encrypted name is too long for a folder.");
             }
         }
 
@@ -310,15 +359,85 @@ namespace UvfLib.Master.Decorators
 
             try
             {
-                var pathResult = await _uvfTranslator.TranslateToStoragePathAsync(path).ConfigureAwait(false);
-                return await _inspector.IsFileAsync(pathResult.StoragePath, cancellationToken).ConfigureAwait(false);
+                return await StoredFileExistsAtAsync(path, cancellationToken).ConfigureAwait(false);
             }
-            // No parent directory, or a name that no entry can have.
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidNameException)
+            catch (InvalidNameException)
             {
-                return false;
+                return false; // no entry can have the name
+            }
+            catch (Exception ex) when (ex is not (IOException or OperationCanceledException))
+            {
+                throw new IOException("Cannot find out whether the file exists.", ex);
             }
         }
+
+        private async Task<bool> StoredFileExistsAtAsync(string path, CancellationToken cancellationToken)
+        {
+            string storagePath;
+            try
+            {
+                storagePath = (await _uvfTranslator.TranslateToStoragePathAsync(path).ConfigureAwait(false)).StoragePath;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                await EnsureMissingAsync(GetParentPath(path), cancellationToken).ConfigureAwait(false);
+                EnsureFileNameFits(path);
+                return false;
+            }
+
+            return await _inspector.IsFileAsync(storagePath, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Confirms that a directory which was not found is not there, so that a moment in which the storage did not
+        /// show it is not taken for "the file does not exist".
+        /// </summary>
+        private async Task EnsureMissingAsync(string directoryPath, CancellationToken cancellationToken)
+        {
+            if (directoryPath == PathNormalizer.VirtualRoot)
+            {
+                return;
+            }
+
+            UvfEntry entry;
+            try
+            {
+                entry = await FindEntryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                await EnsureMissingAsync(GetParentPath(directoryPath), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (entry.Kind == UvfEntryKind.Directory)
+            {
+                throw new IOException("The storage did not find a parent directory that exists.");
+            }
+        }
+
+        /// <summary>For a file in a new directory, so that the directory is not created in vain.</summary>
+        private void EnsureFileNameFits(string path)
+        {
+            string normalized = PathNormalizer.NormalizeVirtualPath(path);
+            string name = Path.GetFileName(normalized);
+
+            // The length of an encrypted name does not depend on the directory.
+            string stored = _encryptFilenames
+                ? _uvfTranslator.GetStoredName(normalized, _vault.EncryptFilename(name, _vault.GetRootDirectoryMetadata()))
+                : name + _uvfTranslator.GetEncryptedFileExtension();
+            if (!UvfEntryLocation.IsStorableName(stored))
+            {
+                throw new PathTooLongException("The encrypted name is too long for a file.");
+            }
+        }
+
+        private static string GetParentPath(string virtualPath)
+            => PathNormalizer.NormalizeVirtualPath(Path.GetDirectoryName(PathNormalizer.NormalizeVirtualPath(virtualPath)) ?? string.Empty);
+
+        /// <inheritdoc/>
+        protected override Task<bool> StoredFileExistsAsync(string physicalPath, CancellationToken cancellationToken)
+            => _inspector.IsFileAsync(physicalPath, cancellationToken);
 
         public override async Task DeleteAsync(string filePath, CancellationToken cancellationToken = default)
         {
@@ -446,7 +565,7 @@ namespace UvfLib.Master.Decorators
                 }
 
                 // Check if destination already exists
-                UvfEntryKind existing = await GetEntryKindAsync(destinationFilePath, cancellationToken);
+                UvfEntryKind existing = (await FindEntryAsync(destinationFilePath, cancellationToken)).Kind;
                 
                 if (existing is not (UvfEntryKind.None or UvfEntryKind.Leftover) && !overwrite)
                 {
@@ -517,15 +636,15 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         protected override async Task ClearDirectoryMoveDestinationAsync(string destination, CancellationToken cancellationToken)
         {
-            UvfEntryKind existing = await GetEntryKindAsync(destination, cancellationToken).ConfigureAwait(false);
-            if (existing != UvfEntryKind.Directory)
+            UvfEntryLocation location = await LocateEntryAsync(destination).ConfigureAwait(false);
+            UvfEntry existing = await _inspector.FindAsync(location, cancellationToken).ConfigureAwait(false);
+            if (existing.Metadata is null)
             {
-                EnsureFree(existing);
+                EnsureFree(existing.Kind, location);
                 return;
             }
 
-            var metadata = await GetDirectoryMetadataAsync(destination).ConfigureAwait(false);
-            string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(metadata));
+            string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(existing.Metadata));
             var entries = await _underlyingStorage.ReadDirAsync(contentDirectory, readOnly: true, cancellationToken).ConfigureAwait(false);
             if (entries.Any(entry => Path.GetFileName(entry.Filename) != _vault.GetDirectoryMetadataFilename()))
             {
@@ -544,12 +663,7 @@ namespace UvfLib.Master.Decorators
         private async Task<string> GetReferenceDirectoryPathAsync(string virtualPath)
         {
             string normalized = PathNormalizer.NormalizeVirtualPath(virtualPath);
-            string parentPath = Path.GetDirectoryName(normalized)?.Replace('\\', '/') ?? "/";
-            if (string.IsNullOrEmpty(parentPath))
-            {
-                parentPath = "/";
-            }
-
+            string parentPath = GetParentPath(normalized);
             string name = Path.GetFileName(normalized);
             var parentMetadata = await GetDirectoryMetadataAsync(parentPath);
             string referenceName = _encryptFilenames ? _vault.EncryptFilename(name, parentMetadata) : name;
@@ -806,7 +920,9 @@ namespace UvfLib.Master.Decorators
         {
             string dirUvfPath = Path.Combine(referenceDirectory, _vault.GetDirectoryMetadataFilename());
             
-            if (!await _underlyingStorage.FileExistsAsync(dirUvfPath, cancellationToken))
+            // Unlike FileExistsAsync, this does not take an error for a missing file.
+            if (!UvfEntryLocation.IsStorableName(referenceDirectory)
+                || !await _inspector.ExistsAsync(dirUvfPath, cancellationToken).ConfigureAwait(false))
             {
                 throw new FileNotFoundException($"Directory metadata file not found: {dirUvfPath}");
             }
@@ -845,9 +961,11 @@ namespace UvfLib.Master.Decorators
                 await _creation.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    EnsureFree(await GetEntryKindAsync(symlinkPath, cancellationToken).ConfigureAwait(false));
+                    UvfEntryLocation location = await LocateEntryAsync(symlinkPath).ConfigureAwait(false);
+                    UvfEntry existing = await _inspector.FindAsync(location, cancellationToken).ConfigureAwait(false);
+                    EnsureFree(existing.Kind, location);
 
-                    string symlinkDirectory = await GetReferenceDirectoryPathAsync(symlinkPath).ConfigureAwait(false);
+                    string symlinkDirectory = location.ReferenceFolder;
                     await _underlyingStorage.CreateDirectoryAsync(symlinkDirectory, cancellationToken).ConfigureAwait(false);
 
                     string symlinkUvfPath = Path.Combine(symlinkDirectory, _vault.GetSymlinkMetadataFilename());

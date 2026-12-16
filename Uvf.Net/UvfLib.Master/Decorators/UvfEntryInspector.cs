@@ -1,4 +1,5 @@
 using StorageLib.Abstractions;
+using UvfLib.Core.Api;
 using UvfLib.Vault;
 
 namespace UvfLib.Master.Decorators
@@ -18,26 +19,27 @@ namespace UvfLib.Master.Decorators
             _vault = vault ?? throw new ArgumentNullException(nameof(vault));
         }
 
-        /// <param name="filePath">Where the entry is stored if it is a file. Differs from the other path for long names.</param>
-        /// <param name="referenceFolder">Where the entry is stored if it is a directory or a symlink.</param>
-        /// <param name="cancellationToken">Cancels the check.</param>
         /// <exception cref="IOException">The folder has a dir.uvf that cannot be read, or also a symlink.uvf.</exception>
-        public async Task<UvfEntryKind> GetKindAsync(string filePath, string referenceFolder, CancellationToken cancellationToken)
+        public async Task<UvfEntry> FindAsync(UvfEntryLocation location, CancellationToken cancellationToken)
         {
-            if (await IsFileAsync(filePath, cancellationToken).ConfigureAwait(false))
+            if (UvfEntryLocation.IsStorableName(location.FilePath)
+                && await IsFileAsync(location.FilePath, cancellationToken).ConfigureAwait(false))
             {
-                return UvfEntryKind.File;
+                return new UvfEntry(UvfEntryKind.File);
             }
 
-            FileObject? folder = await _storage.TryGetFileInfoAsync(referenceFolder, cancellationToken).ConfigureAwait(false);
+            string referenceFolder = location.ReferenceFolder;
+            FileObject? folder = location.CanBeFolder
+                ? await _storage.TryGetFileInfoAsync(referenceFolder, cancellationToken).ConfigureAwait(false)
+                : null;
             if (folder is null)
             {
-                return UvfEntryKind.None;
+                return new UvfEntry(UvfEntryKind.None);
             }
 
             if (!folder.IsDirectory)
             {
-                return UvfEntryKind.File;
+                return new UvfEntry(UvfEntryKind.File);
             }
 
             string dirFile = Path.Combine(referenceFolder, _vault.GetDirectoryMetadataFilename());
@@ -51,26 +53,26 @@ namespace UvfLib.Master.Decorators
 
             if (isDirectory)
             {
-                await EnsureReadableAsync(dirFile, cancellationToken).ConfigureAwait(false);
-                return UvfEntryKind.Directory;
+                return new UvfEntry(UvfEntryKind.Directory, await ReadMetadataAsync(dirFile, cancellationToken).ConfigureAwait(false));
             }
 
-            return isSymlink ? UvfEntryKind.Symlink : UvfEntryKind.Leftover;
+            return new UvfEntry(isSymlink ? UvfEntryKind.Symlink : UvfEntryKind.Leftover);
         }
 
         /// <summary>Whether a file, and not a folder, is stored at the path.</summary>
         public async Task<bool> IsFileAsync(string filePath, CancellationToken cancellationToken) =>
             await _storage.TryGetFileInfoAsync(filePath, cancellationToken).ConfigureAwait(false) is { IsDirectory: false };
 
-        private async Task<bool> ExistsAsync(string path, CancellationToken cancellationToken) =>
+        /// <summary>Whether a file or folder is stored at the path.</summary>
+        public async Task<bool> ExistsAsync(string path, CancellationToken cancellationToken) =>
             await _storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false) is not null;
 
-        private async Task EnsureReadableAsync(string dirFile, CancellationToken cancellationToken)
+        private async Task<DirectoryMetadata> ReadMetadataAsync(string dirFile, CancellationToken cancellationToken)
         {
             try
             {
                 byte[] content = await Common.StorageFileContent.ReadAsync(_storage, dirFile, cancellationToken).ConfigureAwait(false);
-                _vault.DecryptDirectoryMetadata(content);
+                return _vault.DecryptDirectoryMetadata(content);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
