@@ -2,13 +2,6 @@ using System.Text.Json;
 
 namespace UvfLib.Tests.Uvf;
 
-/// <summary>One seed of the upstream test vectors with every value derived from it.</summary>
-public sealed record SeedVector(
-    byte[] Seed,
-    byte[] SeedDigest,
-    string SeedIdBase64Url,
-    IReadOnlyDictionary<string, byte[]> Subkeys);
-
 /// <summary>Loads the upstream UVF spec test vectors copied to the test output (TestVectors/v1, v2).</summary>
 public sealed class SpecVectors
 {
