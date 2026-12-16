@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using UvfLib.Core.Api;
 using UvfLib.Core.Common;
 using UvfLib.Core.Jwe.Recipients;
 
@@ -17,11 +18,20 @@ public sealed partial class UvfVaultFile
 
     /// <summary>
     /// Everybody except the administrator who can open the file after the next save, including recipients that other
-    /// applications added. In a file of another application, opened with a user's key, the administrator is not known
+    /// applications added, and a public key that somebody put in the administrator's place. In a file of another application, opened with a user's key, the administrator is not known
     /// and is listed as well.
     /// </summary>
     public IReadOnlyList<VaultRecipient> Users
-        => _details.Where(entry => entry.Key != _adminKeyId).Select(entry => Describe(entry.Key, entry.Value)).ToArray();
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            return _details
+                .Where(entry => entry.Key != _adminKeyId || entry.Value.Jwk is not null)
+                .Select(entry => Describe(entry.Key, entry.Value))
+                .ToArray();
+        }
+    }
 
     /// <summary>
     /// Adds a user with a password. Every application that supports PBES2-HS512+A256KW can open the vault with it.
@@ -29,7 +39,7 @@ public sealed partial class UvfVaultFile
     /// <param name="userId">1 to 128 bytes in UTF-8, without control characters. It is normalized to NFC.</param>
     /// <param name="password">The password, which still belongs to the caller.</param>
     /// <exception cref="ArgumentException">The user ID is not allowed.</exception>
-    /// <exception cref="InvalidOperationException">A user with this ID exists.</exception>
+    /// <exception cref="InvalidOperationException">A user with this ID exists, or the file is full.</exception>
     public void AddPasswordUser(string userId, char[] password)
     {
         ArgumentNullException.ThrowIfNull(password);
@@ -42,7 +52,7 @@ public sealed partial class UvfVaultFile
     /// <param name="userId">1 to 128 bytes in UTF-8, without control characters. It is normalized to NFC.</param>
     /// <param name="spki">The public key as SubjectPublicKeyInfo.</param>
     /// <exception cref="ArgumentException">The user ID is not allowed, or the key is not a public key on P-384.</exception>
-    /// <exception cref="InvalidOperationException">A user with this ID exists.</exception>
+    /// <exception cref="InvalidOperationException">A user with this ID exists, or the file is full.</exception>
     public void AddPublicKeyUser(string userId, byte[] spki)
     {
         ArgumentNullException.ThrowIfNull(spki);
@@ -122,7 +132,7 @@ public sealed partial class UvfVaultFile
     /// </summary>
     /// <param name="currentPassword">The password that is valid now, needed to take over the password users.</param>
     /// <param name="newPassword">The new password.</param>
-    /// <exception cref="Api.InvalidCredentialException">The current password is wrong.</exception>
+    /// <exception cref="InvalidCredentialException">The current password is wrong.</exception>
     public void ChangeAdminPassword(char[] currentPassword, char[] newPassword)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -133,9 +143,8 @@ public sealed partial class UvfVaultFile
         AdminSession admin = EnterAdmin(current);
         try
         {
-            admin.SetPassword(next, AdminCost(admin.KeyId));
+            admin.SetPassword(next);
             _pendingAdmin = admin;
-            _adminKeyId = admin.KeyId;
         }
         finally
         {
@@ -152,7 +161,7 @@ public sealed partial class UvfVaultFile
     /// </summary>
     /// <param name="currentPassword">The compromised password.</param>
     /// <param name="newPassword">The new password.</param>
-    /// <exception cref="Api.InvalidCredentialException">The current password is wrong.</exception>
+    /// <exception cref="InvalidCredentialException">The current password is wrong.</exception>
     public void ReplaceCompromisedAdminPassword(char[] currentPassword, char[] newPassword)
     {
         ChangeAdminPassword(currentPassword, newPassword);
@@ -163,6 +172,11 @@ public sealed partial class UvfVaultFile
     }
 
     /// <summary>Adds a seed for everything that is created from then on.</summary>
+    /// <remarks>
+    /// Every recipient can write a payload in which <see cref="UvfPayload.LatestSeed"/> names an older seed, for instance
+    /// one that a removed user knows. Pins don't detect that, and a save without a new seed keeps it. This method repairs
+    /// it, like every other change that adds a seed.
+    /// </remarks>
     public void RotateSeed()
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -178,7 +192,7 @@ public sealed partial class UvfVaultFile
             KeyAlgorithm.EcdhEs when userId is not null && !IsPasswordUserKeyId(keyId) => VaultRecipientKind.PublicKey,
             _ => VaultRecipientKind.Foreign,
         };
-        return new VaultRecipient(keyId, userId, kind);
+        return new VaultRecipient(keyId, userId, kind, PublicKeyFingerprint.TryCreate(details.Jwk));
     }
 
     private static P384Jwk ImportPublicKey(byte[] spki)
@@ -214,9 +228,14 @@ public sealed partial class UvfVaultFile
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         string normalized = VaultKeyIds.NormalizeUserId(userId);
-        return KeyIdsOf(normalized).Any(_details.ContainsKey)
-            ? throw new InvalidOperationException($"The user '{normalized}' already exists.")
-            : normalized;
+        if (KeyIdsOf(normalized).Any(_details.ContainsKey))
+        {
+            throw new InvalidOperationException($"The user '{normalized}' already exists.");
+        }
+
+        return _details.Count < JweFile.MaxRecipients
+            ? normalized
+            : throw new InvalidOperationException($"The vault file already has {JweFile.MaxRecipients} recipients.");
     }
 
     private void SetUserPassword(string keyId, char[] password)
@@ -227,10 +246,10 @@ public sealed partial class UvfVaultFile
         _newUserKeys[keyId] = userKey;
     }
 
-    // As many as for the administrator, if that is PBES2 too.
+    // As many as for the administrator, if that is PBES2 too and the cost is proven.
     private int UserIterations()
-        => _adminKeyId is not null && _details[_adminKeyId].Alg == KeyAlgorithm.Pbes2
-            ? AdminCost(_adminKeyId).Pbkdf2Iterations
+        => _adminCost is { Method: KeyDerivationMethod.PBKDF2_HMAC_SHA512 } cost
+            ? cost.Pbkdf2Iterations
             : Pbes2Parameters.DefaultIterations;
 
     private void Remove(string keyId)
@@ -250,5 +269,5 @@ public sealed partial class UvfVaultFile
 
     // Somebody who was in no written file knows no seed.
     private void RequireSeedFor(string keyId)
-        => _isSeedPending |= _file is not null && Payload.RecipientDetails.ContainsKey(keyId);
+        => _isSeedPending |= _file is not null && _payload!.RecipientDetails.ContainsKey(keyId);
 }

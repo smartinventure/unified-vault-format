@@ -58,6 +58,7 @@ public sealed class PasswordKey : IRecipientKey, IDisposable
             return 0;
         }
 
+        KeyWrapping.EnsureWrappedKeyLength(entry.EncryptedKey);
         long costOfOneForm = PasswordRecipient.Matches(entry)
             ? Pbes2Parameters.Read(entry.Members).Iterations
             : ScryptRecipient.ReadParameters(entry).CostInIterations;
@@ -86,6 +87,7 @@ public sealed class PasswordKey : IRecipientKey, IDisposable
             return null;
         }
 
+        KeyWrapping.EnsureWrappedKeyLength(entry.EncryptedKey);
         Func<byte[], byte[]> deriveKek = CreateKeyDerivation(entry);
         return TryUnwrap(entry, deriveKek, _normalized, out kek)
             ?? (_asTyped is null ? null : TryUnwrap(entry, deriveKek, _asTyped, out kek));

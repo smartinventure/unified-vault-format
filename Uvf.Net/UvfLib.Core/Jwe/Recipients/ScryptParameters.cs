@@ -83,13 +83,11 @@ public sealed class ScryptParameters
             : new ScryptParameters(salt, cost, blockSize, parallelization);
     }
 
-    /// <summary>Reads a committed cost and adds a fresh salt.</summary>
-    /// <exception cref="InvalidVaultFileException">A member is missing or malformed.</exception>
-    /// <exception cref="ArgumentException">A value is out of bounds.</exception>
-    internal static ScryptParameters ReadCost(JsonObject members) => new(
-        JsonMembers.GetInt32(members, CostMember),
-        JsonMembers.GetInt32(members, BlockSizeMember),
-        JsonMembers.GetInt32(members, ParallelizationMember));
+    /// <summary>Whether a JSON object, such as a member of the recipientDetails, holds exactly this cost.</summary>
+    internal bool HasCost(JsonObject members)
+        => HasValue(members, CostMember, Cost)
+            && HasValue(members, BlockSizeMember, BlockSize)
+            && HasValue(members, ParallelizationMember, Parallelization);
 
     /// <summary>The cost without the salt, for the recipientDetails.</summary>
     internal JsonObject CostToJson() => new()
@@ -106,6 +104,9 @@ public sealed class ScryptParameters
         members[SaltMember] = Base64Url.Encode(_salt);
         return members;
     }
+
+    private static bool HasValue(JsonObject members, string name, int expected)
+        => members[name] is JsonValue value && value.TryGetValue(out int number) && number == expected;
 
     private static string? FindProblem(byte[] salt, int cost, int blockSize, int parallelization)
     {

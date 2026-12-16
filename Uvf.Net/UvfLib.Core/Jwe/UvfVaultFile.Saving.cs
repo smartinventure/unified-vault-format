@@ -16,6 +16,11 @@ public sealed partial class UvfVaultFile
     /// <param name="adminPassword">
     /// The admin password. After a change it is the new one. It still belongs to the caller.
     /// </param>
+    /// <remarks>
+    /// Right before replacing the stored file, read it again and compare it with the bytes this object was opened with or
+    /// last returned. If they differ, somebody else has saved in the meantime: discard this result, open the new file and
+    /// repeat the changes. Otherwise the older list of users would win, and a user who was removed would be back.
+    /// </remarks>
     /// <returns>The content of vault.uvf. Replace the old file in one step, so that it can't be lost.</returns>
     /// <exception cref="InvalidCredentialException">The password is not the admin password. A user's password isn't enough.</exception>
     /// <exception cref="RecipientNotRewrappableException">The key can't be wrapped for a recipient, whose kid it names.</exception>
@@ -30,7 +35,7 @@ public sealed partial class UvfVaultFile
         {
             if (admin.NextKey is null)
             {
-                admin.SetPassword(password, AdminCost(admin.KeyId));
+                admin.SetPassword(password);
             }
 
             byte[] content = Write(admin, admin.NextKey!);
@@ -46,20 +51,42 @@ public sealed partial class UvfVaultFile
     // Returns the pending session if the admin password was changed, otherwise a new one, which the caller disposes.
     private AdminSession EnterAdmin(PasswordKey password)
     {
-        if (_pendingAdmin is null)
+        if (_pendingAdmin is not null)
         {
-            return AdminSession.Unlock(_file!, Payload, _adminKeyId, password);
+            return _pendingAdmin.NextKey!.IsFrom(password)
+                ? _pendingAdmin
+                : throw new InvalidCredentialException("This is not the admin password that was set last.");
         }
 
-        return _pendingAdmin.NextKey!.IsFrom(password)
-            ? _pendingAdmin
-            : throw new InvalidCredentialException("This is not the admin password that was set last.");
+        AdminSession admin = AdminSession.Unlock(_file!, _payload!, _adminKeyId, password, _settings.MinIterations);
+        try
+        {
+            EnsureUsable(admin);
+            _adminKeyId = admin.KeyId;
+            _adminCost = admin.Cost;
+            return admin;
+        }
+        catch
+        {
+            admin.Dispose();
+            throw;
+        }
     }
 
-    private KeyDerivationParameters AdminCost(string adminKeyId)
-        => _details.TryGetValue(adminKeyId, out RecipientDetails? details)
-            ? AdminKeyCost.Read(details, _settings.MinIterations)
-            : throw new InvalidOperationException("The administrator can't be removed. Open the file again.");
+    private void EnsureUsable(AdminSession admin)
+    {
+        if (!_details.ContainsKey(admin.KeyId))
+        {
+            throw new InvalidOperationException("The administrator can't be removed. Open the file again.");
+        }
+
+        // Not once the copy is removed or has a new password: otherwise a user could block the administrator for good by
+        // copying the administrator's entry.
+        if (admin.CopiedKeyIds.FirstOrDefault(keyId => _details.ContainsKey(keyId) && !_newUserKeys.ContainsKey(keyId)) is { } copy)
+        {
+            throw new RecipientNotRewrappableException(copy, "It has the same key as the administrator, so one entry is a copy.");
+        }
+    }
 
     private byte[] Write(AdminSession admin, AdminKey adminKey)
     {
@@ -67,7 +94,7 @@ public sealed partial class UvfVaultFile
         byte[]? utf8Json = null;
         try
         {
-            UvfPayload payload = Payload.Clone();
+            UvfPayload payload = _payload!.Clone();
             payload.RecipientDetails = _details.ToDictionary(entry => entry.Key, entry => entry.Value.Clone(), StringComparer.Ordinal);
             if (_isSeedPending)
             {
@@ -119,7 +146,7 @@ public sealed partial class UvfVaultFile
 
         _file = file;
         _adminKeyId = adminKeyId;
-        Payload = payload;
+        _payload = payload;
         _details = CopyDetails(payload);
         ForgetChanges();
     }

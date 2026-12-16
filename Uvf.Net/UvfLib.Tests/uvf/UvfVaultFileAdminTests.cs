@@ -187,39 +187,6 @@ public class UvfVaultFileAdminTests
         AssertOpens(third, BobPassword);
     }
 
-    // Every recipient can write the payload, so a lower count there must not make guessing the admin password easier.
-    [TestMethod]
-    [DataRow("1")]
-    [DataRow("1000")]
-    [DataRow("\"text\"")]
-    [DataRow("99999999999")]
-    public void Save_CommittedCostChanged_NotBelowMinimum(string iterations)
-    {
-        VaultFileSample sample = VaultFileSample.Load(Content, BobKeyId, BobPassword);
-        sample.DetailsOf(AdminKeyId)["io.speedbits.uvf.pbes2"]!["p2c"] = System.Text.Json.Nodes.JsonNode.Parse(iterations);
-        using var key = new PasswordKey(AdminPassword.ToCharArray());
-        using UvfVaultFile vault = UvfVaultFile.Open(sample.ToBytes(), key, SeedPins.None);
-
-        Assert.AreEqual(210_000, EntryOf(vault.Save(), AdminKeyId).Header["p2c"]!.GetValue<int>());
-    }
-
-    [TestMethod]
-    [DataRow("n", 16384)]
-    [DataRow("n", 5)]
-    [DataRow("r", 1)]
-    public void Save_CommittedScryptCostChanged_NotBelowDefault(string name, int value)
-    {
-        using UvfVaultFile vault = CreateWithBob(KeyDerivationParameters.Scrypt());
-        VaultFileSample sample = VaultFileSample.Load(vault.Save(), BobKeyId, BobPassword);
-        sample.DetailsOf(AdminKeyId)["io.speedbits.uvf.scrypt"]![name] = value;
-
-        byte[] saved = Edit(sample.ToBytes(), AdminPassword);
-
-        var parameters = EntryOf(saved, AdminKeyId).Header["io.speedbits.uvf.scrypt"]!;
-        Assert.AreEqual(32768, parameters["n"]!.GetValue<int>());
-        Assert.AreEqual(8, parameters["r"]!.GetValue<int>());
-    }
-
     private static UvfVaultFile CreateWithBob(KeyDerivationParameters kdf)
     {
         UvfVaultFile vault = UvfVaultFile.Create(Options with { Kdf = kdf }, AdminPassword.ToCharArray(), Settings);

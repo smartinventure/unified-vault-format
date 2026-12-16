@@ -16,6 +16,12 @@ public sealed class JweFile
     /// <summary>Length of the content encryption key in bytes.</summary>
     public const int ContentKeyLength = 32;
 
+    /// <summary>
+    /// Highest number of recipients. Everybody who can open a file can add more, and wrapping the key for 10,000 public
+    /// keys takes half a minute on an RK3588.
+    /// </summary>
+    public const int MaxRecipients = 1_000;
+
     private const int InitializationVectorLength = 12;
     private const int TagLength = 16;
     private const string FileDescription = "vault file";
@@ -175,7 +181,9 @@ public sealed class JweFile
             throw new InvalidVaultFileException($"'{RecipientsMember}' is missing or empty.");
         }
 
-        return recipients.Select(ReadRecipient).ToArray();
+        return recipients.Count <= MaxRecipients
+            ? recipients.Select(ReadRecipient).ToArray()
+            : throw new InvalidVaultFileException($"The vault file has more than {MaxRecipients} recipients.");
     }
 
     private static JweRecipientEntry ReadRecipient(JsonNode? node)

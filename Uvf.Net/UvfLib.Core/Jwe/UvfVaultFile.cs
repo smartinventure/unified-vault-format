@@ -17,7 +17,8 @@ namespace UvfLib.Core.Jwe;
 /// <para>
 /// Everybody who can open the file can read and change everything in the vault, and can also write a payload of their
 /// own, for instance with another recipient. Review <see cref="Users"/> before saving. Only somebody with the admin
-/// password can save with this class.
+/// password can save with this class. But the file can't prove who the administrator is: a user who writes a file in
+/// which the own entry takes the place of the administrator's, and no other password user is left, can save that file.
 /// </para>
 /// <para>
 /// After every save, store <see cref="SeedDigests"/> outside the vault and pass them to the next <c>Open</c>. Without
@@ -35,13 +36,19 @@ public sealed partial class UvfVaultFile : IDisposable
     // The file as read or last saved. Null until a new vault is saved for the first time.
     private JweFile? _file;
     private string? _adminKeyId;
+
+    // Cost of the admin password, once that password has proven it. Null if the file was opened by somebody else.
+    private KeyDerivationParameters? _adminCost;
+
+    // Null after Dispose.
+    private UvfPayload? _payload;
     private bool _isDisposed;
 
     private UvfVaultFile(JsonObject protectedHeader, UvfPayload payload, VaultFileSettings settings)
     {
         _protectedHeader = protectedHeader;
         _settings = settings;
-        Payload = payload;
+        _payload = payload;
         _details = CopyDetails(payload);
     }
 
@@ -49,7 +56,14 @@ public sealed partial class UvfVaultFile : IDisposable
     /// The payload as read or last saved; changes show up in it when they are saved. It contains the seeds: never log
     /// it. Don't modify it.
     /// </summary>
-    public UvfPayload Payload { get; private set; }
+    public UvfPayload Payload
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+            return _payload!;
+        }
+    }
 
     /// <summary>The spec version of the file.</summary>
     public int SpecVersion => Payload.SpecVersion;
@@ -58,7 +72,10 @@ public sealed partial class UvfVaultFile : IDisposable
     public IReadOnlyList<byte[]> SeedDigests => SeedPins.DigestsOf(Payload);
 
     /// <summary>Creates the file of a new vault with its first seed. It has no users yet, and nothing is written.</summary>
-    /// <exception cref="ArgumentException">An option is out of bounds.</exception>
+    /// <exception cref="ArgumentException">
+    /// An option is out of bounds. For the key derivation these are 210,000 to 1,000,000 iterations for PBES2, and for
+    /// scrypt N = 32768, 65536 or 131072 with r = 8 and p = 1.
+    /// </exception>
     public static UvfVaultFile Create(UvfVaultOptions options, char[] adminPassword)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -87,6 +104,15 @@ public sealed partial class UvfVaultFile : IDisposable
         ArgumentNullException.ThrowIfNull(adminPassword);
         JsonObject protectedHeader = UvfProtectedHeader.Create(options.SpecVersion);
         EnsureThresholdAllowed(options);
+        if (!AdminKeyCost.IsInRange(options.Kdf, settings.MinIterations))
+        {
+            throw new ArgumentException(
+                $"The cost of the key derivation is not allowed. PBES2: {settings.MinIterations} to {AdminKeyCost.MaxIterations} " +
+                $"iterations. Scrypt: N a power of two from {ScryptParameters.DefaultCost} to {AdminKeyCost.MaxScryptCost}, " +
+                $"r = {ScryptParameters.DefaultBlockSize}, p = {ScryptParameters.DefaultParallelization}.",
+                nameof(options));
+        }
+
         var payload = new UvfPayload
         {
             SpecVersion = options.SpecVersion,
@@ -100,12 +126,20 @@ public sealed partial class UvfVaultFile : IDisposable
         payload.InitialSeed = payload.LatestSeed;
 
         using var password = new PasswordKey(adminPassword);
-        var admin = new AdminSession(VaultKeyIds.Admin, escrow: null);
-        admin.SetPassword(password, options.Kdf);
+        KeyDerivationParameters cost = options.Kdf.Method == KeyDerivationMethod.Scrypt
+            ? KeyDerivationParameters.Scrypt(options.Kdf.ScryptN, options.Kdf.ScryptR, options.Kdf.ScryptP)
+            : KeyDerivationParameters.Pbkdf2(options.Kdf.Pbkdf2Iterations);
+        var admin = new AdminSession { KeyId = VaultKeyIds.Admin, Escrow = null, Cost = cost };
+        admin.SetPassword(password);
         var details = new RecipientDetails();
         admin.NextKey!.WriteTo(details);
         payload.RecipientDetails[admin.KeyId] = details;
-        return new UvfVaultFile(protectedHeader, payload, settings) { _adminKeyId = admin.KeyId, _pendingAdmin = admin };
+        return new UvfVaultFile(protectedHeader, payload, settings)
+        {
+            _adminKeyId = admin.KeyId,
+            _adminCost = cost,
+            _pendingAdmin = admin,
+        };
     }
 
     internal static UvfVaultFile Open(
@@ -122,17 +156,22 @@ public sealed partial class UvfVaultFile : IDisposable
         JweRecipientEntry opened = RecipientSearch.Find(
             RecipientSearch.Order(file.Recipients, expectedRecipient), key, RecipientSearchLimits.Default, out byte[] cek);
         UvfPayload payload = ReadPayload(file, cek, pins);
+        string? adminKeyId = AdminSession.FindAdminKeyId(payload, opened.KeyId);
         return new UvfVaultFile(file.ProtectedHeader, payload, settings)
         {
             _file = file,
-            _adminKeyId = AdminSession.FindAdminKeyId(payload, opened.KeyId),
+            _adminKeyId = adminKeyId,
+            _adminCost = opened.KeyId == adminKeyId && key is PasswordKey // a key pair proves nothing about a password
+                ? AdminKeyCost.ReadProven(payload.RecipientDetails[adminKeyId], opened, settings.MinIterations)
+                : null,
         };
     }
 
-    /// <summary>Wipes the keys of changes that were not saved.</summary>
+    /// <summary>Wipes the keys of changes that were not saved, and lets go of the payload.</summary>
     public void Dispose()
     {
         ForgetChanges();
+        _payload = null;
         _isDisposed = true;
     }
 

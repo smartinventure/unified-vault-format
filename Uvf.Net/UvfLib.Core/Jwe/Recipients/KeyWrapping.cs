@@ -21,11 +21,7 @@ internal static class KeyWrapping
     public static byte[]? TryUnwrap(byte[] keyEncryptionKey, byte[] wrappedKey)
     {
         EnsureLength(keyEncryptionKey, nameof(keyEncryptionKey));
-        if (wrappedKey.Length != WrappedKeyLength)
-        {
-            throw new InvalidVaultFileException($"A wrapped key does not have {WrappedKeyLength} bytes.");
-        }
-
+        EnsureWrappedKeyLength(wrappedKey);
         try
         {
             return Common.AesKeyWrap.Unwrap(keyEncryptionKey, wrappedKey);
@@ -33,6 +29,16 @@ internal static class KeyWrapping
         catch (CryptographicException)
         {
             return null;
+        }
+    }
+
+    /// <summary>Checks the length of the wrapped content encryption key, which needs no key derivation.</summary>
+    /// <exception cref="InvalidVaultFileException">The wrapped key does not have the right length.</exception>
+    public static void EnsureWrappedKeyLength(byte[] wrappedKey)
+    {
+        if (wrappedKey.Length != WrappedKeyLength)
+        {
+            throw new InvalidVaultFileException($"A wrapped key does not have {WrappedKeyLength} bytes.");
         }
     }
 

@@ -12,7 +12,9 @@ public interface IRecipientKey
     /// What <see cref="TryUnwrap"/> costs for this recipient, in PBKDF2-SHA512 iterations; 0 without password-based key
     /// derivation. A file can contain any number of expensive recipients, so the search for the right one is limited.
     /// </summary>
-    /// <exception cref="InvalidVaultFileException">The parameters of the key derivation are malformed or out of bounds.</exception>
+    /// <exception cref="InvalidVaultFileException">
+    /// The wrapped key or a parameter of the key derivation is malformed or out of bounds, which is no reason to derive a key.
+    /// </exception>
     long GetCost(JweRecipientEntry entry);
 
     /// <summary>

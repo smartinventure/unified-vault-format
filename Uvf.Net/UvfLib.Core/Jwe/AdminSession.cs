@@ -10,18 +10,17 @@ namespace UvfLib.Core.Jwe;
 /// </summary>
 internal sealed class AdminSession : IDisposable
 {
-    /// <summary>Creates the session.</summary>
-    /// <param name="keyId">The kid of the administrator.</param>
-    /// <param name="escrow">The escrow of the file that was read, which then belongs to this object. Null for a new vault.</param>
-    public AdminSession(string keyId, UserKekEscrow? escrow)
-    {
-        KeyId = keyId;
-        Escrow = escrow;
-    }
+    /// <summary>The kid of the administrator.</summary>
+    public required string KeyId { get; init; }
 
-    public string KeyId { get; }
+    /// <summary>The escrow of the file that was read. It belongs to this object. Null for a new vault.</summary>
+    public required UserKekEscrow? Escrow { get; init; }
 
-    public UserKekEscrow? Escrow { get; }
+    /// <summary>The cost for deriving the administrator's next key, proven by the entry that was opened.</summary>
+    public required KeyDerivationParameters Cost { get; init; }
+
+    /// <summary>The kids of all other entries that the administrator's key opens as well.</summary>
+    public IReadOnlyList<string> CopiedKeyIds { get; private init; } = Array.Empty<string>();
 
     /// <summary>The administrator's key for the next file, once <see cref="SetPassword"/> was called.</summary>
     public AdminKey? NextKey { get; private set; }
@@ -42,11 +41,16 @@ internal sealed class AdminSession : IDisposable
 
     /// <summary>
     /// Proves the admin password of a validated file. If <paramref name="adminKeyId"/> is null, the password decides
-    /// which recipient is the administrator.
+    /// which recipient is the administrator. <paramref name="minIterations"/> is the default cost for PBES2.
     /// </summary>
     /// <exception cref="InvalidCredentialException">It is not the admin password.</exception>
     /// <exception cref="InvalidVaultFileException">The administrator's entry is malformed or does not belong to this file.</exception>
-    public static AdminSession Unlock(JweFile file, UvfPayload payload, string? adminKeyId, PasswordKey password)
+    public static AdminSession Unlock(
+        JweFile file,
+        UvfPayload payload,
+        string? adminKeyId,
+        PasswordKey password,
+        int minIterations)
     {
         JweRecipientEntry entry = FindEntry(file, payload, adminKeyId, password);
         byte[]? kek = null;
@@ -58,8 +62,13 @@ internal sealed class AdminSession : IDisposable
 
             // An entry from an older file could bring back an admin password that was replaced.
             ZeroingOperations.ZeroMemory(file.Decrypt(cek));
-            EnsureKeyOfNobodyElse(file, entry, kek!);
-            return new AdminSession(entry.KeyId, new UserKekEscrow(kek));
+            return new AdminSession
+            {
+                KeyId = entry.KeyId,
+                Escrow = new UserKekEscrow(kek),
+                Cost = AdminKeyCost.ReadProven(payload.RecipientDetails[entry.KeyId], entry, minIterations),
+                CopiedKeyIds = FindCopies(file, entry, kek!),
+            };
         }
         finally
         {
@@ -69,9 +78,9 @@ internal sealed class AdminSession : IDisposable
     }
 
     /// <summary>Sets the admin password for the next file and derives its key.</summary>
-    public void SetPassword(PasswordKey password, KeyDerivationParameters cost)
+    public void SetPassword(PasswordKey password)
     {
-        var key = new AdminKey(password, cost);
+        var key = new AdminKey(password, Cost);
         NextKey?.Dispose();
         NextKey = key;
     }
@@ -88,6 +97,11 @@ internal sealed class AdminSession : IDisposable
         JweRecipientEntry[] candidates = file.Recipients
             .Where(entry => (adminKeyId is null || entry.KeyId == adminKeyId) && CanBeAdmin(entry.KeyId, payload))
             .ToArray();
+        if (candidates.Length == 0)
+        {
+            throw new InvalidVaultFileException("The vault file has no entry that can be the administrator's.");
+        }
+
         if (candidates.Length == 1)
         {
             return candidates[0];
@@ -98,31 +112,29 @@ internal sealed class AdminSession : IDisposable
         return found;
     }
 
-    // Entries of our users are never the administrator's, also if somebody removed or renamed the real one.
+    // Every recipient can write the payload. Whatever somebody adds to our own admin entry must not shut the
+    // administrator out. Without that entry, those of our users are never taken for it.
     private static bool CanBeAdmin(string keyId, UvfPayload payload)
     {
         RecipientDetails details = payload.RecipientDetails[keyId];
         return KeyAlgorithm.KindOf(details.Alg) == KeyAlgorithmKind.Symmetric
-            && !details.Other.ContainsKey(PasswordUserDetails.MemberName)
-            && (keyId == VaultKeyIds.Admin || !VaultKeyIds.IsOurs(keyId));
+            && (keyId == VaultKeyIds.Admin
+                || (!VaultKeyIds.IsOurs(keyId) && !details.Other.ContainsKey(PasswordUserDetails.MemberName)));
     }
 
-    // Every password has its own salt, so two entries with the same key are copies: a user's entry posing as the admin's.
-    private static void EnsureKeyOfNobodyElse(JweFile file, JweRecipientEntry adminEntry, byte[] adminKek)
-    {
-        foreach (JweRecipientEntry entry in file.Recipients)
-        {
-            byte[] encryptedKey = entry.EncryptedKey;
-            if (entry.KeyId == adminEntry.KeyId || encryptedKey.Length != KeyWrapping.WrappedKeyLength)
-            {
-                continue;
-            }
+    // Every password has its own salt, so two entries with the same key are copies. Which of them is the original can't
+    // be told: a user can copy the own entry to the place of the administrator's, or the administrator's to another kid.
+    private static string[] FindCopies(JweFile file, JweRecipientEntry adminEntry, byte[] adminKek)
+        => file.Recipients
+            .Where(entry => entry.KeyId != adminEntry.KeyId && IsOpenedBy(entry, adminKek))
+            .Select(entry => entry.KeyId)
+            .ToArray();
 
-            if (KeyWrapping.TryUnwrap(adminKek, encryptedKey) is { } cek)
-            {
-                ZeroingOperations.ZeroMemory(cek);
-                throw new InvalidVaultFileException("The administrator's entry has the key of another recipient.");
-            }
-        }
+    private static bool IsOpenedBy(JweRecipientEntry entry, byte[] kek)
+    {
+        byte[] encryptedKey = entry.EncryptedKey;
+        byte[]? cek = encryptedKey.Length == KeyWrapping.WrappedKeyLength ? KeyWrapping.TryUnwrap(kek, encryptedKey) : null;
+        ZeroingOperations.ZeroMemory(cek);
+        return cek is not null;
     }
 }

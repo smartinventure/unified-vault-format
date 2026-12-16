@@ -32,18 +32,11 @@ internal static class RecipientSearch
         out byte[] cek)
     {
         long remainingBudget = limits.KeyDerivationBudget;
-        int triedCount = 0;
         bool isLimitReached = false;
         bool hasUsable = false;
         bool hasMalformed = false;
         foreach (JweRecipientEntry entry in recipients.Where(key.CanUnwrap))
         {
-            if (triedCount++ == limits.MaxRecipients)
-            {
-                isLimitReached = true;
-                break;
-            }
-
             try
             {
                 long cost = key.GetCost(entry);

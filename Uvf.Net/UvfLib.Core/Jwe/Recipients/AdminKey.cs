@@ -52,9 +52,13 @@ internal sealed class AdminKey : IDisposable
     /// <summary>Unwraps the content encryption key from such a recipient without deriving the key again.</summary>
     public byte[]? TryUnwrap(JweRecipientEntry entry) => KeyWrapping.TryUnwrap(_kek, entry.EncryptedKey);
 
-    /// <summary>Commits algorithm and cost in the administrator's recipientDetails and leaves other members alone.</summary>
+    /// <summary>
+    /// Commits algorithm and cost in the administrator's recipientDetails and leaves other members alone, except one
+    /// that only password users have.
+    /// </summary>
     public void WriteTo(RecipientDetails details)
     {
+        details.Other.Remove(PasswordUserDetails.MemberName);
         if (_scrypt is null)
         {
             details.Alg = KeyAlgorithm.Pbes2;

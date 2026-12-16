@@ -16,43 +16,61 @@ public class UvfVaultFileFalseAdminTests
 
     private static readonly byte[] Content = WithUsers();
 
-    // Bob writes a file in which his password could pass for the admin's.
+    // Bob writes a file in which his own entry is copied to the place of the admin's. He knows his key, so he can also
+    // write an escrow for himself that fits it. Only the same key in two entries gives him away.
     [TestMethod]
-    [DataRow(AdminKeyId, true, false)]
-    [DataRow(AdminKeyId, true, true)]
-    [DataRow(ForeignKeyId, true, false)]
-    [DataRow(ForeignKeyId, true, true)]
-    [DataRow(BobKeyId, false, false)]
-    [DataRow(BobKeyId, false, true)]
-    public void Save_UserEntryDisguisedAsAdmin_Throws(string keyId, bool isCopy, bool isMemberRemoved)
+    [DataRow(AdminKeyId, false)]
+    [DataRow(AdminKeyId, true)]
+    [DataRow(ForeignKeyId, true)]
+    public void Save_UserEntryCopiedToAdmin_ThrowsNamingTheKid(string keyId, bool isMemberRemoved)
     {
         VaultFileSample sample = LoadAsBob();
         sample.Remove(AdminKeyId);
         sample.Remove(AnnaKeyId); // her key, which bob can't recover, would stop him too
-        if (isCopy)
+        sample.Recipients.Add(sample.RecipientOf(BobKeyId).DeepClone());
+        sample.Recipients[^1]!["header"]!["kid"] = keyId;
+        sample.Payload["recipientDetails"]![keyId] = sample.DetailsOf(BobKeyId).DeepClone();
+        if (isMemberRemoved)
         {
-            sample.Recipients.Add(sample.RecipientOf(BobKeyId).DeepClone());
-            sample.Recipients[^1]!["header"]!["kid"] = keyId;
-            sample.Payload["recipientDetails"]![keyId] = sample.DetailsOf(BobKeyId).DeepClone();
+            sample.DetailsOf(keyId).Remove(PasswordUserDetails.MemberName);
+        }
+
+        using var bob = new PasswordKey(BobPassword.ToCharArray());
+        bob.TryUnwrap(EntryOf(Content, BobKeyId), out byte[]? bobsKek);
+        using var escrow = new UserKekEscrow(bobsKek);
+        JsonObject member = sample.DetailsOf(BobKeyId)[PasswordUserDetails.MemberName]!.AsObject();
+        byte[] wrappedKek = escrow.Wrap(BobKeyId, Pbes2Parameters.Read(member), bobsKek!);
+        member["wrappedKek"] = UvfLib.Core.Common.Base64Url.Encode(wrappedKek);
+
+        using UvfVaultFile vault = Open(sample.ToBytes(), BobPassword);
+
+        RecipientNotRewrappableException e = Assert.ThrowsException<RecipientNotRewrappableException>(() => vault.Save(BobPassword));
+        Assert.AreEqual(BobKeyId, e.KeyId);
+    }
+
+    // Without our admin kid, entries of our users are never taken for the administrator's.
+    [TestMethod]
+    [DataRow(BobKeyId, false)]
+    [DataRow(BobKeyId, true)]
+    [DataRow(ForeignKeyId, false)]
+    public void Save_NoAdminButUserEntry_Throws(string keyId, bool isMemberRemoved)
+    {
+        VaultFileSample sample = LoadAsBob();
+        sample.Remove(AdminKeyId);
+        sample.Remove(AnnaKeyId);
+        if (keyId != BobKeyId)
+        {
+            sample.Rename(BobKeyId, keyId);
         }
 
         if (isMemberRemoved)
         {
-            sample.DetailsOf(keyId).Remove("io.speedbits.uvf.password");
+            sample.DetailsOf(keyId).Remove(PasswordUserDetails.MemberName);
         }
 
         using UvfVaultFile vault = Open(sample.ToBytes(), BobPassword);
-        vault.RemoveUser("bob"); // an entry he can't wrap for would stop him as well
 
-        // Only the copied key gives away an entry without the member.
-        if (isCopy && isMemberRemoved)
-        {
-            Assert.ThrowsException<InvalidVaultFileException>(() => vault.Save(BobPassword));
-        }
-        else
-        {
-            Assert.ThrowsException<InvalidCredentialException>(() => vault.Save(BobPassword));
-        }
+        Assert.ThrowsException<InvalidVaultFileException>(() => vault.Save(BobPassword));
     }
 
     // Any password recipient can be the administrator of a file of another application, but not beside ours.

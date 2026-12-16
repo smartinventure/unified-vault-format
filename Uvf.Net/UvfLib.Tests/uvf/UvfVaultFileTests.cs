@@ -82,11 +82,25 @@ public class UvfVaultFileTests
         Assert.Fail("The options were accepted.");
     }
 
-    // Only the entry point for applications has this limit.
+    // Saving would replace such a cost by the default.
     [TestMethod]
-    public void Create_TooFewIterations_Throws()
-        => Assert.ThrowsException<ArgumentException>(() => UvfVaultFile.Create(
-            UvfVaultOptions.Default with { Kdf = KeyDerivationParameters.Pbkdf2(99_999) }, AdminPassword.ToCharArray()));
+    public void Create_CostOutOfRange_Throws()
+    {
+        foreach (KeyDerivationParameters kdf in new[]
+        {
+            KeyDerivationParameters.Pbkdf2(209_999),
+            KeyDerivationParameters.Pbkdf2(1_000_001),
+            KeyDerivationParameters.Scrypt(16_384, 8, 1),
+            KeyDerivationParameters.Scrypt(262_144, 8, 1),
+            KeyDerivationParameters.Scrypt(65_535, 8, 1),
+            KeyDerivationParameters.Scrypt(32_768, 16, 1),
+            KeyDerivationParameters.Scrypt(32_768, 8, 2),
+        })
+        {
+            Assert.ThrowsException<ArgumentException>(
+                () => UvfVaultFile.Create(UvfVaultOptions.Default with { Kdf = kdf }, AdminPassword.ToCharArray()));
+        }
+    }
 
     [TestMethod]
     public void CreateAndOpen_PublicMethods_210000Iterations()
@@ -211,14 +225,31 @@ public class UvfVaultFileTests
     [TestMethod]
     public void Dispose_ThenUsed_Throws()
     {
+        char[] password = AdminPassword.ToCharArray();
         UvfVaultFile vault = Open(WithUsers());
         vault.Dispose();
         vault.Dispose();
 
-        Assert.ThrowsException<ObjectDisposedException>(() => vault.Save());
-        Assert.ThrowsException<ObjectDisposedException>(() => vault.AddPasswordUser("dave", "x".ToCharArray()));
-        Assert.ThrowsException<ObjectDisposedException>(() => vault.RemoveUser("bob"));
-        Assert.ThrowsException<ObjectDisposedException>(vault.RotateSeed);
+        Action[] uses =
+        {
+            () => vault.Save(),
+            () => vault.AddPasswordUser("dave", password),
+            () => vault.AddPublicKeyUser("dave", CarolKey.ExportSubjectPublicKeyInfo()),
+            () => vault.RemoveUser("bob"),
+            () => vault.RemoveRecipient(BobKeyId),
+            () => vault.ChangeUserPassword("bob", password),
+            () => vault.ChangeAdminPassword(password, password),
+            () => vault.ReplaceCompromisedAdminPassword(password, password),
+            vault.RotateSeed,
+            () => _ = vault.Payload,
+            () => _ = vault.SpecVersion,
+            () => _ = vault.SeedDigests,
+            () => _ = vault.Users,
+        };
+        foreach (Action use in uses)
+        {
+            Assert.ThrowsException<ObjectDisposedException>(use);
+        }
     }
 
     private static void AssertAllDifferent(IEnumerable<string> values) => CollectionAssert.AllItemsAreUnique(values.ToArray());

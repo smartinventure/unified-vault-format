@@ -96,14 +96,23 @@ public class RecipientSearchTests
         CollectionAssert.AreEqual(new[] { Bob }, key.Tried);
     }
 
+    // Anybody with access to the storage can shorten a wrapped key, so this must not use up the budget.
     [TestMethod]
-    public void Find_ManyFreeRecipients_ReportsLimit()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Find_WrappedKeysOfWrongLengthBefore_CostNothing(bool isScrypt)
     {
-        var key = new FakeRecipientKey(Bob);
+        using var key = new PasswordKey("secret".ToCharArray());
+        Pbes2Parameters parameters = Pbes2Parameters.CreateNew(1_000);
+        JweRecipientEntry fitting = PasswordRecipient.Wrap(Bob, parameters, key.DeriveKek(parameters), new byte[32]);
+        JsonObject header = isScrypt
+            ? ScryptRecipient.Wrap(Foreign, new ScryptParameters(1 << 14), new byte[32], new byte[32]).Header
+            : PasswordRecipient.Wrap(Foreign, parameters, new byte[32], new byte[32]).Header;
+        JweRecipientEntry[] recipients = { new(header, new byte[39]), new(header, Array.Empty<byte>()), fitting };
 
-        AssertFails<RecipientSearchLimitException>(
-            key, Enumerable.Range(0, 5_000).Select(i => Entry("com.example." + i)).Append(Entry(Bob)).ToArray());
-        Assert.AreEqual(Limits.MaxRecipients, key.Tried.Count);
+        JweRecipientEntry found = RecipientSearch.Find(recipients, key, new RecipientSearchLimits(isScrypt ? 131_072 : 1_000), out _);
+
+        Assert.AreSame(fitting, found);
     }
 
     // The cost of real entries, without deriving the keys. The password has two forms, which doubles it.
