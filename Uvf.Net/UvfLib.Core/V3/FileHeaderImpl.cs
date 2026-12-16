@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.V3;
 
@@ -12,8 +13,10 @@ namespace UvfLib.Core.V3;
 public sealed class FileHeaderImpl : FileHeader
 {
     // Header structure constants
-    public const int UVF_MAGIC_BYTES_LENGTH = 4; // 'u', 'v', 'f', 0x00
-    public const int UVF_GENERAL_HEADERS_LEN = UVF_MAGIC_BYTES_LENGTH + sizeof(int); // Magic bytes + seed ID
+    public const int UVF_MAGIC_BYTES_LENGTH = 3; // 'u', 'v', 'f'
+    public const int SPEC_VERSION_POS = UVF_MAGIC_BYTES_LENGTH;
+    public const int SEED_ID_POS = SPEC_VERSION_POS + sizeof(byte);
+    public const int UVF_GENERAL_HEADERS_LEN = SEED_ID_POS + UvfSpec.SeedIdLength; // Magic bytes + spec version + seed ID
     public const int NONCE_LEN = 12; // 96 bits
     public const int CONTENT_KEY_LEN = 32; // 256 bits
     public const int TAG_LEN = 16; // 128 bits

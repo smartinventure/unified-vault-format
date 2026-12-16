@@ -1,5 +1,8 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
+using UvfLib.Core.Uvf;
+using UvfLib.Core.V3;
 
 namespace UvfLib.Tests.Uvf;
 
@@ -58,6 +61,13 @@ public sealed class SpecVectors
             version, directory, Convert.FromHexString(kdf.GetProperty("kdfSalt").GetString()!), seeds, objects);
     }
 
+    /// <summary>A master key with the seeds and the salt of the vectors. The first seed is the initial one, the last one the latest.</summary>
+    public UVFMasterkeyImpl CreateMasterkey() => new(
+        Seeds.ToDictionary(seed => SeedId.Parse(seed.SeedIdBase64Url), seed => seed.Seed),
+        KdfSalt,
+        SeedId.Parse(Seeds[0].SeedIdBase64Url),
+        SeedId.Parse(Seeds[^1].SeedIdBase64Url));
+
     private static SpecObject ReadObject(string directory, JsonElement entry)
     {
         // Short cleartexts are listed; those of the *.bin files follow the pattern byte[i] = i mod 251.
@@ -84,6 +94,9 @@ public sealed class SpecVectors
 
         return new SpecObject(
             entry.GetProperty("cleartextPath").GetString()!,
+            BinaryPrimitives.ReadInt32BigEndian(Hex(entry, "seedId")),
+            entry.GetProperty("kdfContext").GetString()!,
+            Hex(entry, "header"),
             Hex(entry, "headerNonce"),
             Hex(entry, "fileContentKey"),
             cleartext,

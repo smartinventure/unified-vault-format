@@ -778,14 +778,7 @@ namespace UvfLib.Vault
             {
                 // Convert symlink target to UTF-8 bytes (Normalization Form C as per UVF spec)
                 byte[] targetBytes = System.Text.Encoding.UTF8.GetBytes(symlinkTarget.Normalize(System.Text.NormalizationForm.FormC));
-                
-                using var outputStream = new MemoryStream();
-                using (var encryptingStream = new EncryptingStream(_cryptor, outputStream, leaveOpen: true))
-                {
-                    encryptingStream.Write(targetBytes, 0, targetBytes.Length);
-                }
-
-                return outputStream.ToArray();
+                return UvfSmallFile.Encrypt(UvfNodeType.Symlink, (UvfLib.Core.V3.CryptorImpl)_cryptor, targetBytes);
             }
             catch (Exception ex) when (!(ex is ArgumentNullException || ex is InvalidOperationException))
             {
@@ -810,9 +803,8 @@ namespace UvfLib.Vault
 
             try
             {
-                using var decryptingStream = new DecryptingStream(_cryptor, new MemoryStream(encryptedSymlinkBytes), leaveOpen: false);
-                byte[] targetBytes = new byte[decryptingStream.Length];
-                decryptingStream.ReadExactly(targetBytes);
+                byte[] targetBytes = UvfSmallFile.Decrypt(
+                    UvfNodeType.Symlink, (UvfLib.Core.V3.CryptorImpl)_cryptor, encryptedSymlinkBytes, out _);
 
                 // Convert back to string (UTF-8 Normalization Form C)
                 return System.Text.Encoding.UTF8.GetString(targetBytes);

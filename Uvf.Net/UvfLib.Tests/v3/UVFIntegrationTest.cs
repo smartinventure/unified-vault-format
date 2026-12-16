@@ -79,10 +79,10 @@ namespace UvfLib.Tests.V3
             var rootDirMetadata = cryptor.DirectoryContentCryptor().RootDirectoryMetadata();
             byte[] encryptedResult = cryptor.DirectoryContentCryptor().EncryptDirectoryMetadata(rootDirMetadata);
 
-            // Check UVF0 magic bytes
+            // Check UVF signature and spec version
             byte[] magicBytes = new byte[4];
             Array.Copy(encryptedResult, magicBytes, 4);
-            CollectionAssert.AreEqual(new byte[] { 0x75, 0x76, 0x66, 0x00 }, magicBytes, "Expected to begin with UVF0 magic bytes (Encryption)");
+            CollectionAssert.AreEqual(new byte[] { 0x75, 0x76, 0x66, 0x02 }, magicBytes, "Expected to begin with the UVF signature and spec version 2 (Encryption)");
 
             // Check seed 
             byte[] seedBytes = new byte[4];
@@ -109,10 +109,10 @@ namespace UvfLib.Tests.V3
             byte[] cleartext = Encoding.UTF8.GetBytes("Hello, World!");
             byte[] result = EncryptFile(cleartext, cryptor);
 
-            // Check UVF0 magic bytes
+            // Check UVF signature and spec version
             byte[] magicBytes = new byte[4];
             Array.Copy(result, magicBytes, 4);
-            CollectionAssert.AreEqual(new byte[] { 0x75, 0x76, 0x66, 0x00 }, magicBytes, "Expected to begin with UVF0 magic bytes");
+            CollectionAssert.AreEqual(new byte[] { 0x75, 0x76, 0x66, 0x02 }, magicBytes, "Expected to begin with the UVF signature and spec version 2");
 
             // Check seed 
             byte[] seedBytes = new byte[4];
@@ -127,8 +127,8 @@ namespace UvfLib.Tests.V3
         [DisplayName("Decrypt file containing 'Hello, World!'")]
         public void TestContentDecryption()
         {
-            // Java vector; the content tag is recomputed for the 4-byte block number
-            byte[] input = Convert.FromBase64String("dXZmAEAbCRZxhI5sPsMiMlAQpwXzsOw13pBVX/yHydeHoOlHBS9d+wVpmRvzUKx5HQUmtGR4avjDownMNOS4sBX8G0SVc5dIADKnGUOwgF20kkc/EpGzrrgkS3C9CVdvX8BrevzVKrptlLCe9w==");
+            // Java vector; recomputed are the content tag for the 4-byte block number and the header tag for version byte 2
+            byte[] input = Convert.FromBase64String("dXZmAkAbCRZxhI5sPsMiMlAQpwXzsOw13pBVX/yHydeHoOlHBS9d+wVpmRvzUKx5HQUmtGAug6ieVH7MUGDsZ1VuHg+Vc5dIADKnGUOwgF20kkc/EpGzrrgkS3C9CVdvX8BrevzVKrptlLCe9w==");
             byte[] result = DecryptFile(input, cryptor);
 
             Assert.AreEqual(13, result.Length);
@@ -284,7 +284,7 @@ namespace UvfLib.Tests.V3
                     await ch.Write(cleartext);
                 }
 
-                // Check UVF0 magic bytes
+                // Check UVF signature and spec version
                 using (var fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read))
                 using (var channelAdapter = new StreamAsSeekableByteChannel(fs))
                 using (var ch = new TestDecryptingReadableByteChannel(channelAdapter, cryptor))

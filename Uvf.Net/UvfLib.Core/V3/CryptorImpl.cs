@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.V3
 {
@@ -9,6 +10,9 @@ namespace UvfLib.Core.V3
     /// </summary>
     public sealed class CryptorImpl : ICryptor
     {
+        /// <summary>The spec version of the vault. vault.uvf does not store it yet, so every vault has the default one.</summary>
+        private const int SpecVersion = UvfSpec.DefaultVersion;
+
         private readonly RevolvingMasterkey _masterkey;
         private readonly FileContentCryptorImpl _fileContentCryptor;
         private readonly RandomNumberGenerator _random;
@@ -36,14 +40,22 @@ namespace UvfLib.Core.V3
         /// <inheritdoc/>
         public FileHeaderCryptor FileHeaderCryptor()
         {
-            return FileHeaderCryptor(_masterkey.GetCurrentRevision());
+            return FileHeaderCryptor(UvfNodeType.File);
         }
 
         /// <inheritdoc/>
         public FileHeaderCryptor FileHeaderCryptor(int revision)
         {
+            return FileHeaderCryptor(UvfNodeType.File, revision);
+        }
+
+        /// <summary>The header cryptor for objects of one node type.</summary>
+        /// <param name="nodeType">What the headers belong to; selects the header key.</param>
+        /// <param name="seedId">The seed that new headers refer to; the latest one if null. Reading uses the seed in the header.</param>
+        public FileHeaderCryptor FileHeaderCryptor(UvfNodeType nodeType, int? seedId = null)
+        {
             AssertNotDestroyed();
-            return new FileHeaderCryptorImpl(_masterkey, _random, revision);
+            return new FileHeaderCryptorImpl(_masterkey, _random, seedId ?? _masterkey.GetCurrentRevision(), SpecVersion, nodeType);
         }
 
         /// <inheritdoc/>

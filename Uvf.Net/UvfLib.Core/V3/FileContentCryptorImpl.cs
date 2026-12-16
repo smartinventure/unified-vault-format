@@ -129,14 +129,11 @@ namespace UvfLib.Core.V3
 
             // Debug: Log AAD
 
+            byte[] contentKey = headerImpl.GetContentKey().GetEncoded();
             try
             {
-                // Get content key, create a copy for independent use
-                var contentKeyBytes = headerImpl.GetContentKey().GetEncoded();
-                using var contentKey = new DestroyableSecretKey(contentKeyBytes, headerImpl.GetContentKey().Algorithm);
-
                 // Encrypt using AES-GCM
-                using var aesGcm = new AesGcm(contentKey.GetEncoded());
+                using var aesGcm = new AesGcm(contentKey, Constants.GCM_TAG_SIZE);
 
                 // Encrypt in-place
                 byte[] tag = new byte[Constants.GCM_TAG_SIZE];
@@ -158,6 +155,7 @@ namespace UvfLib.Core.V3
             finally
             {
                 // Clear sensitive material
+                UvfLib.Core.Common.CryptographicOperations.ZeroMemory(contentKey);
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(nonce);
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(aad);
             }
@@ -253,14 +251,11 @@ namespace UvfLib.Core.V3
                 throw new InvalidOperationException("Authentication required but skipping is not supported.");
             }
 
+            byte[] contentKey = headerImpl.GetContentKey().GetEncoded();
             try
             {
-                // Get content key from header
-                var contentKeyBytes = headerImpl.GetContentKey().GetEncoded();
-                using var contentKey = new DestroyableSecretKey(contentKeyBytes, headerImpl.GetContentKey().Algorithm);
-
                 // Decrypt using AES-GCM
-                using var aesGcm = new AesGcm(contentKey.GetEncoded());
+                using var aesGcm = new AesGcm(contentKey, Constants.GCM_TAG_SIZE);
 
                 aesGcm.Decrypt(
                     nonce,
@@ -281,6 +276,7 @@ namespace UvfLib.Core.V3
             finally
             {
                 // Clean up sensitive data
+                UvfLib.Core.Common.CryptographicOperations.ZeroMemory(contentKey);
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(nonce);
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(aad);
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(tag);

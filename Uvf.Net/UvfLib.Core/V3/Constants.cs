@@ -18,9 +18,9 @@ namespace UvfLib.Core.V3
         public const string CONTENT_ENC_ALG = "AES";
         
         /// <summary>
-        /// UVF magic bytes
+        /// UVF magic bytes; the spec version follows them
         /// </summary>
-        public static readonly byte[] UVF_MAGIC_BYTES = new byte[] { (byte)'u', (byte)'v', (byte)'f', 0x00 };
+        public static readonly byte[] UVF_MAGIC_BYTES = new byte[] { (byte)'u', (byte)'v', (byte)'f' };
         
         /// <summary>
         /// GCM nonce size (96 bit IVs strongly recommended for GCM)
