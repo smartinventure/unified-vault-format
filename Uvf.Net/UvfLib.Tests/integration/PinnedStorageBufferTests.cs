@@ -26,8 +26,8 @@ namespace UvfLib.Tests.integration
             Directory.CreateDirectory(_directory);
             IStorage local = await UvfLib.Master.StorageFactory.CreateInitializedLocalStorageAsync(_directory);
             IStorage storage = RelocatingStorageProxy.Wrap(local, out _relocator);
-            _manager = await VaultManager.CreateMultiUserUvfVaultAsync(
-                storage, "pinned-pass-123".ToCharArray(), VaultManager.StorageRoot, encryptFilenames: true, kdfParams: null, ownsStorage: true);
+            _manager = await VaultManager.CreateUvfVaultAsync(
+                storage, "pinned-pass-123".ToCharArray(), VaultManager.StorageRoot, ownsStorage: true);
         }
 
         [TestCleanup]

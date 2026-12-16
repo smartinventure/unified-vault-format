@@ -155,18 +155,6 @@ public class UvfFailedWriteTests
         Assert.AreEqual(96, file.Length);
     }
 
-    [TestMethod]
-    public void OpenRandomWrite_FileIsRejected_WipesTheContentKey()
-    {
-        var header = new FileHeaderImpl(0, new byte[12], new DestroyableSecretKey(new byte[32], "AES"));
-        var file = new MemoryStream();
-        file.Write(s_fixture.Encrypt(Data(100_000))[..(HeaderSize + BlockOnDisk)]);
-
-        Assert.ThrowsException<InvalidCiphertextException>(() => s_fixture.Vault.GetRandomWriteEncryptingStream(file, header));
-
-        Assert.IsTrue(header.IsDestroyed());
-    }
-
     private static void AssertIsPrefix(byte[] expected, byte[] actual, int minimumLength)
     {
         Assert.IsTrue(actual.Length >= minimumLength, $"only {actual.Length} bytes are left");

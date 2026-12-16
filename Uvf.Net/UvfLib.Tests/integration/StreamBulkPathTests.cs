@@ -129,7 +129,7 @@ namespace UvfLib.Tests.integration
                 char[] pw = "bulk-pass-123".ToCharArray();
                 using VaultManager vm = cryptomator
                     ? await VaultManager.CreateCryptomatorVaultAsync(dir, pw)
-                    : await VaultManager.CreateMultiUserUvfVaultAsync(dir, pw, encryptFilenames: true, kdfParams: null);
+                    : await VaultManager.CreateUvfVaultAsync(dir, pw);
                 await body(vm, dir);
             }
             finally { try { Directory.Delete(dir, true); } catch { } }

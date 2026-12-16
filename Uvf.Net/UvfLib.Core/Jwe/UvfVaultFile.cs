@@ -84,6 +84,22 @@ public sealed partial class UvfVaultFile : IDisposable
         return Create(options, adminPassword, VaultFileSettings.Default);
     }
 
+    /// <summary>
+    /// Creates a file for an existing vault whose seeds are known, for instance from its recovery key. It has no users
+    /// yet, and nothing is written.
+    /// </summary>
+    /// <param name="payload">The payload without recipients. It is checked when the file is saved.</param>
+    /// <param name="adminPassword">The new admin password.</param>
+    public static UvfVaultFile Restore(UvfPayload payload, char[] adminPassword)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(adminPassword);
+        UvfPayload own = payload.Clone();
+        own.RecipientDetails.Clear();
+        return ForNewAdmin(
+            UvfProtectedHeader.Create(own.SpecVersion), own, KeyDerivationParameters.Default(), adminPassword, VaultFileSettings.Default);
+    }
+
     /// <summary>Opens, checks and decrypts a file.</summary>
     /// <param name="content">The content of vault.uvf.</param>
     /// <param name="key">The password or private key of the administrator or of any user.</param>
@@ -124,11 +140,17 @@ public sealed partial class UvfVaultFile : IDisposable
         };
         SeedRotation.AddSeed(payload, settings.DrawSeed);
         payload.InitialSeed = payload.LatestSeed;
+        return ForNewAdmin(protectedHeader, payload, options.Kdf, adminPassword, settings);
+    }
 
+    // The payload has no recipients yet.
+    private static UvfVaultFile ForNewAdmin(
+        JsonObject protectedHeader, UvfPayload payload, KeyDerivationParameters kdf, char[] adminPassword, VaultFileSettings settings)
+    {
         using var password = new PasswordKey(adminPassword);
-        KeyDerivationParameters cost = options.Kdf.Method == KeyDerivationMethod.Scrypt
-            ? KeyDerivationParameters.Scrypt(options.Kdf.ScryptN, options.Kdf.ScryptR, options.Kdf.ScryptP)
-            : KeyDerivationParameters.Pbkdf2(options.Kdf.Pbkdf2Iterations);
+        KeyDerivationParameters cost = kdf.Method == KeyDerivationMethod.Scrypt
+            ? KeyDerivationParameters.Scrypt(kdf.ScryptN, kdf.ScryptR, kdf.ScryptP)
+            : KeyDerivationParameters.Pbkdf2(kdf.Pbkdf2Iterations);
         var admin = new AdminSession { KeyId = VaultKeyIds.Admin, Escrow = null, Cost = cost };
         admin.SetPassword(password);
         var details = new RecipientDetails();

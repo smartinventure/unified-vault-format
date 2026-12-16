@@ -4,6 +4,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UvfLib.Core.Api;
 using UvfLib.Core.Jwe;
 using UvfLib.Core.Jwe.Recipients;
+using UvfLib.Vault;
 
 namespace UvfLib.Tests.Uvf;
 
@@ -31,6 +32,13 @@ internal static class VaultFiles
 
     public static UvfVaultFile Create(VaultFileSettings? settings = null)
         => UvfVaultFile.Create(Options, AdminPassword.ToCharArray(), settings ?? Settings);
+
+    /// <summary>The keys of a new vault, without a file.</summary>
+    public static VaultHandler NewHandler()
+    {
+        using UvfVaultFile file = Create();
+        return VaultHandler.LoadUvfVault(file.Payload, file.SpecVersion);
+    }
 
     /// <summary>A saved file with the administrator, the password users bob and anna, and carol with her key pair.</summary>
     public static byte[] WithUsers()

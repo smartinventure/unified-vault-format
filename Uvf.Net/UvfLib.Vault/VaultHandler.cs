@@ -34,8 +34,8 @@ namespace UvfLib.Vault
     public sealed partial class VaultHandler : IDisposable
     {
         private readonly UvfLib.Core.Api.Cryptor _cryptor;
-        private readonly UvfLib.Core.Common.PerpetualMasterkey? _perpetualMasterkey; // For older formats or if UVFMasterkey can provide one
-        private UvfLib.Core.Api.RevolvingMasterkey _revolvingMasterkey; // Main masterkey for UVF - made non-readonly for key rotation
+        private readonly UvfLib.Core.Common.PerpetualMasterkey? _perpetualMasterkey; // Cryptomator only
+        private readonly UVFMasterkeyImpl? _uvfMasterkey; // UVF only
         private static readonly RandomNumberGenerator CsPrng = RandomNumberGenerator.Create(); // Static instance for loading
         private bool _disposed = false;
 
@@ -68,35 +68,16 @@ namespace UvfLib.Vault
         {
             _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
             _perpetualMasterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
-            // Always adapt PerpetualMasterkey to a RevolvingMasterkey (UVFMasterkeyImpl) for this constructor
-            // The null second argument to UVFMasterkeyImpl for kdfSalt is a placeholder, review if it's appropriate for legacy adaptation.
-            _revolvingMasterkey = new UvfLib.Core.V3.UVFMasterkeyImpl(masterkey.GetRaw(), null);
         }
 
-        /// <summary>
-        /// Initializes a new instance of the <see cref="VaultHandler"/> class with both masterkey types.
-        /// </summary>
-        /// <param name="cryptor">The initialized cryptor for this vault.</param>
-        /// <param name="masterkey">The perpetual masterkey.</param>
-        /// <param name="revolvingMasterkey">The revolving masterkey used by the cryptor.</param>
-        private VaultHandler(UvfLib.Core.Api.Cryptor cryptor, UvfLib.Core.Common.PerpetualMasterkey masterkey, UvfLib.Core.Api.RevolvingMasterkey revolvingMasterkey)
+        private VaultHandler(UvfLib.Core.V3.CryptorImpl cryptor, UVFMasterkeyImpl masterkey)
         {
-            _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
-            _perpetualMasterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
-            _revolvingMasterkey = revolvingMasterkey ?? throw new ArgumentNullException(nameof(revolvingMasterkey));
+            _cryptor = cryptor;
+            _uvfMasterkey = masterkey;
         }
 
-        /// <summary>
-        /// Initializes a new instance of the <see cref="VaultHandler"/> class with only the revolving masterkey.
-        /// </summary>
-        /// <param name="cryptor">The initialized cryptor for this vault.</param>
-        /// <param name="revolvingMasterkey">The revolving masterkey used by the cryptor.</param>
-        private VaultHandler(UvfLib.Core.Api.Cryptor cryptor, UvfLib.Core.Api.RevolvingMasterkey revolvingMasterkey)
-        {
-            _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
-            _revolvingMasterkey = revolvingMasterkey ?? throw new ArgumentNullException(nameof(revolvingMasterkey));
-            _perpetualMasterkey = null; // Or try to adapt if RevolvingMasterkey can provide a Perpetual variant
-        }
+        private UVFMasterkeyImpl UvfMasterkey
+            => _uvfMasterkey ?? throw new InvalidOperationException("This is only supported for UVF vaults.");
 
         /// <summary>
         /// Releases all resources used by the Vault.
@@ -107,11 +88,7 @@ namespace UvfLib.Vault
             {
                 // Dispose the masterkeys
                 _perpetualMasterkey?.Dispose();
-                
-                if (_revolvingMasterkey != null && _revolvingMasterkey is IDisposable disposable)
-                {
-                    disposable.Dispose();
-                }
+                _uvfMasterkey?.Dispose();
 
                 // Dispose the cryptor if it implements IDisposable
                 if (_cryptor is IDisposable cryptorDisposable)
@@ -416,7 +393,7 @@ namespace UvfLib.Vault
                 throw new ArgumentException($"Decoded DirId must be {UvfLib.Core.V3.Constants.DIR_ID_SIZE} bytes long.", nameof(dirIdBase64Url));
             }
 
-            FileNameCryptor fileNameCryptor = _cryptor.FileNameCryptor(_revolvingMasterkey.GetCurrentRevision());
+            FileNameCryptor fileNameCryptor = _cryptor.FileNameCryptor(UvfMasterkey.GetCurrentRevision());
             if (!(fileNameCryptor is FileNameCryptorImpl fileNameCryptorImpl))
             {
                 throw new InvalidOperationException("Unable to get FileNameCryptorImpl instance for hashing DirId.");
@@ -473,195 +450,6 @@ namespace UvfLib.Vault
             throw new NotSupportedException("Use contextual FileNameEncryptor obtained via DirectoryMetadata.");
         }
 
-        // --- Key Rotation Methods ---
-
-        /// <summary>
-        /// Rotates the encryption keys for a UVF vault by adding a new seed.
-        /// This improves security by ensuring forward secrecy - files encrypted with new seeds
-        /// cannot be decrypted even if older seeds are compromised.
-        /// </summary>
-        /// <param name="encryptedUvfFileContent">The current byte content of the vault.uvf file.</param>
-        /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
-        /// <returns>A byte array containing the vault.uvf file with the new seed added.</returns>
-        /// <exception cref="ArgumentNullException">If file content or password is null.</exception>
-        /// <exception cref="InvalidPassphraseException">If the password is incorrect.</exception>
-        /// <exception cref="AuthenticationFailedException">If authentication fails during decryption.</exception>
-        /// <exception cref="CryptoException">If key generation or encryption fails.</exception>
-        public static byte[] RotateUvfVaultKey(byte[] encryptedUvfFileContent, byte[] passwordBytes)
-        {
-            if (encryptedUvfFileContent == null) throw new ArgumentNullException(nameof(encryptedUvfFileContent));
-            if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
-
-            try
-            {
-                // 1. Load the current vault payload
-                string jweString = Encoding.UTF8.GetString(encryptedUvfFileContent);
-                UvfMasterkeyPayload currentPayload = MultiUserJweVaultManager.LoadSingleUserVault(jweString, passwordBytes);
-
-                // 2. Generate a new seed
-                byte[] newSeedValue = new byte[32]; // 256-bit seed
-                using (var rng = RandomNumberGenerator.Create())
-                {
-                    rng.GetBytes(newSeedValue);
-                }
-
-                // 3. Find the highest seed ID and increment it
-                int maxSeedId = 0;
-                if (currentPayload.Seeds != null && currentPayload.Seeds.Any())
-                {
-                    foreach (var seed in currentPayload.Seeds)
-                    {
-                        if (!string.IsNullOrEmpty(seed.Id))
-                        {
-                            try
-                            {
-                                // Decode the Base64Url seed ID to get the integer value
-                                byte[] seedIdBytes = Base64Url.Decode(seed.Id);
-                                if (seedIdBytes.Length >= 4)
-                                {
-                                    int seedId = BinaryPrimitives.ReadInt32BigEndian(seedIdBytes);
-                                    if (seedId > maxSeedId)
-                                    {
-                                        maxSeedId = seedId;
-                                    }
-                                }
-                            }
-                            catch
-                            {
-                                // Skip invalid seed IDs
-                                continue;
-                            }
-                        }
-                    }
-                }
-
-                int newSeedId = maxSeedId + 1;
-
-                // 4. Create new seed entry
-                byte[] newSeedIdBytes = new byte[4];
-                BinaryPrimitives.WriteInt32BigEndian(newSeedIdBytes, newSeedId);
-
-                var newSeed = new PayloadSeed
-                {
-                    Id = Base64Url.Encode(newSeedIdBytes),
-                    Value = Base64Url.Encode(newSeedValue),
-                    Created = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-                };
-
-                // 5. Create updated payload with new seed
-                var updatedPayload = new UvfMasterkeyPayload
-                {
-                    UvfSpecVersion = currentPayload.UvfSpecVersion,
-                    Keys = currentPayload.Keys, // Keep existing keys
-                    Kdf = currentPayload.Kdf,   // Keep existing KDF settings
-                    Seeds = new List<PayloadSeed>(currentPayload.Seeds ?? new List<PayloadSeed>()),
-                    RootDirId = currentPayload.RootDirId // Keep existing root directory ID
-                };
-
-                // Add the new seed
-                updatedPayload.Seeds.Add(newSeed);
-
-                // 6. Re-encrypt the vault with the updated payload
-                string rotatedJweString = MultiUserJweVaultManager.CreateSingleUserVault(updatedPayload, passwordBytes);
-                byte[] rotatedVaultContent = Encoding.UTF8.GetBytes(rotatedJweString);
-
-                // 7. Clean up sensitive data
-                CryptoOps.ZeroMemory(newSeedValue);
-
-                return rotatedVaultContent;
-            }
-            catch (Exception ex) when (!(ex is ArgumentNullException || ex is InvalidPassphraseException || 
-                                       ex is AuthenticationFailedException || ex is CryptoException))
-            {
-                throw new CryptoException("Key rotation failed", ex);
-            }
-        }
-
-        /// <summary>
-        /// Rotates the encryption keys for this vault instance by adding a new seed.
-        /// After rotation, new files and directories will use the new seed for encryption,
-        /// providing forward secrecy protection.
-        /// 
-        /// Note: This method updates the in-memory vault instance. To persist the changes
-        /// to disk, the vault file would need to be re-saved separately.
-        /// </summary>
-        /// <exception cref="InvalidOperationException">If the vault format doesn't support key rotation or vault is not properly initialized.</exception>
-        /// <exception cref="CryptoException">If key generation fails.</exception>
-        /// <exception cref="ObjectDisposedException">If the vault has been disposed.</exception>
-        public void RotateVaultKey()
-        {
-            if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
-
-            // Check if we have a revolving masterkey (UVF format)
-            if (_revolvingMasterkey == null)
-            {
-                throw new InvalidOperationException("Key rotation is only supported for UVF format vaults with revolving masterkeys.");
-            }
-
-            if (!(_revolvingMasterkey is UVFMasterkey uvfMasterkey))
-            {
-                throw new InvalidOperationException("Vault does not contain a UVF masterkey that supports rotation.");
-            }
-
-            try
-            {
-                // Generate new seed
-                byte[] newSeedValue = new byte[32]; // 256-bit seed
-                using (var rng = RandomNumberGenerator.Create())
-                {
-                    rng.GetBytes(newSeedValue);
-                }
-
-                // Generate new seed ID (increment the latest)
-                int newSeedId = uvfMasterkey.LatestSeed + 1;
-
-                // Create updated seed collection
-                var updatedSeeds = new Dictionary<int, byte[]>(uvfMasterkey.Seeds);
-                updatedSeeds[newSeedId] = newSeedValue;
-
-                // Create new masterkey with rotated seeds
-                var rotatedMasterkey = new UvfLib.Core.V3.UVFMasterkeyImpl(
-                    updatedSeeds,
-                    uvfMasterkey.KdfSalt,
-                    uvfMasterkey.InitialSeed,
-                    newSeedId  // Update latest seed to the new one
-                );
-
-                // Dispose old masterkey
-                if (_revolvingMasterkey is IDisposable disposableOld)
-                {
-                    disposableOld.Dispose();
-                }
-
-                // Update the vault's masterkey
-                _revolvingMasterkey = rotatedMasterkey;
-
-                // Clean up sensitive data
-                CryptoOps.ZeroMemory(newSeedValue);
-            }
-            catch (Exception ex)
-            {
-                throw new CryptoException("Key rotation failed", ex);
-            }
-        }
-
-        /// <summary>
-        /// Gets the current seed ID for the vault.
-        /// </summary>
-        /// <returns>The current seed ID</returns>
-        public int GetCurrentSeedId()
-        {
-            if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
-            
-            if (_revolvingMasterkey is UvfLib.Core.V3.UVFMasterkeyImpl uvfMasterkey)
-            {
-                return uvfMasterkey.LatestSeed;
-            }
-            
-            // For legacy formats, return a default seed ID
-            return 0;
-        }
-
         /// <summary>
         /// Checks if this vault is using Cryptomator v8 format.
         /// </summary>
@@ -692,22 +480,6 @@ namespace UvfLib.Vault
         public string GetDirectoryMetadataFilename()
         {
             return GetDirectoryMetadataFilename(null);
-        }
-
-        /// <summary>
-        /// Gets the available seed IDs for the vault.
-        /// </summary>
-        /// <returns>An enumerable of available seed IDs</returns>
-        public IEnumerable<int> GetAvailableSeedIds()
-        {
-            if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
-
-            if (_revolvingMasterkey is UVFMasterkey uvfMasterkey)
-            {
-                return uvfMasterkey.Seeds.Keys.ToList(); // Return a copy to prevent modification
-            }
-
-            throw new InvalidOperationException("Seed IDs are only available for UVF vaults.");
         }
 
         /// <summary>
@@ -776,15 +548,20 @@ namespace UvfLib.Vault
             if (symlinkTarget == null) throw new ArgumentNullException(nameof(symlinkTarget));
             if (IsCryptomatorV8()) throw new InvalidOperationException("Symlinks are only supported in UVF format");
 
+            byte[]? targetBytes = null;
             try
             {
                 // Convert symlink target to UTF-8 bytes (Normalization Form C as per UVF spec)
-                byte[] targetBytes = System.Text.Encoding.UTF8.GetBytes(symlinkTarget.Normalize(System.Text.NormalizationForm.FormC));
+                targetBytes = System.Text.Encoding.UTF8.GetBytes(symlinkTarget.Normalize(System.Text.NormalizationForm.FormC));
                 return UvfSmallFile.Encrypt(UvfNodeType.Symlink, (UvfLib.Core.V3.CryptorImpl)_cryptor, targetBytes);
             }
             catch (Exception ex) when (!(ex is ArgumentNullException || ex is InvalidOperationException))
             {
                 throw new CryptoException("Failed to encrypt symlink target", ex);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(targetBytes);
             }
         }
 
@@ -796,28 +573,30 @@ namespace UvfLib.Vault
         /// <exception cref="ArgumentNullException">If encryptedSymlinkBytes is null</exception>
         /// <exception cref="InvalidOperationException">If this is not a UVF vault or the cryptor is not available</exception>
         /// <exception cref="AuthenticationFailedException">If the encrypted data authentication fails</exception>
-        /// <exception cref="CryptoException">If decryption fails</exception>
+        /// <exception cref="InvalidCiphertextException">If the file is truncated, or its spec version or seed is unknown</exception>
+        /// <exception cref="CryptoException">If decryption fails for another reason</exception>
         public string DecryptSymlinkTarget(byte[] encryptedSymlinkBytes)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
             if (encryptedSymlinkBytes == null) throw new ArgumentNullException(nameof(encryptedSymlinkBytes));
             if (IsCryptomatorV8()) throw new InvalidOperationException("Symlinks are only supported in UVF format");
 
+            byte[]? targetBytes = null;
             try
             {
-                byte[] targetBytes = UvfSmallFile.Decrypt(
+                targetBytes = UvfSmallFile.Decrypt(
                     UvfNodeType.Symlink, (UvfLib.Core.V3.CryptorImpl)_cryptor, encryptedSymlinkBytes, out _);
 
                 // Convert back to string (UTF-8 Normalization Form C)
                 return System.Text.Encoding.UTF8.GetString(targetBytes);
             }
-            catch (AuthenticationFailedException)
-            {
-                throw; // Re-throw authentication failures as-is
-            }
-            catch (Exception ex) when (!(ex is ArgumentNullException || ex is InvalidOperationException))
+            catch (Exception ex) when (ex is not (CryptoException or InvalidOperationException))
             {
                 throw new CryptoException("Failed to decrypt symlink target", ex);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(targetBytes);
             }
         }
 
@@ -840,14 +619,13 @@ namespace UvfLib.Vault
         /// for scenarios that require random access to encrypted files.
         /// </summary>
         /// <param name="outputStream">The stream to write encrypted data to.</param>
-        /// <param name="existingHeader">Optional existing file header to preserve when opening existing files.</param>
         /// <param name="leaveOpen">Whether to leave the underlying outputStream open when the encrypting stream is disposed.</param>
         /// <returns>A Stream wrapper that performs encryption with random write support.</returns>
         /// <exception cref="ArgumentNullException">If outputStream is null.</exception>
         /// <exception cref="ArgumentException">If outputStream is not writable.</exception>
         /// <exception cref="InvalidOperationException">If the vault is not initialized correctly.</exception>
         /// <exception cref="CryptoException">UVF only: the existing file is truncated or damaged. It is left unchanged.</exception>
-        public Stream GetRandomWriteEncryptingStream(Stream outputStream, FileHeader? existingHeader = null, bool leaveOpen = false)
+        public Stream GetRandomWriteEncryptingStream(Stream outputStream, bool leaveOpen = false)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
             if (outputStream == null) throw new ArgumentNullException(nameof(outputStream));
@@ -856,17 +634,11 @@ namespace UvfLib.Vault
             bool isExistingFile = outputStream.CanSeek && outputStream.Length > 0;
             if (ContentLayout.HasEofBlock && isExistingFile)
             {
-                return OpenForRandomWrite(outputStream, UvfFileOpener.Open(_cryptor, outputStream, FileChangeTiming, existingHeader), leaveOpen);
+                return OpenForRandomWrite(outputStream, UvfFileOpener.Open(_cryptor, outputStream, FileChangeTiming), leaveOpen);
             }
 
             FileHeader fileHeader;
-            
-            if (existingHeader != null)
-            {
-                // Use the provided existing header
-                fileHeader = existingHeader;
-            }
-            else if (isExistingFile)
+            if (isExistingFile)
             {
                 // The existing chunks are encrypted under this header's content key. A header that cannot be
                 // read must fail the open: a new header would make every existing chunk unreadable.
@@ -924,7 +696,7 @@ namespace UvfLib.Vault
             if (!ContentLayout.HasEofBlock || file.Length == 0)
             {
                 isSequential = false;
-                return GetRandomWriteEncryptingStream(file, existingHeader: null, leaveOpen: true);
+                return GetRandomWriteEncryptingStream(file, leaveOpen: true);
             }
 
             OpenedUvfFile opened = UvfFileOpener.Open(_cryptor, file, FileChangeTiming);

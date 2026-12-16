@@ -56,14 +56,14 @@ namespace UvfLib.Tests.integration
         private static Task<VaultManager> CreateAsync(TestVaultFormat format, IStorage storage)
         {
             return format == TestVaultFormat.Uvf
-                ? VaultManager.CreateMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)
+                ? VaultManager.CreateUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)
                 : VaultManager.CreateCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot);
         }
 
         private static Task<VaultManager> LoadAsync(TestVaultFormat format, IStorage storage)
         {
             return format == TestVaultFormat.Uvf
-                ? VaultManager.LoadMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)
+                ? VaultManager.LoadUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)
                 : VaultManager.LoadCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot);
         }
 

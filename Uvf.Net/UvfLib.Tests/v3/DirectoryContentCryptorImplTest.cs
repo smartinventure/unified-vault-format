@@ -8,6 +8,7 @@ using System.Diagnostics;
 using UvfLib.Tests.Common;
 using UvfLib.Core.V3;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Tests.V3
 {
@@ -24,27 +25,11 @@ namespace UvfLib.Tests.V3
             // Use deterministic RNG for tests
             CSPRNG = SecureRandomMock.NULL_RANDOM;
 
-            // Setup masterkey with the new JWE payload format
-            // Simplified seeds to ensure HDm38i is the initial seed for root operations, matching original test intent.
-            string json = @"{
-                ""uvf.spec.version"": 1,
-                ""keys"": [
-                    { ""id"": ""AQAAAA=="", ""purpose"": ""org.cryptomator.masterkey"", ""alg"": ""AES-256-RAW"", ""value"": ""AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="" },
-                    { ""id"": ""AgAAAA=="", ""purpose"": ""org.cryptomator.hmacMasterkey"", ""alg"": ""HMAC-SHA256-RAW"", ""value"": ""BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="" }
-                ],
-                ""seeds"": [
-                    { ""id"": ""HDm38i"", ""value"": ""ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs"", ""created"": ""2023-01-01T00:00:00Z"" }
-                ],
-                ""kdf"": {
-                    ""type"": ""HKDF-SHA512"",
-                    ""salt"": ""NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8""
-                },
-                ""rootDirId"": ""dummyPreCalculatedRootDirIdOptional""
-            }";
-
-            masterkey = UVFMasterkey.FromDecryptedPayload(json);
-            // Now masterkey.GetFirstRevision() will be SeedIdToInt("HDm38i")
-            // and masterkey.GetRootDirId() will be derived using HDm38i's seed value.
+            int seedId = SeedId.Parse("HDm38g");
+            var seeds = new Dictionary<int, byte[]> { [seedId] = Base64Url.Decode("ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs") };
+            masterkey = new UVFMasterkeyImpl(seeds, Base64Url.Decode("NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8"), seedId, seedId);
+            // Now masterkey.GetFirstRevision() is HDm38g
+            // and masterkey.GetRootDirId() will be derived using HDm38g's seed value.
             dirCryptor = (DirectoryContentCryptorImpl)CryptorProvider.ForScheme(CryptorProvider.Scheme.UVF_DRAFT).Provide(masterkey, CSPRNG).DirectoryContentCryptor();
         }
 

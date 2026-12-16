@@ -11,6 +11,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using UvfLib.Core.Api;
+using UvfLib.Core.Jwe;
 using UvfLib.Master;
 
 namespace UvfLib.Master.Exports
@@ -49,6 +51,9 @@ namespace UvfLib.Master.Exports
         // KDF method constants
         public const int TITAN_VAULT_KDF_PBKDF2 = 0;
         public const int TITAN_VAULT_KDF_SCRYPT = 1;
+
+        // How the list of users names the administrator.
+        private const string AdminUserId = "admin";
 
         // Open flags constants (matches StorageLib.Abstractions.OpenFlags)
         public const int TITAN_VAULT_O_RDONLY = 0x0000;      // Open for read-only access
@@ -359,7 +364,7 @@ namespace UvfLib.Master.Exports
         #region UVF Vault Operations
 
         /// <summary>
-        /// Create new UVF vault.
+        /// Create new UVF vault. <paramref name="encryptFilenames"/> must not be 0: the format has no plain names.
         /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_create_uvf_vault")]
         public static unsafe int CreateUvfVault(
@@ -398,6 +403,12 @@ namespace UvfLib.Master.Exports
                     return TITAN_VAULT_ERROR_INVALID_PARAMETER;
                 }
 
+                if (encryptFilenames == 0)
+                {
+                    SetLastError("UVF vaults always encrypt file names");
+                    return TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT;
+                }
+
                 // Convert parameters
                 var adminPasswordChars = adminPassword.ToCharArray();
                 var kdfParams = ConvertKdfParameters(kdfMethod, kdfIterations);
@@ -407,7 +418,7 @@ namespace UvfLib.Master.Exports
 
                 try
                 {
-                    VaultManager.CreateUvfVaultAsync(vaultPath, adminPasswordChars, encryptFilenames != 0, kdfParams).Wait();
+                    VaultManager.CreateUvfVaultAsync(vaultPath, adminPasswordChars, UvfVaultOptions.Default with { Kdf = kdfParams }).Wait();
                     DebugLog("VaultManager.CreateUvfVaultAsync completed successfully");
                     
                     DebugLog("=== CreateUvfVault SUCCESS ===");
@@ -485,7 +496,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(userPasswordChars, 0, userPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid password");
                 return IntPtr.Zero;
@@ -557,7 +568,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(newUserPasswordChars, 0, newUserPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -622,7 +633,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -754,7 +765,7 @@ namespace UvfLib.Master.Exports
                     Array.Clear(adminPassword, 0, adminPassword.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -815,7 +826,7 @@ namespace UvfLib.Master.Exports
                     Array.Clear(keyPassword, 0, keyPassword.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid key or password");
                 return IntPtr.Zero;
@@ -828,9 +839,7 @@ namespace UvfLib.Master.Exports
         }
 
         /// <summary>
-        /// Rotates the vault key for a public-key membership: adds a new seed and re-wraps the fresh key
-        /// to admin and every public-key member, without any member's password. Fails if non-admin
-        /// password recipients exist.
+        /// Adds a new seed and re-wraps the fresh key for everybody. The same as titan_vault_rotate_keys.
         /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_rotate_keys_pubkey")]
         public static unsafe int RotateKeysForPublicKeyMembers(
@@ -858,7 +867,7 @@ namespace UvfLib.Master.Exports
 
                 try
                 {
-                    VaultManager.RotateForPublicKeyMembersAsync(vaultPath, adminPassword).Wait();
+                    VaultManager.RotateVaultKeysAsync(vaultPath, adminPassword).Wait();
                     return TITAN_VAULT_SUCCESS;
                 }
                 finally
@@ -866,7 +875,7 @@ namespace UvfLib.Master.Exports
                     Array.Clear(adminPassword, 0, adminPassword.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -2088,15 +2097,18 @@ namespace UvfLib.Master.Exports
 
                 try
                 {
-                    var users = VaultManager.GetVaultUsersAsync(vaultPath, adminPasswordChars).Result;
+                    var users = VaultManager.GetVaultUsersAsync(vaultPath, adminPasswordChars).Result
+                        .Select(user => user.UserId ?? user.KeyId)
+                        .Prepend(AdminUserId)
+                        .ToArray();
                     int maxUsersCount = Marshal.ReadInt32(maxUsers);
-                    int actualCount = Math.Min(users.Count, maxUsersCount);
+                    int actualCount = Math.Min(users.Length, maxUsersCount);
 
                     // Write user IDs to buffer as null-terminated UTF-8 strings
                     IntPtr* userPtrs = (IntPtr*)usersBuffer;
                     for (int i = 0; i < actualCount; i++)
                     {
-                        userPtrs[i] = AllocateUtf8String(users[i].UserId);
+                        userPtrs[i] = AllocateUtf8String(users[i]);
                     }
 
                     return actualCount;
@@ -2107,7 +2119,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -2326,7 +2338,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(newPasswordChars, 0, newPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid old password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -2398,7 +2410,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(newUserPasswordChars, 0, newUserPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -2460,7 +2472,7 @@ namespace UvfLib.Master.Exports
                         Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
+            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
             {
                 SetLastError("Invalid admin password");
                 return TITAN_VAULT_ERROR_INVALID_PASSWORD;
@@ -2633,13 +2645,13 @@ namespace UvfLib.Master.Exports
 
         #region KDF Parameters
 
-        private static VaultManager.KeyDerivationParameters ConvertKdfParameters(int kdfMethod, int kdfIterations)
+        private static KeyDerivationParameters ConvertKdfParameters(int kdfMethod, int kdfIterations)
         {
             return kdfMethod switch
             {
-                TITAN_VAULT_KDF_SCRYPT => VaultManager.KeyDerivationParameters.Scrypt(16384, 8, 1), // Standard scrypt parameters
-                TITAN_VAULT_KDF_PBKDF2 => VaultManager.KeyDerivationParameters.Pbkdf2(kdfIterations > 0 ? kdfIterations : 210000),
-                _ => VaultManager.KeyDerivationParameters.Pbkdf2(kdfIterations > 0 ? kdfIterations : 210000) // Default to PBKDF2 (OWASP 2023)
+                TITAN_VAULT_KDF_SCRYPT => KeyDerivationParameters.Scrypt(),
+                TITAN_VAULT_KDF_PBKDF2 => KeyDerivationParameters.Pbkdf2(kdfIterations > 0 ? kdfIterations : 210000),
+                _ => KeyDerivationParameters.Pbkdf2(kdfIterations > 0 ? kdfIterations : 210000) // Default to PBKDF2 (OWASP 2023)
             };
         }
 

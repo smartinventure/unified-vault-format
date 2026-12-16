@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using UvfLib.Core.Api;
 using UvfLib.Core.V3;
 
@@ -52,23 +53,29 @@ public static class UvfSmallFile
     {
         ArgumentNullException.ThrowIfNull(cryptor);
 
-        BlockLayout layout = BlockLayout.Uvf;
-        byte[] cleartext = new byte[layout.CleartextLength(file.Length)];
-        IFileContentCryptor contentCryptor = cryptor.FileContentCryptor();
+        byte[] cleartext = new byte[BlockLayout.Uvf.CleartextLength(file.Length)];
+        try
+        {
+            using FileHeaderImpl header = FileHeaderImpl.Cast(
+                cryptor.FileHeaderCryptor(nodeType).DecryptHeader(file[..BlockLayout.FileHeaderSize]));
+            DecryptBody(cryptor.FileContentCryptor(), header, file[BlockLayout.FileHeaderSize..], cleartext);
+            seedId = header.GetSeedId();
+            return cleartext;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(cleartext); // of the blocks before the damaged one
+            throw;
+        }
+    }
 
-        using FileHeaderImpl header = FileHeaderImpl.Cast(
-            cryptor.FileHeaderCryptor(nodeType).DecryptHeader(file[..BlockLayout.FileHeaderSize]));
-
-        ReadOnlyMemory<byte> body = file[BlockLayout.FileHeaderSize..];
-        Memory<byte> rest = cleartext;
+    private static void DecryptBody(IFileContentCryptor cryptor, FileHeader header, ReadOnlyMemory<byte> body, Memory<byte> cleartext)
+    {
         for (long number = 0; !body.IsEmpty; number++)
         {
-            int size = Math.Min(body.Length, layout.CiphertextSize);
-            rest = rest[contentCryptor.DecryptChunk(body[..size], rest, number, header, true)..];
+            int size = Math.Min(body.Length, BlockLayout.Uvf.CiphertextSize);
+            cleartext = cleartext[cryptor.DecryptChunk(body[..size], cleartext, number, header, true)..];
             body = body[size..];
         }
-
-        seedId = header.GetSeedId();
-        return cleartext;
     }
 }

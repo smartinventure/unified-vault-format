@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,8 +10,6 @@ using UvfLib.Core.Uvf;
 using UvfLib.Core.V3;
 using UvfLib.Core.CryptomatorV8;
 using UvfLib.Vault.VaultHelpers; // Added for VaultKeyHelper
-using System.Buffers.Binary; // Added for BinaryPrimitives
-using CryptoOps = UvfLib.Core.Common.CryptographicOperations;
 using JwtBase64Url = Jose.Base64Url; // Alias for JWT Base64Url operations
 
 namespace UvfLib.Vault
@@ -36,190 +32,28 @@ namespace UvfLib.Vault
             return CreateNewCryptomatorV8VaultFileContent(Encoding.UTF8.GetBytes(password), pepper);
         }
 
-        /// <summary>
-        /// Creates the encrypted JWE content (UTF-8 bytes) for a new UVF vault file.
-        /// This is the content for "masterkey.cryptomator" or "vault.uvf" in the new format.
-        /// </summary>
-        /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
-        /// <param name="encryptFilenames">Whether to encrypt filenames</param>
-        /// <returns>A byte array containing the encrypted UVF vault file data (JWE string as UTF-8 bytes).</returns>
+        /// <summary>Opens a UVF vault with the content of its vault file.</summary>
+        /// <param name="payload">A validated payload, see <see cref="UvfVaultFile"/>.</param>
+        /// <param name="specVersion">The spec version of the vault file.</param>
         /// <exception cref="PlatformNotSupportedException">If Unicode normalization does not work because ICU is missing.</exception>
-        public static byte[] CreateNewUvfVaultFileContent(byte[] passwordBytes, bool encryptFilenames = true)
+        /// <exception cref="InvalidVaultFileException">A seed or the salt is malformed.</exception>
+        public static VaultHandler LoadUvfVault(UvfPayload payload, int specVersion)
         {
-            if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
+            ArgumentNullException.ThrowIfNull(payload);
             UvfName.EnsureNormalizationAvailable();
-
-            // Generate a new random master key
-            byte[] encKey = new byte[32]; // 256-bit encryption key
-            byte[] macKey = new byte[32]; // 256-bit MAC key
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(encKey);
-                rng.GetBytes(macKey);
-            }
-
-            // Generate root directory ID
-            byte[] rootDirId = new byte[16]; // 128-bit directory ID
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(rootDirId);
-            }
-
-            // Generate KDF salt
-            byte[] kdfSalt = new byte[16]; // 128-bit salt
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(kdfSalt);
-            }
-
-            // Create payload with all necessary keys and metadata
-            var payload = new UvfMasterkeyPayload
-            {
-                UvfSpecVersion = 1,
-                Keys = new List<PayloadKey>
-                {
-                    new PayloadKey { Id = "enc", Purpose = "fileContentEncryption", Alg = "AES-256-GCM", Value = Convert.ToBase64String(encKey) },
-                    new PayloadKey { Id = "mac", Purpose = "fileContentAuthentication", Alg = "HMAC-SHA256", Value = Convert.ToBase64String(macKey) }
-                },
-                Kdf = new PayloadKdf
-                {
-                    Type = "PBKDF2-HMAC-SHA512",
-                    Salt = Convert.ToBase64String(kdfSalt)
-                },
-                Seeds = new List<PayloadSeed>
-                {
-                    new PayloadSeed
-                    {
-                        Id = JwtBase64Url.Encode(Enumerable.Reverse(BitConverter.GetBytes(1)).ToArray()), // Encode integer 1 as Base64URL (big-endian)
-                        Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(),
-                        Value = Convert.ToBase64String(new byte[32]) // Initial seed (32 random bytes)
-                    }
-                },
-                RootDirId = Convert.ToBase64String(rootDirId)
-            };
-
-            // Fill the initial seed with random data
-            byte[] seedValue = new byte[32];
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(seedValue);
-            }
-            payload.Seeds[0].Value = Convert.ToBase64String(seedValue);
-
-            // Create JWE with single user (admin)
-            string jweString = MultiUserJweVaultManager.CreateSingleUserVault(payload, passwordBytes);
-            
-            return Encoding.UTF8.GetBytes(jweString);
+            var masterkey = new UVFMasterkeyImpl(payload, specVersion);
+            return new VaultHandler(new UvfLib.Core.V3.CryptorImpl(masterkey, CsPrng), masterkey);
         }
 
         /// <summary>
-        /// Creates a new UVF vault file at the specified path.
+        /// Takes over the seeds of a later version of the vault file. New files and directories use the latest one.
         /// </summary>
-        /// <param name="filePath">Path where the vault file will be created</param>
-        /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
-        /// <param name="encryptFilenames">Whether to encrypt filenames</param>
-        public static void CreateNewUvfVault(string filePath, byte[] passwordBytes, bool encryptFilenames = true)
+        /// <exception cref="ArgumentException">The payload lacks a seed of this vault.</exception>
+        /// <exception cref="InvalidOperationException">This is not a UVF vault.</exception>
+        internal void AdoptUvfSeeds(UvfPayload payload)
         {
-            if (string.IsNullOrEmpty(filePath)) throw new ArgumentNullException(nameof(filePath));
-            if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
-
-            byte[] vaultContent = CreateNewUvfVaultFileContent(passwordBytes, encryptFilenames);
-            File.WriteAllBytes(filePath, vaultContent);
-        }
-
-        /// <summary>
-        /// Detects whether filename encryption is enabled in a UVF vault without loading the full vault.
-        /// </summary>
-        /// <param name="uvfFileContent">The byte content of the UVF vault file (JWE string).</param>
-        /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
-        /// <param name="userId">Optional user id whose recipient/password should be matched. Null tries all
-        /// recipients (admin-compatible). Required for a non-admin user, whose password only unwraps their own recipient.</param>
-        /// <returns>True if filename encryption is enabled, false if disabled. Defaults to true if not specified.</returns>
-        /// <exception cref="ArgumentNullException">If file content or password is null.</exception>
-        /// <exception cref="InvalidPassphraseException">If the password is incorrect.</exception>
-        /// <exception cref="MasterkeyLoadingFailedException">If the vault file cannot be decrypted or parsed.</exception>
-        public static bool DetectFilenameEncryption(byte[] uvfFileContent, byte[] passwordBytes, string? userId = null)
-        {
-            if (uvfFileContent == null || uvfFileContent.Length == 0) throw new ArgumentNullException(nameof(uvfFileContent));
-            if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
-
-            try
-            {
-                string jweString = Encoding.UTF8.GetString(uvfFileContent);
-                // KDF-aware + user-aware loading: pass userId so a non-admin user's password is matched
-                // against the correct recipient (LoadSingleUserVault hardcodes "admin", which fails for others).
-                char[] passwordChars = Encoding.UTF8.GetChars(passwordBytes);
-                UvfMasterkeyPayload payload;
-                try
-                {
-                    payload = MultiUserJweVaultManager.LoadMultiUserVault(jweString, passwordChars, userId);
-                }
-                finally
-                {
-                    Array.Clear(passwordChars, 0, passwordChars.Length);
-                }
-
-                // Check for the custom config field
-                if (payload.Config?.EncryptFilenames.HasValue == true)
-                {
-                    return payload.Config.EncryptFilenames.Value;
-                }
-
-                // Default to true (encrypted filenames) for compatibility with vaults created before this feature
-                return true;
-            }
-            catch (Exception ex) when (ex is Jose.JoseException || ex is JsonException || ex is InvalidOperationException || ex is ArgumentException)
-            {
-                throw new MasterkeyLoadingFailedException("Failed to detect filename encryption mode. Check password or file integrity.", ex);
-            }
-        }
-
-        /// <summary>
-        /// Loads a UVF vault using its JWE-formatted key file content and password.
-        /// </summary>
-        /// <param name="uvfFileContent">The byte content of the UVF vault file (JWE string).</param>
-        /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
-        /// <returns>An initialized Vault instance ready for operations.</returns>
-        /// <exception cref="PlatformNotSupportedException">If Unicode normalization does not work because ICU is missing.</exception>
-        public static VaultHandler LoadUvfVault(byte[] uvfFileContent, byte[] passwordBytes)
-        {
-            if (uvfFileContent == null || uvfFileContent.Length == 0) throw new ArgumentNullException(nameof(uvfFileContent));
-            if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
-            UvfName.EnsureNormalizationAvailable();
-
-            string jweString = Encoding.UTF8.GetString(uvfFileContent);
-            UvfLib.Core.Api.UVFMasterkey? uvfMasterkey = null;
-            UvfLib.Core.Api.Cryptor? cryptor = null;
-            try
-            {
-                UvfMasterkeyPayload payload = MultiUserJweVaultManager.LoadSingleUserVault(jweString, passwordBytes);
-                
-                // Instead of re-serializing, pass the payload object directly if UVFMasterkeyImpl can accept it.
-                // For now, assuming FromDecryptedPayload expects JSON string as per current V3.UVFMasterkeyImpl.
-                string jsonPayloadString = JsonSerializer.Serialize(payload, UvfLib.Core.Common.UvfJsonContext.Default.UvfMasterkeyPayload);
-                
-                // UvfLib.Core.Api.UVFMasterkey.FromDecryptedPayload is the entry point
-                // This will internally create a V3.UVFMasterkeyImpl instance.
-                uvfMasterkey = (UvfLib.Core.Api.UVFMasterkey)UvfLib.Core.Api.UVFMasterkey.FromDecryptedPayload(jsonPayloadString);
-
-                CryptorProvider provider = CryptorProvider.ForScheme(CryptorProvider.Scheme.UVF_DRAFT);
-                using var csprng = RandomNumberGenerator.Create();
-                cryptor = provider.Provide(uvfMasterkey, csprng);
-
-                return new VaultHandler(cryptor, uvfMasterkey);
-            }
-            catch (Exception ex) when (ex is Jose.JoseException || ex is JsonException || ex is InvalidOperationException || ex is ArgumentException)
-            {
-                (uvfMasterkey as IDisposable)?.Dispose();
-                (cryptor as IDisposable)?.Dispose();
-                throw new MasterkeyLoadingFailedException("Failed to load UVF vault. Check password or file integrity.", ex);
-            }
-            catch
-            {
-                (uvfMasterkey as IDisposable)?.Dispose();
-                (cryptor as IDisposable)?.Dispose();
-                throw; 
-            }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            UvfMasterkey.AdoptSeeds(payload);
         }
 
         /// <summary>
@@ -263,24 +97,6 @@ namespace UvfLib.Vault
             var cryptor = provider.Provide(perpetualMasterkey, RandomNumberGenerator.Create());
             
             return new VaultHandler(cryptor, perpetualMasterkey);
-        }
-
-        /// <summary>
-        /// Changes the password for an existing JWE UVF vault file's content.
-        /// </summary>
-        /// <param name="encryptedUvfFileContent">The current byte content of the vault.uvf file.</param>
-        /// <param name="oldPasswordBytes">The current vault password.</param>
-        /// <param name="newPasswordBytes">The desired new vault password.</param>
-        /// <returns>A byte array containing the newly encrypted vault.uvf file data.</returns>
-        /// <exception cref="ArgumentNullException">If file content or passwords are null.</exception>
-        /// <exception cref="InvalidPassphraseException">If the oldPassword is incorrect.</exception>
-        public static byte[] ChangeUvfVaultPassword(byte[] encryptedUvfFileContent, byte[] oldPasswordBytes, byte[] newPasswordBytes)
-        {
-            // This reuses JweVaultManager which is correct.
-            string oldJwe = Encoding.UTF8.GetString(encryptedUvfFileContent);
-            UvfMasterkeyPayload payload = MultiUserJweVaultManager.LoadSingleUserVault(oldJwe, oldPasswordBytes); // Decrypt with old
-            string newJwe = MultiUserJweVaultManager.CreateSingleUserVault(payload, newPasswordBytes); // Re-encrypt with new
-            return Encoding.UTF8.GetBytes(newJwe);
         }
 
         /// <summary>

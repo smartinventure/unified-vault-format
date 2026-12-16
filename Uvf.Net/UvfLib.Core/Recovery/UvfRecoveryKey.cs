@@ -3,14 +3,12 @@
 // Licensed under AGPL-3.0 (commercial licenses available); see LICENSE.
 
 using System.Buffers.Binary;
-using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
+using UvfLib.Core.Uvf;
 using CryptographicOperations = System.Security.Cryptography.CryptographicOperations;
 
 namespace UvfLib.Core.Recovery
@@ -31,64 +29,39 @@ namespace UvfLib.Core.Recovery
     public sealed partial class UvfRecoveryKey : IDisposable
     {
         private const byte FormatVersion = 1;
-        private const byte EncryptFilenamesFlag = 0x01;
+        private const byte Flags = 0x01; // file names are encrypted, as in every UVF vault
         private const int HeaderLength = 3;
         private const int SeedIdLength = 4;
         private const int SeedLength = 32;
         private const int ChecksumLength = 4;
-        private const int RootDirIdLength = 32;
-        private const int RawKeyLength = 32;
         private const int BitsPerByte = 8;
         private const int WordMask = (1 << RecoveryWordList.BitsPerWord) - 1;
-        private const string KdfType = "HKDF-SHA512";
-        private const string CreatedFormat = "yyyy-MM-ddTHH:mm:ssZ";
-        private static readonly byte[] RootDirIdContext = Encoding.ASCII.GetBytes("rootDirId");
 
         private readonly byte[] _kdfSalt;
         private readonly List<KeyValuePair<int, byte[]>> _seeds;
         private bool _disposed;
 
-        private UvfRecoveryKey(byte[] kdfSalt, List<KeyValuePair<int, byte[]>> seeds, bool encryptFilenames)
+        private UvfRecoveryKey(byte[] kdfSalt, List<KeyValuePair<int, byte[]>> seeds)
         {
             _kdfSalt = kdfSalt;
             _seeds = seeds;
-            EncryptFilenames = encryptFilenames;
         }
-
-        /// <summary>Whether the vault encrypts file names.</summary>
-        public bool EncryptFilenames { get; }
 
         /// <summary>The number of seeds (1 plus one per key rotation).</summary>
         public int SeedCount => _seeds.Count;
 
-        /// <summary>
-        /// Takes the recovery material from a decrypted vault payload.
-        /// </summary>
-        /// <exception cref="NotSupportedException">The vault does not use HKDF-SHA512 seeds of 32 bytes.</exception>
-        public static UvfRecoveryKey FromPayload(UvfMasterkeyPayload payload)
+        /// <summary>Takes the recovery material from the validated payload of a vault file.</summary>
+        /// <exception cref="NotSupportedException">The vault has too many seeds.</exception>
+        /// <exception cref="InvalidVaultFileException">A seed or the salt is malformed.</exception>
+        public static UvfRecoveryKey FromPayload(UvfPayload payload)
         {
             ArgumentNullException.ThrowIfNull(payload);
-            if (!string.Equals(payload.Kdf?.Type, KdfType, StringComparison.OrdinalIgnoreCase))
+            if (payload.Seeds.Count > byte.MaxValue)
             {
-                throw new NotSupportedException($"A recovery key needs a vault whose seeds use {KdfType}.");
+                throw new NotSupportedException("The vault's seeds cannot be written as a recovery key.");
             }
 
-            string json = JsonSerializer.Serialize(payload, UvfJsonContext.Default.UvfMasterkeyPayload);
-            UVFMasterkey masterkey = UVFMasterkey.FromDecryptedPayload(json);
-            try
-            {
-                byte[] salt = masterkey.KdfSalt;
-                if (salt.Length == 0 || salt.Length > byte.MaxValue)
-                {
-                    throw new NotSupportedException("The vault's KDF salt has an unsupported length.");
-                }
-
-                return new UvfRecoveryKey(salt, OrderSeeds(masterkey), payload.Config?.EncryptFilenames ?? true);
-            }
-            finally
-            {
-                (masterkey as IDisposable)?.Dispose();
-            }
+            return new UvfRecoveryKey(JsonMembers.DecodeBytes(payload.KdfSalt, "kdfSalt"), OrderSeeds(payload));
         }
 
         /// <summary>
@@ -147,41 +120,30 @@ namespace UvfLib.Core.Recovery
         }
 
         /// <summary>
-        /// Builds a vault payload from the recovery key. The seeds, salt and root directory are the
-        /// original ones, so every existing file stays readable; the payload can then be wrapped
-        /// for a new password.
+        /// Builds a vault payload without recipients from the recovery key. The seeds, salt and root directory are the
+        /// original ones, so every existing file stays readable. The recovery key contains neither the spec version nor
+        /// the threshold for name shortening; the payload has those of new vaults.
         /// </summary>
-        public UvfMasterkeyPayload ToPayload()
+        public UvfPayload ToPayload()
         {
             ThrowIfDisposed();
-            DateTime firstCreated = DateTime.UtcNow.AddSeconds(-_seeds.Count);
-            var seeds = new List<PayloadSeed>(_seeds.Count);
-            for (int i = 0; i < _seeds.Count; i++)
+            var payload = new UvfPayload
             {
-                byte[] seedId = new byte[SeedIdLength];
-                BinaryPrimitives.WriteInt32BigEndian(seedId, _seeds[i].Key);
-                seeds.Add(new PayloadSeed
-                {
-                    Id = Jose.Base64Url.Encode(seedId),
-                    Value = Jose.Base64Url.Encode(_seeds[i].Value),
-                    Created = firstCreated.AddSeconds(i).ToString(CreatedFormat, CultureInfo.InvariantCulture),
-                });
+                SpecVersion = UvfSpec.DefaultVersion,
+                FileFormat = UvfSpec.FileFormat,
+                NameFormat = UvfSpec.NameFormat,
+                Kdf = UvfSpec.KdfName,
+                KdfSalt = Base64Url.Encode(_kdfSalt),
+                InitialSeed = SeedId.ToText(_seeds[0].Key),
+                LatestSeed = SeedId.ToText(_seeds[^1].Key),
+                NameShorteningThreshold = UvfSpec.DefaultNameShorteningThreshold,
+            };
+            foreach ((int id, byte[] seed) in _seeds)
+            {
+                payload.Seeds[SeedId.ToText(id)] = Base64Url.Encode(seed);
             }
 
-            byte[] rootDirId = HKDF.DeriveKey(HashAlgorithmName.SHA512, _seeds[0].Value, RootDirIdLength, _kdfSalt, RootDirIdContext);
-            return new UvfMasterkeyPayload
-            {
-                UvfSpecVersion = 1,
-                Keys = new List<PayloadKey>
-                {
-                    new() { Id = "1", Purpose = "org.cryptomator.masterkey", Alg = "AES-256-RAW", Value = Jose.Base64Url.Encode(RandomNumberGenerator.GetBytes(RawKeyLength)) },
-                    new() { Id = "2", Purpose = "org.cryptomator.hmacMasterkey", Alg = "HMAC-SHA256-RAW", Value = Jose.Base64Url.Encode(RandomNumberGenerator.GetBytes(RawKeyLength)) },
-                },
-                Kdf = new PayloadKdf { Type = KdfType, Salt = Jose.Base64Url.Encode(_kdfSalt) },
-                Seeds = seeds,
-                RootDirId = Jose.Base64Url.Encode(rootDirId),
-                Config = new UvfLibNetConfig { EncryptFilenames = EncryptFilenames },
-            };
+            return payload;
         }
 
         /// <summary>Wipes the key material from memory.</summary>
@@ -201,33 +163,13 @@ namespace UvfLib.Core.Recovery
             _disposed = true;
         }
 
-        private static List<KeyValuePair<int, byte[]>> OrderSeeds(UVFMasterkey masterkey)
-        {
-            int initial = masterkey.InitialSeed;
-            int latest = masterkey.LatestSeed;
-            var orderedIds = masterkey.Seeds.Keys
-                .OrderBy(id => id == initial ? 0 : id == latest ? 2 : 1)
-                .ThenBy(id => id)
+        // Initial seed first, latest seed last.
+        private static List<KeyValuePair<int, byte[]>> OrderSeeds(UvfPayload payload)
+            => payload.Seeds
+                .OrderBy(entry => entry.Key == payload.InitialSeed ? 0 : entry.Key == payload.LatestSeed ? 2 : 1)
+                .ThenBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => KeyValuePair.Create(SeedId.Parse(entry.Key), JsonMembers.DecodeBytes(entry.Value, "seed")))
                 .ToList();
-            if (orderedIds.Count == 0 || orderedIds.Count > byte.MaxValue || !masterkey.Seeds.ContainsKey(initial))
-            {
-                throw new NotSupportedException("The vault's seeds cannot be written as a recovery key.");
-            }
-
-            var seeds = new List<KeyValuePair<int, byte[]>>(orderedIds.Count);
-            foreach (int id in orderedIds)
-            {
-                byte[] value = masterkey.Seeds[id];
-                if (value.Length != SeedLength)
-                {
-                    throw new NotSupportedException("The vault has a seed of an unsupported length.");
-                }
-
-                seeds.Add(new KeyValuePair<int, byte[]>(id, (byte[])value.Clone()));
-            }
-
-            return seeds;
-        }
 
         private byte[] Serialize()
         {
@@ -235,7 +177,7 @@ namespace UvfLib.Core.Recovery
             byte[] data = new byte[bodyLength + ChecksumLength];
             int offset = 0;
             data[offset++] = FormatVersion;
-            data[offset++] = EncryptFilenames ? EncryptFilenamesFlag : (byte)0;
+            data[offset++] = Flags;
             data[offset++] = (byte)_kdfSalt.Length;
             _kdfSalt.CopyTo(data, offset);
             offset += _kdfSalt.Length;
@@ -260,7 +202,7 @@ namespace UvfLib.Core.Recovery
                 throw new FormatException("This recovery key was made by a newer version or is not a recovery key.");
             }
 
-            bool encryptFilenames = (reader.ReadByte() & EncryptFilenamesFlag) != 0;
+            bool hasKnownFlags = reader.ReadByte() == Flags;
             byte[] salt = reader.ReadBytes(reader.ReadByte());
             int seedCount = reader.ReadByte();
             var seeds = new List<KeyValuePair<int, byte[]>>(seedCount);
@@ -273,12 +215,18 @@ namespace UvfLib.Core.Recovery
             int bodyLength = reader.Position;
             byte[] checksum = reader.ReadBytes(ChecksumLength);
             bool hasOnlyPadding = data.AsSpan(reader.Position).IndexOfAnyExcept((byte)0) < 0 && data.Length - reader.Position <= 1;
-            var recoveryKey = new UvfRecoveryKey(salt, seeds, encryptFilenames);
+            var recoveryKey = new UvfRecoveryKey(salt, seeds);
             if (salt.Length == 0 || seedCount == 0 || !hasOnlyPadding
                 || !CryptographicOperations.FixedTimeEquals(checksum, Checksum(data.AsSpan(0, bodyLength))))
             {
                 recoveryKey.Dispose();
                 throw new FormatException("The recovery key is incomplete or contains a wrong word.");
+            }
+
+            if (!hasKnownFlags)
+            {
+                recoveryKey.Dispose();
+                throw new FormatException("This recovery key belongs to a vault of an unsupported kind.");
             }
 
             return recoveryKey;

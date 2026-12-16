@@ -10,10 +10,7 @@ namespace UvfLib.Core.V3
     /// </summary>
     public sealed class CryptorImpl : ICryptor
     {
-        /// <summary>The spec version of the vault. vault.uvf does not store it yet, so every vault has the default one.</summary>
-        private const int SpecVersion = UvfSpec.DefaultVersion;
-
-        private readonly RevolvingMasterkey _masterkey;
+        private readonly UVFMasterkey _masterkey;
         private readonly FileContentCryptorImpl _fileContentCryptor;
         private readonly RandomNumberGenerator _random;
 
@@ -23,7 +20,7 @@ namespace UvfLib.Core.V3
         /// </summary>
         /// <param name="masterkey">The masterkey</param>
         /// <param name="random">The random number generator</param>
-        public CryptorImpl(RevolvingMasterkey masterkey, RandomNumberGenerator random)
+        public CryptorImpl(UVFMasterkey masterkey, RandomNumberGenerator random)
         {
             _masterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
             _random = random ?? throw new ArgumentNullException(nameof(random));
@@ -55,7 +52,7 @@ namespace UvfLib.Core.V3
         public FileHeaderCryptor FileHeaderCryptor(UvfNodeType nodeType, int? seedId = null)
         {
             AssertNotDestroyed();
-            return new FileHeaderCryptorImpl(_masterkey, _random, seedId ?? _masterkey.GetCurrentRevision(), SpecVersion, nodeType);
+            return new FileHeaderCryptorImpl(_masterkey, _random, seedId ?? _masterkey.GetCurrentRevision(), _masterkey.SpecVersion, nodeType);
         }
 
         /// <inheritdoc/>

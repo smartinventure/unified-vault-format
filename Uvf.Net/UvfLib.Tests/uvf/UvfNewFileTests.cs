@@ -21,8 +21,8 @@ public class UvfNewFileTests
     {
         _directory = Path.Combine(Path.GetTempPath(), $"uvf-new-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_directory);
-        _manager = await VaultManager.CreateMultiUserUvfVaultAsync(
-            _directory, "new-file-pass-1".ToCharArray(), encryptFilenames: true, kdfParams: null);
+        _manager = await VaultManager.CreateUvfVaultAsync(
+            _directory, "new-file-pass-1".ToCharArray());
     }
 
     [TestCleanup]

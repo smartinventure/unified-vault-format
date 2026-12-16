@@ -40,20 +40,6 @@ namespace UvfLib.Core.Api
         bool HasRevision(int revision);
 
         /// <summary>
-        /// Gets the current master key.
-        /// </summary>
-        /// <returns>The current master key</returns>
-        DestroyableMasterkey Current();
-
-        /// <summary>
-        /// Gets a master key by its seed ID.
-        /// </summary>
-        /// <param name="seedId">The seed ID</param>
-        /// <returns>The master key</returns>
-        /// <exception cref="ArgumentException">If no key with the given seed ID exists</exception>
-        DestroyableMasterkey GetBySeedId(string seedId);
-
-        /// <summary>
         /// Derive a key from this master key.
         /// </summary>
         /// <param name="seedId">Seed identifier</param>

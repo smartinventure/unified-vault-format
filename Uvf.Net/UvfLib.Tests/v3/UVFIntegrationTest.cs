@@ -3,12 +3,12 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.Tasks;
-using UvfLib.Tests.Common;
+using System.Collections.Generic;
 using System.Linq;
 using UvfLib.Core.V3;
 using UvfLib.Core.Common;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Tests.V3
 {
@@ -24,26 +24,14 @@ namespace UvfLib.Tests.V3
         {
             CSPRNG = RandomNumberGenerator.Create();
 
-            // Setup masterkey with the new JWE payload format
-            string json = @"{
-                ""uvf.spec.version"": 1,
-                ""keys"": [
-                    { ""id"": ""AQAAAA=="", ""purpose"": ""org.cryptomator.masterkey"", ""alg"": ""AES-256-RAW"", ""value"": ""AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="" },
-                    { ""id"": ""AgAAAA=="", ""purpose"": ""org.cryptomator.hmacMasterkey"", ""alg"": ""HMAC-SHA256-RAW"", ""value"": ""BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="" }
-                ],
-                ""seeds"": [
-                    { ""id"": ""HDm38i"", ""value"": ""ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs"", ""created"": ""2023-01-01T00:00:00Z"" },
-                    { ""id"": ""gBryKw"", ""value"": ""PiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0"", ""created"": ""2023-01-02T00:00:00Z"" },
-                    { ""id"": ""QBsJFo"", ""value"": ""Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y"", ""created"": ""2023-01-03T00:00:00Z"" }
-                ],
-                ""kdf"": {
-                    ""type"": ""HKDF-SHA512"",
-                    ""salt"": ""NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8""
-                },
-                ""rootDirId"": ""dummyIntegrationTestRootDirId"" 
-            }";
-
-            masterkey = UVFMasterkey.FromDecryptedPayload(json);
+            var seeds = new Dictionary<int, byte[]>
+            {
+                [SeedId.Parse("HDm38g")] = Base64Url.Decode("ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs"),
+                [SeedId.Parse("gBryKw")] = Base64Url.Decode("PiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0"),
+                [SeedId.Parse("QBsJFg")] = Base64Url.Decode("Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y"),
+            };
+            byte[] salt = Base64Url.Decode("NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8");
+            masterkey = new UVFMasterkeyImpl(seeds, salt, SeedId.Parse("HDm38g"), SeedId.Parse("QBsJFg"));
             cryptor = CryptorProvider.ForScheme(CryptorProvider.Scheme.UVF_DRAFT).Provide(masterkey, CSPRNG);
         }
 
@@ -87,8 +75,8 @@ namespace UvfLib.Tests.V3
             // Check seed 
             byte[] seedBytes = new byte[4];
             Array.Copy(encryptedResult, 4, seedBytes, 0, 4);
-            byte[] expectedSeed = Enumerable.Reverse(BitConverter.GetBytes(SeedIdConverter.ToInt("HDm38i"))).Take(4).ToArray();
-            CollectionAssert.AreEqual(expectedSeed, seedBytes, "Expected seed to be the one from GetFirstRevision (HDm38i) (Encryption)");
+            byte[] expectedSeed = Enumerable.Reverse(BitConverter.GetBytes(SeedId.Parse("HDm38g"))).Take(4).ToArray();
+            CollectionAssert.AreEqual(expectedSeed, seedBytes, "Expected seed to be the one from GetFirstRevision (HDm38g) (Encryption)");
 
             // --- Decryption Part ---
             // Cast rootDirMetadata to DirectoryMetadataImpl to access GetDirIdBytes for AAD
@@ -117,10 +105,10 @@ namespace UvfLib.Tests.V3
             // Check seed 
             byte[] seedBytes = new byte[4];
             Array.Copy(result, 4, seedBytes, 0, 4);
-            // Expected seed should be the latest one, derived via SeedIdConverter
-            int latestSeedId = SeedIdConverter.ToInt("QBsJFo"); // "QBsJFo" is latest by timestamp
+            // Expected seed should be the latest one
+            int latestSeedId = SeedId.Parse("QBsJFg"); // named as the latest
             byte[] expectedSeed = Enumerable.Reverse(BitConverter.GetBytes(latestSeedId)).Take(4).ToArray(); // Big Endian bytes of the latest seed ID
-            CollectionAssert.AreEqual(expectedSeed, seedBytes, "Expected seed to be latest seed (QBsJFo)");
+            CollectionAssert.AreEqual(expectedSeed, seedBytes, "Expected seed to be latest seed (QBsJFg)");
         }
 
         [TestMethod]
@@ -210,164 +198,9 @@ namespace UvfLib.Tests.V3
         }
 
         private static byte[] EncryptFile(byte[] cleartext, ICryptor cryptor)
-        {
-            using (MemoryStream ms = new MemoryStream())
-            {
-                // Pass the MemoryStream directly
-                using (var encryptingChannel = new EncryptingWritableByteChannel(ms, cryptor))
-                {
-                    encryptingChannel.Write(cleartext, 0, cleartext.Length);
-                }
-                return ms.ToArray();
-            }
-        }
+            => UvfSmallFile.Encrypt(UvfNodeType.File, (CryptorImpl)cryptor, cleartext);
 
         private static byte[] DecryptFile(byte[] ciphertext, ICryptor cryptor)
-        {
-            using (MemoryStream inputStream = new MemoryStream(ciphertext))
-            {
-                // Calculate expected *payload* size. Header is handled by the channel.
-                long payloadSize = cryptor.FileContentCryptor().CleartextSize(ciphertext.Length);
-                if (payloadSize < 0) payloadSize = 0;
-                int expectedPayloadSize = (int)payloadSize; // Cast for buffer size and read count
-
-                // Allocate buffer for the exact expected payload size
-                byte[] resultBuffer = new byte[expectedPayloadSize];
-                int totalBytesRead = 0;
-
-                int defaultBlockSize = 32 * 1024;
-                using (var decryptingChannel = new DecryptingReadableByteChannel(inputStream, cryptor, defaultBlockSize, true))
-                {
-                    // Attempt to read exactly the expected payload size, similar to Java test assumption
-                    if (expectedPayloadSize > 0)
-                    {
-                        try
-                        {
-                            // Read directly into the result buffer
-                            totalBytesRead = decryptingChannel.Read(resultBuffer, 0, expectedPayloadSize);
-                        }
-                        catch (Exception ex)
-                        {
-                            // Log or handle exception if read fails unexpectedly
-                            System.Diagnostics.Debug.WriteLine($"Exception during DecryptingReadableByteChannel.Read: {ex.Message}");
-                            totalBytesRead = -1; // Indicate error
-                        }
-                    }
-                }
-
-                // Resize buffer if read returned fewer bytes than expected (or error occurred)
-                if (totalBytesRead != expectedPayloadSize)
-                {
-                    Array.Resize(ref resultBuffer, Math.Max(0, totalBytesRead)); // Resize to actual bytes read, or 0 if error
-                }
-
-                return resultBuffer;
-            }
-        }
-
-        [TestMethod]
-        [DisplayName("Encrypt file containing 'Hello, World!' asynchronously")]
-        public async Task TestContentEncryptionAsync()
-        {
-            byte[] cleartext = Encoding.UTF8.GetBytes("Hello, World!");
-            string tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            string targetPath = Path.Combine(tempPath, "Hello, World!.uvf");
-
-            try
-            {
-                Directory.CreateDirectory(tempPath); // Ensure directory exists
-
-                using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write))
-                using (var channelAdapter = new StreamAsSeekableByteChannel(fs))
-                using (var ch = new TestEncryptingWritableByteChannel(channelAdapter, cryptor))
-                {
-                    await ch.Write(cleartext);
-                }
-
-                // Check UVF signature and spec version
-                using (var fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read))
-                using (var channelAdapter = new StreamAsSeekableByteChannel(fs))
-                using (var ch = new TestDecryptingReadableByteChannel(channelAdapter, cryptor))
-                {
-                    var outputBuffer = new byte[1024];
-                    int bytesRead = ch.Read(outputBuffer, 0, outputBuffer.Length);
-                    Assert.AreEqual(13, bytesRead); // Check if the expected number of bytes were read
-
-                    byte[] result = new byte[bytesRead];
-                    Array.Copy(outputBuffer, 0, result, 0, bytesRead);
-
-                    // Verify the content read back matches the original cleartext
-                    // Since the test stubs don't encrypt/add headers, we expect the original plaintext.
-                    CollectionAssert.AreEqual(cleartext, result, "Expected read-back data to match original cleartext");
-
-                    // The following checks are invalid because the test stubs don't produce a real UVF file header
-                    // CollectionAssert.AreEqual(new byte[] { 0x75, 0x76, 0x66, 0x00 }, result.Take(4).ToArray(), "Expected to begin with UVF0 magic bytes");
-
-                    // Check seed 
-                    // byte[] seedBytes = result.Skip(4).Take(4).ToArray();
-                    // byte[] expectedSeed = Convert.FromBase64String("QBsJFo==").AsSpan().Slice(0, 4).ToArray();
-                    // CollectionAssert.AreEqual(expectedSeed, seedBytes, "Expected seed to be latest seed");
-                }
-            }
-            finally
-            {
-                // Clean up
-                try
-                {
-                    File.Delete(targetPath);
-                }
-                catch
-                {
-                    // Ignore cleanup errors
-                }
-            }
-        }
-
-        [TestMethod]
-        [DisplayName("Decrypt file containing 'Hello, World!' asynchronously")]
-        public async Task TestContentDecryptionAsync()
-        {
-            byte[] cleartext = Encoding.UTF8.GetBytes("Hello, World!");
-            string tempPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-            string targetPath = Path.Combine(tempPath, "Hello, World!.uvf");
-
-            try
-            {
-                Directory.CreateDirectory(tempPath); // Ensure directory exists
-
-                using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write))
-                using (var channelAdapter = new StreamAsSeekableByteChannel(fs))
-                using (var ch = new TestEncryptingWritableByteChannel(channelAdapter, cryptor))
-                {
-                    await ch.Write(cleartext);
-                }
-
-                using (var fs = new FileStream(targetPath, FileMode.Open, FileAccess.Read))
-                using (var channelAdapter = new StreamAsSeekableByteChannel(fs))
-                using (var ch = new TestDecryptingReadableByteChannel(channelAdapter, cryptor))
-                {
-                    var outputBuffer = new byte[1024];
-                    int bytesRead = ch.Read(outputBuffer, 0, outputBuffer.Length);
-                    Assert.AreEqual(13, bytesRead);
-
-                    byte[] result = new byte[bytesRead];
-                    Array.Copy(outputBuffer, 0, result, 0, bytesRead);
-
-                    CollectionAssert.AreEqual(cleartext, result, "Expected decrypted file to match original");
-                }
-            }
-            finally
-            {
-                // Clean up
-                try
-                {
-                    File.Delete(targetPath);
-                }
-                catch
-                {
-                    // Ignore cleanup errors
-                }
-            }
-        }
+            => UvfSmallFile.Decrypt(UvfNodeType.File, (CryptorImpl)cryptor, ciphertext, out _);
     }
 }

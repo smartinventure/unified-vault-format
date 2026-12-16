@@ -17,42 +17,32 @@ namespace UvfLib.Vault.VaultHelpers
         private readonly Cryptor _cryptor;
         private readonly Stream _file;
         private readonly FileChangeTiming _timing;
-        private readonly FileHeader? _knownHeader;
 
         // What the last look saw: header and last block.
         private readonly byte[] _seen = new byte[BlockLayout.FileHeaderSize + s_layout.CiphertextSize];
         private int _seenLength;
         private long _fileLength;
 
-        private UvfFileOpener(Cryptor cryptor, Stream file, FileChangeTiming timing, FileHeader? knownHeader)
+        private UvfFileOpener(Cryptor cryptor, Stream file, FileChangeTiming timing)
         {
             _cryptor = cryptor;
             _file = file;
             _timing = timing;
-            _knownHeader = knownHeader;
         }
 
         /// <summary>Opens the file and leaves the cleartext of its last block in <paramref name="lastBlock"/>.</summary>
         /// <exception cref="CryptoException">The file is truncated or damaged.</exception>
         public static OpenedUvfFile Open(Cryptor cryptor, Stream file, FileChangeTiming timing, byte[] lastBlock) =>
-            new UvfFileOpener(cryptor, file, timing, null).Open(lastBlock);
+            new UvfFileOpener(cryptor, file, timing).Open(lastBlock);
 
-        /// <summary>
-        /// Opens the file. If <paramref name="knownHeader"/> is given, it is used instead of the one in the file; it is
-        /// disposed if the file is rejected.
-        /// </summary>
+        /// <summary>Opens the file.</summary>
         /// <exception cref="CryptoException">The file is truncated or damaged.</exception>
-        public static OpenedUvfFile Open(Cryptor cryptor, Stream file, FileChangeTiming timing, FileHeader? knownHeader = null)
+        public static OpenedUvfFile Open(Cryptor cryptor, Stream file, FileChangeTiming timing)
         {
             byte[] lastBlock = ArrayPool<byte>.Shared.Rent(s_layout.CleartextSize);
             try
             {
-                return new UvfFileOpener(cryptor, file, timing, knownHeader).Open(lastBlock);
-            }
-            catch
-            {
-                knownHeader?.Dispose();
-                throw;
+                return new UvfFileOpener(cryptor, file, timing).Open(lastBlock);
             }
             finally
             {
@@ -110,14 +100,14 @@ namespace UvfLib.Vault.VaultHelpers
                 throw new InvalidCiphertextException("Input stream ended before header could be fully read.");
             }
 
-            FileHeader header = _knownHeader ?? _cryptor.FileHeaderCryptor().DecryptHeader(_seen.AsMemory(0, BlockLayout.FileHeaderSize));
+            FileHeader header = _cryptor.FileHeaderCryptor().DecryptHeader(_seen.AsMemory(0, BlockLayout.FileHeaderSize));
             try
             {
                 long length = s_layout.CleartextLength(_fileLength);
                 AuthenticateLastBlock(header, length, lastBlock);
                 return new OpenedUvfFile(header, length);
             }
-            catch when (_knownHeader == null)
+            catch
             {
                 header.Dispose();
                 throw;

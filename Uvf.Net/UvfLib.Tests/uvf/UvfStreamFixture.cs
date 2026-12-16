@@ -1,4 +1,3 @@
-using System.Text;
 using UvfLib.Vault;
 
 namespace UvfLib.Tests.Uvf;
@@ -15,10 +14,7 @@ internal sealed class UvfStreamFixture : IDisposable
     public UvfStreamFixture()
     {
         Directory.CreateDirectory(_directory);
-        string vaultFile = Path.Combine(_directory, "vault.uvf");
-        byte[] password = Encoding.UTF8.GetBytes("eof-pass-123");
-        VaultHandler.CreateNewUvfVault(vaultFile, password, encryptFilenames: true);
-        Vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(vaultFile), password);
+        Vault = VaultFiles.NewHandler();
     }
 
     public VaultHandler Vault { get; }
@@ -27,7 +23,7 @@ internal sealed class UvfStreamFixture : IDisposable
 
     /// <summary>The sequential or the random-write encrypting stream over <paramref name="output"/>, which stays open.</summary>
     public Stream OpenWriter(Stream output, bool randomWrite) => randomWrite
-        ? Vault.GetRandomWriteEncryptingStream(output, existingHeader: null, leaveOpen: true)
+        ? Vault.GetRandomWriteEncryptingStream(output, leaveOpen: true)
         : Vault.GetEncryptingStream(output, leaveOpen: true);
 
     public byte[] Encrypt(byte[] cleartext, bool randomWrite = false)

@@ -35,8 +35,8 @@ namespace UvfLib.Tests.integration
                     storage = RecordingStorageProxy.Wrap(storage, out recorder);
                 }
 
-                using VaultManager manager = await VaultManager.CreateMultiUserUvfVaultAsync(
-                    storage, "turns-pass-123".ToCharArray(), VaultManager.StorageRoot, encryptFilenames: true, kdfParams: null, ownsStorage: true);
+                using VaultManager manager = await VaultManager.CreateUvfVaultAsync(
+                    storage, "turns-pass-123".ToCharArray(), VaultManager.StorageRoot, ownsStorage: true);
                 for (int seed = 0; seed < Seeds; seed++)
                 {
                     await new Game(manager, recorder, seed).PlayAsync();

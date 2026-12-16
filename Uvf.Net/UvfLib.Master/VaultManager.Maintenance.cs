@@ -1,15 +1,8 @@
 using StorageLib.Abstractions;
 using StorageLib.Streaming;
 using UvfLib.Master.Decorators;
-using UvfLib.Master.PathTranslators;
 using UvfLib.Vault;
 using System.Text;
-using System.Security;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Buffers.Binary;
-using UvfLib.Core.Jwe;
-using UvfLib.Core.Api;
 
 namespace UvfLib.Master
 {
@@ -252,71 +245,6 @@ namespace UvfLib.Master
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(oldPasswordBytes);
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(newPasswordBytes);
             }
-        }
-        
-        /// <summary>
-        /// Changes the admin password for a UVF vault.
-        /// </summary>
-        /// <param name="vaultPath">Path to the vault</param>
-        /// <param name="oldAdminPassword">Current admin password (char[])</param>
-        /// <param name="newAdminPassword">New admin password (char[])</param>
-        public static async Task ChangeUvfAdminPasswordAsync(string vaultPath, char[] oldAdminPassword, char[] newAdminPassword)
-        {
-            if (string.IsNullOrEmpty(vaultPath)) throw new ArgumentNullException(nameof(vaultPath));
-            if (oldAdminPassword == null) throw new ArgumentNullException(nameof(oldAdminPassword));
-            if (newAdminPassword == null) throw new ArgumentNullException(nameof(newAdminPassword));
-
-                string vaultFilePath = Path.Combine(vaultPath, "vault.uvf");
-
-                if (!File.Exists(vaultFilePath))
-                {
-                throw new FileNotFoundException($"UVF vault file not found at: {vaultFilePath}");
-            }
-
-            // Read existing vault content
-            byte[] existingVaultContent = await File.ReadAllBytesAsync(vaultFilePath);
-            string jweString = System.Text.Encoding.UTF8.GetString(existingVaultContent);
-
-            // Load current payload with old admin password
-            var payload = UvfLib.Core.Jwe.MultiUserJweVaultManager.LoadMultiUserVault(jweString, oldAdminPassword, "admin");
-
-            // Get current users (excluding admin)
-            var currentUsers = UvfLib.Core.Jwe.MultiUserJweVaultManager.GetVaultUsers(jweString, oldAdminPassword);
-            var userCredentials = new Dictionary<string, char[]>();
-
-            // Note: We can only change admin password, not other user passwords
-            // Other users will need to change their own passwords separately
-
-            // Create new vault with updated admin password
-            string updatedJweString = UvfLib.Core.Jwe.MultiUserJweVaultManager.CreateMultiUserVault(
-                payload, 
-                userCredentials, 
-                newAdminPassword,
-                KeyDerivationParameters.Default().ToInternal()
-            );
-
-            // Write updated vault content
-            byte[] updatedVaultContent = System.Text.Encoding.UTF8.GetBytes(updatedJweString);
-            await File.WriteAllBytesAsync(vaultFilePath, updatedVaultContent);
-        }
-
-        /// <summary>
-        /// Changes the password for a specific user in a UVF vault.
-        /// </summary>
-        /// <param name="vaultPath">Path to the vault</param>
-        /// <param name="adminPassword">Admin password (char[])</param>
-        /// <param name="userId">User ID whose password to change</param>
-        /// <param name="newUserPassword">New password for the user (char[])</param>
-        public static async Task ChangeUvfUserPasswordAsync(string vaultPath, char[] adminPassword, string userId, char[] newUserPassword)
-        {
-            if (string.IsNullOrEmpty(vaultPath)) throw new ArgumentNullException(nameof(vaultPath));
-            if (adminPassword == null) throw new ArgumentNullException(nameof(adminPassword));
-            if (string.IsNullOrEmpty(userId)) throw new ArgumentNullException(nameof(userId));
-            if (newUserPassword == null) throw new ArgumentNullException(nameof(newUserPassword));
-
-            // Remove user and re-add with new password
-            await RemoveUserFromVaultAsync(vaultPath, adminPassword, userId);
-            await AddUserToVaultAsync(vaultPath, adminPassword, userId, newUserPassword);
         }
 
         #endregion

@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
+using UvfLib.Tests.Uvf;
 using UvfLib.Vault;
 using UvfLib.Core.Api;
 
@@ -11,16 +12,13 @@ namespace UvfLib.Tests.ChunkAware
     [TestClass]
     public class UvfRandomWriteTests
     {
-        private const string TestPassword = "TestPassword123!";
         private string _tempDirectory = null!;
-        private string _vaultPath = null!;
 
         [TestInitialize]
         public void Setup()
         {
             _tempDirectory = Path.Combine(Path.GetTempPath(), "UvfRandomWriteTests", Guid.NewGuid().ToString());
             Directory.CreateDirectory(_tempDirectory);
-            _vaultPath = Path.Combine(_tempDirectory, "test.uvf");
         }
 
         [TestCleanup]
@@ -44,12 +42,9 @@ namespace UvfLib.Tests.ChunkAware
         {
             // Arrange: Create 100KB test data (should span 4 chunks: 32KB + 32KB + 32KB + 4KB)
             var testData = CreateTestData(100 * 1024); // 100KB
-            var passwordBytes = Encoding.UTF8.GetBytes(TestPassword);
 
             // Act: Create vault and write file
-            VaultHandler.CreateNewUvfVault(_vaultPath, passwordBytes, encryptFilenames: true);
-            
-            using var vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(_vaultPath), passwordBytes);
+            using var vault = VaultFiles.NewHandler();
             var testFilePath = Path.Combine(_tempDirectory, "encrypted_test_file.uvf");
             
             // Write the 100KB file
@@ -87,10 +82,7 @@ namespace UvfLib.Tests.ChunkAware
         public async Task RandomWrite_WithinSingleChunk_ShouldSucceed()
         {
             // Arrange
-            var passwordBytes = Encoding.UTF8.GetBytes(TestPassword);
-            VaultHandler.CreateNewUvfVault(_vaultPath, passwordBytes);
-            
-            using var vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(_vaultPath), passwordBytes);
+            using var vault = VaultFiles.NewHandler();
             var testFilePath = Path.Combine(_tempDirectory, "random_write_test.uvf");
 
             var initialData = Encoding.UTF8.GetBytes("Hello World! This is a test file for random writes.");
@@ -126,10 +118,7 @@ namespace UvfLib.Tests.ChunkAware
         public async Task RandomWrite_AcrossTwoChunks_ShouldSucceed()
         {
             // Arrange: Test data that spans across chunk boundary
-            var passwordBytes = Encoding.UTF8.GetBytes(TestPassword);
-            VaultHandler.CreateNewUvfVault(_vaultPath, passwordBytes);
-            
-            using var vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(_vaultPath), passwordBytes);
+            using var vault = VaultFiles.NewHandler();
             var testFilePath = Path.Combine(_tempDirectory, "cross_chunk_test.uvf");
 
             // Create initial data that fills first chunk and starts second
@@ -175,10 +164,7 @@ namespace UvfLib.Tests.ChunkAware
         public async Task RandomWrite_AcrossThreeChunks_ShouldSucceed()
         {
             // Arrange: Test data that spans three chunks (66KB)
-            var passwordBytes = Encoding.UTF8.GetBytes(TestPassword);
-            VaultHandler.CreateNewUvfVault(_vaultPath, passwordBytes);
-            
-            using var vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(_vaultPath), passwordBytes);
+            using var vault = VaultFiles.NewHandler();
             var testFilePath = Path.Combine(_tempDirectory, "three_chunk_test.uvf");
 
             var chunkSize = 32 * 1024;
@@ -223,10 +209,7 @@ namespace UvfLib.Tests.ChunkAware
         public async Task MultipleRandomWrites_SameChunk_ShouldSucceed()
         {
             // Arrange
-            var passwordBytes = Encoding.UTF8.GetBytes(TestPassword);
-            VaultHandler.CreateNewUvfVault(_vaultPath, passwordBytes);
-            
-            using var vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(_vaultPath), passwordBytes);
+            using var vault = VaultFiles.NewHandler();
             var testFilePath = Path.Combine(_tempDirectory, "multiple_writes_test.uvf");
 
             var initialData = CreateTestData(1024); // 1KB
@@ -276,10 +259,7 @@ namespace UvfLib.Tests.ChunkAware
         public void ChunkAwareStream_SeekAndPosition_ShouldWork()
         {
             // Arrange
-            var passwordBytes = Encoding.UTF8.GetBytes(TestPassword);
-            VaultHandler.CreateNewUvfVault(_vaultPath, passwordBytes);
-            
-            using var vault = VaultHandler.LoadUvfVault(File.ReadAllBytes(_vaultPath), passwordBytes);
+            using var vault = VaultFiles.NewHandler();
             var testFilePath = Path.Combine(_tempDirectory, "seek_test.uvf");
 
             // Act & Assert: Test seeking functionality

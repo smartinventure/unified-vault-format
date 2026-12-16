@@ -18,15 +18,13 @@ namespace UvfLib.Master.PathTranslators
         private readonly VaultHandler _vault;
         private readonly IStorage _underlyingStorage;
         private readonly string _vaultBasePath;
-        private readonly bool _encryptFilenames;
         private bool _disposed;
 
-        public UvfPathTranslator(VaultHandler vault, IStorage underlyingStorage, string vaultBasePath, bool encryptFilenames = true)
+        public UvfPathTranslator(VaultHandler vault, IStorage underlyingStorage, string vaultBasePath)
         {
             _vault = vault ?? throw new ArgumentNullException(nameof(vault));
             _underlyingStorage = underlyingStorage ?? throw new ArgumentNullException(nameof(underlyingStorage));
             _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
-            _encryptFilenames = encryptFilenames;
             
             if (_vault.IsCryptomatorV8())
             {
@@ -37,7 +35,7 @@ namespace UvfLib.Master.PathTranslators
         #region IVaultPathTranslator Properties
 
         public UvfLib.Master.Abstractions.VaultFormat Format => UvfLib.Master.Abstractions.VaultFormat.UVF;
-        public bool IsEncryptionEnabled => _encryptFilenames;
+        public bool IsEncryptionEnabled => true;
         public string BaseStoragePath => _vaultBasePath;
 
         #endregion
@@ -56,40 +54,9 @@ namespace UvfLib.Master.PathTranslators
                 {
                     StoragePath = _vaultBasePath,
                     ContentDirectoryPath = _vaultBasePath,
-                    IsEncrypted = _encryptFilenames,
+                    IsEncrypted = true,
                     RequiresDirectoryCreation = false
                 };
-            }
-
-            if (!_encryptFilenames)
-            {
-                // Simple mode: just use path directly with .uvf extension for files
-                string physicalPath = PathNormalizer.VirtualToPhysicalPath(virtualPath);
-                
-                if (IsDirectory(virtualPath))
-                {
-                    string simpleDirPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, physicalPath);
-                    return new VaultPathResult
-                    {
-                        StoragePath = simpleDirPath,
-                        ContentDirectoryPath = simpleDirPath,
-                        IsEncrypted = false,
-                        RequiresDirectoryCreation = false
-                    };
-                }
-                else
-                {
-                    string simpleFilePath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, physicalPath + GetEncryptedFileExtension());
-                    
-                    return new VaultPathResult
-                    {
-                        StoragePath = simpleFilePath,
-                        ContentDirectoryPath = Path.GetDirectoryName(simpleFilePath) ?? _vaultBasePath,
-                        EncryptedFilename = Path.GetFileName(simpleFilePath),
-                        IsEncrypted = false,
-                        RequiresDirectoryCreation = false
-                    };
-                }
             }
 
             // Encrypted mode: implement full UVF encrypted path translation
@@ -268,4 +235,4 @@ namespace UvfLib.Master.PathTranslators
 
         #endregion
     }
-} 
+} 

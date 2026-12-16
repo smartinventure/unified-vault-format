@@ -53,22 +53,19 @@ namespace UvfLib.Master.Common
         /// replaced: the content is written next to it and then moved.
         /// </summary>
         /// <exception cref="IOException">The file exists, or the storage failed.</exception>
-        public static async Task WriteNewAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default)
-        {
-            string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
-            try
-            {
-                await WriteAsync(storage, temporaryPath, content, cancellationToken).ConfigureAwait(false);
-                await storage.MoveAsync(temporaryPath, path, overwrite: false, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await TryDeleteAsync(storage, temporaryPath).ConfigureAwait(false);
-                throw;
-            }
-        }
+        public static Task WriteNewAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default) =>
+            WriteNewAsync(storage, path, content, WriteAsync, cancellationToken);
 
-        private static async Task TryDeleteAsync(IStorage storage, string path)
+        /// <summary>
+        /// Like <see cref="WriteNewAsync(IStorage, string, byte[], CancellationToken)"/>, but the content is on the
+        /// physical disk before the file appears.
+        /// </summary>
+        /// <exception cref="IOException">The file exists, or the storage failed.</exception>
+        public static Task WriteNewToDiskAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default) =>
+            WriteNewAsync(storage, path, content, WriteToDiskAsync, cancellationToken);
+
+        /// <summary>Deletes a file if that is possible.</summary>
+        public static async Task TryDeleteAsync(IStorage storage, string path)
         {
             try
             {
@@ -77,6 +74,22 @@ namespace UvfLib.Master.Common
             catch (Exception)
             {
                 // The caller reports why the write failed. A temporary file that stays behind is never read.
+            }
+        }
+
+        private static async Task WriteNewAsync(
+            IStorage storage, string path, byte[] content, Func<IStorage, string, byte[], CancellationToken, Task> write, CancellationToken cancellationToken)
+        {
+            string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await write(storage, temporaryPath, content, cancellationToken).ConfigureAwait(false);
+                await storage.MoveAsync(temporaryPath, path, overwrite: false, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await TryDeleteAsync(storage, temporaryPath).ConfigureAwait(false);
+                throw;
             }
         }
 

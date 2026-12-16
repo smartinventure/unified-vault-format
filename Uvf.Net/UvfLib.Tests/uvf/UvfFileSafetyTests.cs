@@ -142,7 +142,7 @@ public class UvfFileSafetyTests
 
         Assert.AreEqual(s_fixture.Vault.CalculateExpectedEncryptedSize(length), encrypted.Length);
         Assert.AreEqual(target, s_fixture.Vault.DecryptSymlinkTarget(encrypted));
-        Assert.ThrowsException<CryptoException>(() => s_fixture.Vault.DecryptSymlinkTarget(encrypted[..HeaderSize]));
+        Assert.ThrowsException<InvalidCiphertextException>(() => s_fixture.Vault.DecryptSymlinkTarget(encrypted[..HeaderSize]));
     }
 
     [TestMethod]

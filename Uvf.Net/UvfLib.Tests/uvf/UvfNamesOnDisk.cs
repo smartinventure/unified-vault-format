@@ -1,8 +1,7 @@
-using System.Text;
-using System.Text.Json;
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
 using UvfLib.Core.Jwe;
+using UvfLib.Core.V3;
 using UvfLib.Master.Decorators;
 using UvfLib.Vault;
 
@@ -33,15 +32,14 @@ internal sealed class UvfNamesOnDisk : IAsyncDisposable
     {
         string directory = Path.Combine(Path.GetTempPath(), $"uvf-names-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
-        byte[] password = Encoding.UTF8.GetBytes("names-pass-123");
-        byte[] vaultFile = VaultHandler.CreateNewUvfVaultFileContent(password);
-        UvfMasterkeyPayload payload = MultiUserJweVaultManager.LoadSingleUserVault(Encoding.UTF8.GetString(vaultFile), password);
+        using UvfVaultFile vaultFile = VaultFiles.Create();
+        UvfPayload payload = vaultFile.Payload;
 
         var vault = new UvfNamesOnDisk(
             directory,
             await UvfLib.Master.StorageFactory.CreateInitializedLocalStorageAsync(directory),
-            VaultHandler.LoadUvfVault(vaultFile, password),
-            UVFMasterkey.FromDecryptedPayload(JsonSerializer.Serialize(payload)));
+            VaultHandler.LoadUvfVault(payload, payload.SpecVersion),
+            new UVFMasterkeyImpl(payload, payload.SpecVersion));
         await vault.Storage.CreateDirectoryAsync("/");
         return vault;
     }

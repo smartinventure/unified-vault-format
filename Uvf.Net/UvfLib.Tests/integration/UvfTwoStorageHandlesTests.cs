@@ -100,8 +100,8 @@ namespace UvfLib.Tests.integration
                 storage = RecordingStorageProxy.Wrap(storage, out _);
             }
 
-            return await VaultManager.CreateMultiUserUvfVaultAsync(
-                storage, "two-handles-pass-1".ToCharArray(), VaultManager.StorageRoot, encryptFilenames: true, kdfParams: null, ownsStorage: true);
+            return await VaultManager.CreateUvfVaultAsync(
+                storage, "two-handles-pass-1".ToCharArray(), VaultManager.StorageRoot, ownsStorage: true);
         }
 
         private static async Task WriteWithOtherHandleAsync(IStorage vault, byte[] content)

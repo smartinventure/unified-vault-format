@@ -37,6 +37,8 @@ namespace UvfLib.Core.Api
         /// </summary>
         /// <param name="ciphertextHeader">The encrypted header</param>
         /// <returns>The decrypted header</returns>
+        /// <exception cref="InvalidCiphertextException">If the spec version or the seed of the header is unknown (UVF only)</exception>
+        /// <exception cref="ArgumentException">If the header has the wrong size or does not start like one of this format</exception>
         /// <exception cref="AuthenticationFailedException">If the header's authenticity cannot be verified</exception>
         FileHeader DecryptHeader(ReadOnlyMemory<byte> ciphertextHeader);
     }

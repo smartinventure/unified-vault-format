@@ -22,7 +22,6 @@ namespace UvfLib.Master.Decorators
     {
         private readonly UvfPathTranslator _uvfTranslator;
         private readonly Microsoft.Extensions.Logging.ILogger? _logger;
-        private readonly bool _encryptFilenames;
         private readonly UvfEntryInspector _inspector;
 
         // Looking for an existing entry and creating the new one belong together.
@@ -31,11 +30,10 @@ namespace UvfLib.Master.Decorators
         public UvfStorageDecorator(
             IStorage underlyingStorage, 
             VaultHandler vault, 
-            bool encryptFilenames = true,  // UVF encrypts filenames by default for security
             string? vaultBasePath = null,
             ILogger? logger = null)
             : base(underlyingStorage, vault, 
-                   new UvfPathTranslator(vault, underlyingStorage, vaultBasePath ?? underlyingStorage.BaseFolderOrContainer, encryptFilenames),
+                   new UvfPathTranslator(vault, underlyingStorage, vaultBasePath ?? underlyingStorage.BaseFolderOrContainer),
                    vaultBasePath ?? underlyingStorage.BaseFolderOrContainer)
         {
             // Validate that this is for UVF format (not Cryptomator)
@@ -46,7 +44,6 @@ namespace UvfLib.Master.Decorators
             
             _uvfTranslator = (UvfPathTranslator)_pathTranslator;
             _logger = logger;
-            _encryptFilenames = encryptFilenames;
             _inspector = new UvfEntryInspector(underlyingStorage, vault);
         }
 
@@ -173,12 +170,6 @@ namespace UvfLib.Master.Decorators
                 throw new DirectoryNotFoundException(ex.Message, ex);
             }
 
-            if (!_encryptFilenames)
-            {
-                var pathResult = await _uvfTranslator.TranslateToStoragePathAsync(normalized).ConfigureAwait(false);
-                return new UvfEntryLocation(pathResult.StoragePath, referenceFolder);
-            }
-
             string fileName = _uvfTranslator.GetStoredName(normalized, Path.GetFileName(referenceFolder));
             return new UvfEntryLocation(Path.Combine(Path.GetDirectoryName(referenceFolder)!, fileName), referenceFolder);
         }
@@ -261,52 +252,34 @@ namespace UvfLib.Master.Decorators
                     return await _underlyingStorage.DirectoryExistsAsync(rootDirectory, cancellationToken);
                 }
 
-                if (_encryptFilenames)
+                // Encrypted mode: use path translator and check reference directory structure
+                var pathResult = await _uvfTranslator.TranslateToStoragePathAsync(directoryPath);
+                string referenceDirectory = pathResult.StoragePath;
+                
+                // Check if reference directory exists
+                if (!await _underlyingStorage.DirectoryExistsAsync(referenceDirectory, cancellationToken))
                 {
-                    // Encrypted mode: use path translator and check reference directory structure
-                    var pathResult = await _uvfTranslator.TranslateToStoragePathAsync(directoryPath);
-                    string referenceDirectory = pathResult.StoragePath;
-                    
-                    // Check if reference directory exists
-                    if (!await _underlyingStorage.DirectoryExistsAsync(referenceDirectory, cancellationToken))
-                    {
-                        return false;
-                    }
-                    
-                    // Check if dir.uvf file exists in the reference directory
-                    string dirUvfPath = Path.Combine(referenceDirectory, _vault.GetDirectoryMetadataFilename());
-                    if (!await _underlyingStorage.FileExistsAsync(dirUvfPath, cancellationToken))
-                    {
-                        return false;
-                    }
-                    
-                    // Optionally verify that the content directory also exists
-                    try
-                    {
-                        var directoryMetadata = await LoadDirectoryMetadataFromDirUvfAsync(referenceDirectory, cancellationToken);
-                        string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(directoryMetadata));
-                        return await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken);
-                    }
-                    catch
-                    {
-                        // If we can't load the directory metadata, the directory is invalid
-                        return false;
-                    }
+                    return false;
                 }
-                else
+                
+                // Check if dir.uvf file exists in the reference directory
+                string dirUvfPath = Path.Combine(referenceDirectory, _vault.GetDirectoryMetadataFilename());
+                if (!await _underlyingStorage.FileExistsAsync(dirUvfPath, cancellationToken))
                 {
-                    // Simple mode: directories exist directly in the vault content structure
-                    try
-                    {
-                        var directoryMetadata = await GetDirectoryMetadataAsync(directoryPath);
-                        string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(directoryMetadata));
-                        return await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken);
-                    }
-                    catch
-                    {
-                        // If we can't get directory metadata, the directory doesn't exist
-                        return false;
-                    }
+                    return false;
+                }
+                
+                // Optionally verify that the content directory also exists
+                try
+                {
+                    var directoryMetadata = await LoadDirectoryMetadataFromDirUvfAsync(referenceDirectory, cancellationToken);
+                    string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(directoryMetadata));
+                    return await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken);
+                }
+                catch
+                {
+                    // If we can't load the directory metadata, the directory is invalid
+                    return false;
                 }
             }
             catch (Exception ex)
@@ -423,9 +396,7 @@ namespace UvfLib.Master.Decorators
             string name = Path.GetFileName(normalized);
 
             // The length of an encrypted name does not depend on the directory.
-            string stored = _encryptFilenames
-                ? _uvfTranslator.GetStoredName(normalized, _vault.EncryptFilename(name, _vault.GetRootDirectoryMetadata()))
-                : name + _uvfTranslator.GetEncryptedFileExtension();
+            string stored = _uvfTranslator.GetStoredName(normalized, _vault.EncryptFilename(name, _vault.GetRootDirectoryMetadata()));
             if (!UvfEntryLocation.IsStorableName(stored))
             {
                 throw new PathTooLongException("The encrypted name is too long for a file.");
@@ -666,7 +637,7 @@ namespace UvfLib.Master.Decorators
             string parentPath = GetParentPath(normalized);
             string name = Path.GetFileName(normalized);
             var parentMetadata = await GetDirectoryMetadataAsync(parentPath);
-            string referenceName = _encryptFilenames ? _vault.EncryptFilename(name, parentMetadata) : name;
+            string referenceName = _vault.EncryptFilename(name, parentMetadata);
             string parentContentDirectory = parentPath == "/"
                 ? Path.Combine(_vaultBasePath, _vault.GetRootDirectoryPath())
                 : Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(parentMetadata));
@@ -684,171 +655,95 @@ namespace UvfLib.Master.Decorators
             try
             {
                 realPath = UvfName.Normalize(realPath ?? string.Empty);
-                if (_encryptFilenames)
+                // Complex encrypted mode: use directory metadata system
+                var directoryMetadata = await GetDirectoryMetadataAsync(realPath);
+                string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(directoryMetadata));
+                
+                if (await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken))
                 {
-                    // Complex encrypted mode: use directory metadata system
-                    var directoryMetadata = await GetDirectoryMetadataAsync(realPath);
-                    string contentDirectory = Path.Combine(_vaultBasePath, _vault.GetDirectoryPath(directoryMetadata));
+                    var allContentItems = await _underlyingStorage.ReadDirAsync(contentDirectory, true, cancellationToken);
                     
-                    if (await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken))
+                    // Process subdirectories and files using encrypted approach
+                    foreach (var item in allContentItems)
                     {
-                        var allContentItems = await _underlyingStorage.ReadDirAsync(contentDirectory, true, cancellationToken);
-                        
-                        // Process subdirectories and files using encrypted approach
-                        foreach (var item in allContentItems)
+                        // Skip the dir.uvf metadata file itself
+                        if (item.Filename.Equals(_vault.GetDirectoryMetadataFilename(), StringComparison.OrdinalIgnoreCase))
                         {
-                            // Skip the dir.uvf metadata file itself
-                            if (item.Filename.Equals(_vault.GetDirectoryMetadataFilename(), StringComparison.OrdinalIgnoreCase))
-                            {
-                                continue;
-                            }
-                            
-                            if (item.IsDirectory)
-                            {
-                                // This is a subdirectory reference - decrypt the directory name
-                                try
-                                {
-                                    string decryptedDirName = _vault.DecryptFilename(item.Filename, directoryMetadata);
-                                    string virtualDirPath = string.IsNullOrEmpty(realPath) || realPath == "/" 
-                                        ? $"/{decryptedDirName}" 
-                                        : $"{realPath}/{decryptedDirName}";
-                                    
-                                    // Check if this directory contains symlink.uvf (making it a symlink)
-                                    string symlinkUvfPath = Path.Combine(item.RealPath ?? item.Filename, _vault.GetSymlinkMetadataFilename());
-                                    bool isSymlink = await _underlyingStorage.FileExistsAsync(symlinkUvfPath, cancellationToken);
-                                    
-                                    var dirObject = new FileObject(virtualDirPath)
-                                    {
-                                        IsDirectory = !isSymlink, // If it's a symlink, it's not a directory
-                                        Filename = decryptedDirName,
-                                        RealPath = virtualDirPath,
-                                        VirtualPath = virtualDirPath,
-                                        Size = 0,
-                                        CreationTime = item.CreationTime,
-                                        LastModified = item.LastModified,
-                                        LastAccessTime = item.LastAccessTime,
-                                        SC = this
-                                    };
-                                    
-                                    // Note: FileObject doesn't have Properties collection, so symlink metadata
-                                    // needs to be determined by calling IsSymlinkAsync() when needed
-                                    if (isSymlink)
-                                    {
-                                        _logger?.LogDebug("Detected symlink in directory listing: {CiphertextName}", item.Filename);
-                                    }
-                                    
-                                    fileObjects.Add(dirObject);
-                                }
-                                catch (Exception ex) when (ex is not OperationCanceledException)
-                                {
-                                    LogSkippedEntry(item.Filename, ex);
-                                }
-                            }
-                            else
-                            {
-                                // This is an encrypted file - decrypt the filename
-                                // Files in UVF have .uvf extension, but directories can also have .uvf extensions
-                                // We need to check if this is actually a file or a directory reference
-                                try
-                                {
-                                    string decryptedFileName = _vault.DecryptFilename(item.Filename, directoryMetadata);
-                                    string virtualFilePath = string.IsNullOrEmpty(realPath) || realPath == "/" 
-                                        ? $"/{decryptedFileName}" 
-                                        : $"{realPath}/{decryptedFileName}";
-                                    
-                                    var fileObject = new FileObject(virtualFilePath)
-                                    {
-                                        IsDirectory = false,
-                                        Filename = decryptedFileName,
-                                        RealPath = virtualFilePath,
-                                        VirtualPath = virtualFilePath,
-                                        Size = _vault.CalculateExpectedDecryptedSize(item.Size),
-                                        CreationTime = item.CreationTime,
-                                        LastModified = item.LastModified,
-                                        LastAccessTime = item.LastAccessTime,
-                                        SC = this
-                                    };
-                                    
-                                    fileObjects.Add(fileObject);
-                                }
-                                catch (Exception ex) when (ex is not OperationCanceledException)
-                                {
-                                    LogSkippedEntry(item.Filename, ex);
-                                }
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    // Simple mode: files are stored directly with .uvf extensions
-                    string physicalPath = string.IsNullOrEmpty(realPath) || realPath == "/" 
-                        ? _vaultBasePath 
-                        : Path.Combine(_vaultBasePath, realPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
-                    
-                    if (await _underlyingStorage.DirectoryExistsAsync(physicalPath, cancellationToken))
-                    {
-                        var allItems = await _underlyingStorage.ReadDirAsync(physicalPath, true, cancellationToken);
-                        
-                        // Process subdirectories (these are normal directories)
-                        var dirs = allItems.Where(item => item.IsDirectory && 
-                            !item.Filename.Equals("d", StringComparison.OrdinalIgnoreCase) && // Skip UVF internal directory
-                            !item.Filename.EndsWith(".uvf", StringComparison.OrdinalIgnoreCase)); // Skip .uvf files
-                        
-                        foreach (var dir in dirs)
-                        {
-                            string dirName = dir.Filename;
-                            string virtualPath = string.IsNullOrEmpty(realPath) || realPath == "/" 
-                                ? $"/{dirName}" 
-                                : $"{realPath}/{dirName}";
-                            
-                            // Check if this directory contains symlink.uvf (making it a symlink)
-                            string symlinkUvfPath = Path.Combine(dir.RealPath ?? Path.Combine(physicalPath, dir.Filename), _vault.GetSymlinkMetadataFilename());
-                            bool isSymlink = await _underlyingStorage.FileExistsAsync(symlinkUvfPath, cancellationToken);
-                            
-                            var dirObject = new FileObject(virtualPath)
-                            {
-                                IsDirectory = !isSymlink, // If it's a symlink, it's not a directory
-                                Filename = dirName,
-                                RealPath = virtualPath,
-                                VirtualPath = virtualPath,
-                                Size = 0,
-                                CreationTime = dir.CreationTime,
-                                LastModified = dir.LastModified,
-                                LastAccessTime = dir.LastAccessTime,
-                                SC = this
-                            };
-                            
-                            fileObjects.Add(dirObject);
+                            continue;
                         }
                         
-                        // Process files (these have .uvf extensions)
-                        var files = allItems.Where(item => !item.IsDirectory && 
-                            item.Filename.EndsWith(".uvf", StringComparison.OrdinalIgnoreCase) &&
-                            !item.Filename.Equals("vault.uvf", StringComparison.OrdinalIgnoreCase)); // Skip vault file
-                        
-                        foreach (var file in files)
+                        if (item.IsDirectory)
                         {
-                            string encryptedFileName = file.Filename;
-                            string decryptedFileName = encryptedFileName.Substring(0, encryptedFileName.Length - 4); // Remove .uvf extension
-                            string virtualPath = string.IsNullOrEmpty(realPath) || realPath == "/" 
-                                ? $"/{decryptedFileName}" 
-                                : $"{realPath}/{decryptedFileName}";
-                            
-                            var fileObject = new FileObject(virtualPath)
+                            // This is a subdirectory reference - decrypt the directory name
+                            try
                             {
-                                IsDirectory = false,
-                                Filename = decryptedFileName,
-                                RealPath = virtualPath,
-                                VirtualPath = virtualPath,
-                                Size = _vault.CalculateExpectedDecryptedSize(file.Size), // Calculate decrypted size
-                                CreationTime = file.CreationTime,
-                                LastModified = file.LastModified,
-                                LastAccessTime = file.LastAccessTime,
-                                SC = this
-                            };
-                            
-                            fileObjects.Add(fileObject);
+                                string decryptedDirName = _vault.DecryptFilename(item.Filename, directoryMetadata);
+                                string virtualDirPath = string.IsNullOrEmpty(realPath) || realPath == "/" 
+                                    ? $"/{decryptedDirName}" 
+                                    : $"{realPath}/{decryptedDirName}";
+                                
+                                // Check if this directory contains symlink.uvf (making it a symlink)
+                                string symlinkUvfPath = Path.Combine(item.RealPath ?? item.Filename, _vault.GetSymlinkMetadataFilename());
+                                bool isSymlink = await _underlyingStorage.FileExistsAsync(symlinkUvfPath, cancellationToken);
+                                
+                                var dirObject = new FileObject(virtualDirPath)
+                                {
+                                    IsDirectory = !isSymlink, // If it's a symlink, it's not a directory
+                                    Filename = decryptedDirName,
+                                    RealPath = virtualDirPath,
+                                    VirtualPath = virtualDirPath,
+                                    Size = 0,
+                                    CreationTime = item.CreationTime,
+                                    LastModified = item.LastModified,
+                                    LastAccessTime = item.LastAccessTime,
+                                    SC = this
+                                };
+                                
+                                // Note: FileObject doesn't have Properties collection, so symlink metadata
+                                // needs to be determined by calling IsSymlinkAsync() when needed
+                                if (isSymlink)
+                                {
+                                    _logger?.LogDebug("Detected symlink in directory listing: {CiphertextName}", item.Filename);
+                                }
+                                
+                                fileObjects.Add(dirObject);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                LogSkippedEntry(item.Filename, ex);
+                            }
+                        }
+                        else
+                        {
+                            // This is an encrypted file - decrypt the filename
+                            // Files in UVF have .uvf extension, but directories can also have .uvf extensions
+                            // We need to check if this is actually a file or a directory reference
+                            try
+                            {
+                                string decryptedFileName = _vault.DecryptFilename(item.Filename, directoryMetadata);
+                                string virtualFilePath = string.IsNullOrEmpty(realPath) || realPath == "/" 
+                                    ? $"/{decryptedFileName}" 
+                                    : $"{realPath}/{decryptedFileName}";
+                                
+                                var fileObject = new FileObject(virtualFilePath)
+                                {
+                                    IsDirectory = false,
+                                    Filename = decryptedFileName,
+                                    RealPath = virtualFilePath,
+                                    VirtualPath = virtualFilePath,
+                                    Size = _vault.CalculateExpectedDecryptedSize(item.Size),
+                                    CreationTime = item.CreationTime,
+                                    LastModified = item.LastModified,
+                                    LastAccessTime = item.LastAccessTime,
+                                    SC = this
+                                };
+                                
+                                fileObjects.Add(fileObject);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                LogSkippedEntry(item.Filename, ex);
+                            }
                         }
                     }
                 }
@@ -888,17 +783,8 @@ namespace UvfLib.Master.Decorators
             
             foreach (string pathPart in pathParts)
             {
-                string encryptedDirName;
-                if (_encryptFilenames)
-                {
-                    // Encrypt the directory name using current metadata
-                    encryptedDirName = _vault.EncryptFilename(pathPart, currentMetadata);
-                }
-                else
-                {
-                    // Simple mode: directory names are not encrypted
-                    encryptedDirName = pathPart;
-                }
+                // Encrypt the directory name using current metadata
+                string encryptedDirName = _vault.EncryptFilename(pathPart, currentMetadata);
                 
                 // Move to the reference directory in current content directory
                 string referenceDirectory = Path.Combine(currentContentDir, encryptedDirName);
@@ -1014,16 +900,7 @@ namespace UvfLib.Master.Decorators
                 var parentMetadata = await GetDirectoryMetadataAsync(parentPath);
                 
                 // Encrypt the symlink name using parent metadata
-                string encryptedSymlinkName;
-                if (_encryptFilenames)
-                {
-                    encryptedSymlinkName = _vault.EncryptFilename(symlinkName, parentMetadata);
-                }
-                else
-                {
-                    // Simple mode: symlink names are not encrypted
-                    encryptedSymlinkName = symlinkName;
-                }
+                string encryptedSymlinkName = _vault.EncryptFilename(symlinkName, parentMetadata);
                 
                 // Determine parent content directory
                 string parentContentDir;
@@ -1081,16 +958,7 @@ namespace UvfLib.Master.Decorators
                 var parentMetadata = await GetDirectoryMetadataAsync(parentPath);
                 
                 // Encrypt the path name using parent metadata
-                string encryptedPathName;
-                if (_encryptFilenames)
-                {
-                    encryptedPathName = _vault.EncryptFilename(pathName, parentMetadata);
-                }
-                else
-                {
-                    // Simple mode: path names are not encrypted
-                    encryptedPathName = pathName;
-                }
+                string encryptedPathName = _vault.EncryptFilename(pathName, parentMetadata);
                 
                 // Determine parent content directory
                 string parentContentDir;
@@ -1119,4 +987,4 @@ namespace UvfLib.Master.Decorators
 
         #endregion
     }
-} 
+} 

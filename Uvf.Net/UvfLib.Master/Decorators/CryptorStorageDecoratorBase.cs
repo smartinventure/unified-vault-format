@@ -474,7 +474,7 @@ namespace UvfLib.Master.Decorators
                     : OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate;
                 
                 return await OpenStreamAsync(physicalPath, underlyingFlags, stream => requestRandomWrite
-                    ? _vault.GetRandomWriteEncryptingStream(stream, existingHeader: null, leaveOpen: false)
+                    ? _vault.GetRandomWriteEncryptingStream(stream, leaveOpen: false)
                     : _vault.GetEncryptingStream(stream, leaveOpen: false), cancellationToken);
             }
             catch (Exception ex)

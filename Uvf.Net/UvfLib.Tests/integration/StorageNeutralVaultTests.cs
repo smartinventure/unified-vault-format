@@ -47,26 +47,26 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
-        public async Task LoadMultiUserUvfVaultAsync_NoVaultInStorage_ThrowsFileNotFound()
+        public async Task LoadUvfVaultAsync_NoVaultInStorage_ThrowsFileNotFound()
         {
             using var storage = new MemoryStorage();
             await storage.InitializeAsync("memory://", "/");
 
             await Assert.ThrowsExceptionAsync<FileNotFoundException>(
-                () => VaultManager.LoadMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot));
+                () => VaultManager.LoadUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot));
         }
 
         private static Task<VaultManager> CreateAsync(TestVaultFormat format, IStorage storage, string vaultPath)
         {
             return format == TestVaultFormat.Uvf
-                ? VaultManager.CreateMultiUserUvfVaultAsync(storage, Password.ToCharArray(), vaultPath)
+                ? VaultManager.CreateUvfVaultAsync(storage, Password.ToCharArray(), vaultPath)
                 : VaultManager.CreateCryptomatorVaultAsync(storage, Password.ToCharArray(), vaultPath);
         }
 
         private static Task<VaultManager> LoadAsync(TestVaultFormat format, IStorage storage, string vaultPath)
         {
             return format == TestVaultFormat.Uvf
-                ? VaultManager.LoadMultiUserUvfVaultAsync(storage, Password.ToCharArray(), vaultPath)
+                ? VaultManager.LoadUvfVaultAsync(storage, Password.ToCharArray(), vaultPath)
                 : VaultManager.LoadCryptomatorVaultAsync(storage, Password.ToCharArray(), vaultPath);
         }
 

@@ -47,6 +47,10 @@
   </PropertyGroup>
   
   <ItemGroup>
+    <InternalsVisibleTo Include="UvfLib.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="SmartInVenture.StorageLib" Version="2.2.1" />
     <ProjectReference Include="..\UvfLib.Core\UvfLib.Core.csproj" />
     <ProjectReference Include="..\UvfLib.Vault\UvfLib.Vault.csproj" />

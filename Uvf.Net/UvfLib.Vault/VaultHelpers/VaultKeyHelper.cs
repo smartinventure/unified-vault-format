@@ -9,11 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using UvfLib.Core.Common;
-using UvfLib.Core.Jwe;
-
-
-// using System.Text.Json; // No longer directly needed here for payload construction
-using UvfLib.Core.Api; // For UVFMasterkey for type hinting if needed
+using UvfLib.Core.Api;
 using UvfLib.Core.V3; // For UVFMasterkeyImpl
 
 namespace UvfLib.Vault.VaultHelpers
@@ -75,29 +71,6 @@ namespace UvfLib.Vault.VaultHelpers
             };
 
             return JsonSerializer.SerializeToUtf8Bytes(cryptomatorMasterkey, UvfLib.Core.Common.UvfJsonContext.Default.CryptomatorMasterkeyFile);
-        }
-
-        /// <summary>
-        /// Changes the password for an existing vault's master key file content.
-        /// </summary>
-        public static byte[] ChangeVaultPasswordInternal(byte[] encryptedKeyFileContent, byte[] oldPasswordBytes, byte[] newPasswordBytes, byte[]? pepper)
-        {
-            if (encryptedKeyFileContent == null || encryptedKeyFileContent.Length == 0) throw new ArgumentNullException(nameof(encryptedKeyFileContent));
-            if (oldPasswordBytes == null) throw new ArgumentNullException(nameof(oldPasswordBytes));
-            if (newPasswordBytes == null) throw new ArgumentNullException(nameof(newPasswordBytes));
-            // Pepper usage remains for future consideration.
-
-            string jweStringOld = Encoding.UTF8.GetString(encryptedKeyFileContent);
-
-            // 1. Load the existing payload using the old password
-            // LoadVaultPayload returns the UvfMasterkeyPayload directly.
-            UvfMasterkeyPayload existingPayload = MultiUserJweVaultManager.LoadSingleUserVault(jweStringOld, oldPasswordBytes);
-
-            // 2. Create a new JWE vault with the existing payload and the new password
-            // This re-encrypts the same master key material with a new KEK derived from the new password.
-            string jweStringNew = MultiUserJweVaultManager.CreateSingleUserVault(existingPayload, newPasswordBytes);
-
-            return Encoding.UTF8.GetBytes(jweStringNew);
         }
     }
 }

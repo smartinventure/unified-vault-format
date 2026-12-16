@@ -197,7 +197,7 @@ namespace UvfLib.Master.Decorators
             _sequentialEncryptingStream?.Dispose();
             _sequentialEncryptingStream = null;
             DisposeDecryptingStream();
-            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(_underlyingStream, existingHeader: null, leaveOpen: true);
+            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(_underlyingStream, leaveOpen: true);
         }
 
         private void DisposeDecryptingStream()

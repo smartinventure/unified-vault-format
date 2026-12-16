@@ -1,11 +1,11 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
 using UvfLib.Core.Recovery;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Tests.recovery
 {
@@ -28,17 +28,17 @@ namespace UvfLib.Tests.recovery
         [TestMethod]
         public void Parse_WordsOfThreeSeeds_RoundTripsSeedsSaltAndOrder()
         {
-            UvfMasterkeyPayload original = CreatePayload(seedCount: 3);
+            UvfPayload original = CreatePayload(seedCount: 3);
             using UvfRecoveryKey key = UvfRecoveryKey.FromPayload(original);
 
             using UvfRecoveryKey parsed = UvfRecoveryKey.Parse(key.ToWords());
-            UvfMasterkeyPayload restored = parsed.ToPayload();
+            UvfPayload restored = parsed.ToPayload();
 
             Assert.AreEqual(key.ToWords(), parsed.ToWords());
-            Assert.AreEqual(original.Kdf!.Salt, restored.Kdf!.Salt);
-            CollectionAssert.AreEqual(original.Seeds!.Select(s => s.Id).ToList(), restored.Seeds!.Select(s => s.Id).ToList());
-            CollectionAssert.AreEqual(original.Seeds!.Select(s => s.Value).ToList(), restored.Seeds!.Select(s => s.Value).ToList());
-            Assert.IsFalse(parsed.EncryptFilenames);
+            Assert.AreEqual(original.KdfSalt, restored.KdfSalt);
+            Assert.AreEqual(original.InitialSeed, restored.InitialSeed);
+            Assert.AreEqual(original.LatestSeed, restored.LatestSeed);
+            CollectionAssert.AreEqual(original.Seeds.ToList(), restored.Seeds.ToList());
         }
 
         [TestMethod]
@@ -93,37 +93,20 @@ namespace UvfLib.Tests.recovery
             Assert.IsNull(key);
         }
 
-        [TestMethod]
-        public void FromPayload_OtherKdf_ThrowsNotSupported()
+        private static UvfPayload CreatePayload(int seedCount)
         {
-            UvfMasterkeyPayload payload = CreatePayload(seedCount: 1);
-            payload.Kdf!.Type = "PBKDF2-HMAC-SHA512";
-
-            Assert.ThrowsException<NotSupportedException>(() => UvfRecoveryKey.FromPayload(payload));
-        }
-
-        private static UvfMasterkeyPayload CreatePayload(int seedCount)
-        {
-            var seeds = new List<PayloadSeed>();
-            DateTime created = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            byte[] salt = RandomNumberGenerator.GetBytes(32);
+            var payload = new UvfPayload { KdfSalt = Base64Url.Encode(salt) };
             for (int i = 0; i < seedCount; i++)
             {
-                byte[] id = new byte[4];
-                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(id, i + 1);
-                seeds.Add(new PayloadSeed
-                {
-                    Id = Jose.Base64Url.Encode(id),
-                    Value = Jose.Base64Url.Encode(RandomNumberGenerator.GetBytes(32)),
-                    Created = created.AddDays(i).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
-                });
+                byte[] seed = RandomNumberGenerator.GetBytes(32);
+                string id = SeedId.ToText(SeedId.FromDigest(SeedId.Digest(seed, salt)));
+                payload.Seeds[id] = Base64Url.Encode(seed);
+                payload.InitialSeed = i == 0 ? id : payload.InitialSeed;
+                payload.LatestSeed = id;
             }
 
-            return new UvfMasterkeyPayload
-            {
-                Kdf = new PayloadKdf { Type = "HKDF-SHA512", Salt = Jose.Base64Url.Encode(RandomNumberGenerator.GetBytes(32)) },
-                Seeds = seeds,
-                Config = new UvfLibNetConfig { EncryptFilenames = false },
-            };
+            return payload;
         }
     }
 }

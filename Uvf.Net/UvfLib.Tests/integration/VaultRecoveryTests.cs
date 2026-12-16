@@ -25,7 +25,7 @@ namespace UvfLib.Tests.integration
         public async Task RecoverUvfVaultAsync_VaultFileDeleted_OpensWithNewPasswordAndReadsFiles()
         {
             using var storage = await CreateMemoryStorageAsync();
-            using (VaultManager vault = await VaultManager.CreateMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot))
+            using (VaultManager vault = await VaultManager.CreateUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot))
             {
                 await WriteAllAsync(vault.EncryptingStorage, "/report.txt", "quarterly numbers");
             }
@@ -35,7 +35,7 @@ namespace UvfLib.Tests.integration
 
             await VaultManager.RecoverUvfVaultAsync(storage, VaultManager.StorageRoot, recoveryKey, NewPassword.ToCharArray());
 
-            using VaultManager recovered = await VaultManager.LoadMultiUserUvfVaultAsync(storage, NewPassword.ToCharArray(), VaultManager.StorageRoot);
+            using VaultManager recovered = await VaultManager.LoadUvfVaultAsync(storage, NewPassword.ToCharArray(), VaultManager.StorageRoot);
             Assert.AreEqual("quarterly numbers", await ReadAllAsync(recovered.EncryptingStorage, "/report.txt"));        }
 
         [TestMethod]
@@ -44,19 +44,19 @@ namespace UvfLib.Tests.integration
             string vaultDirectory = Path.Combine(Path.GetTempPath(), $"uvf-recovery-{Guid.NewGuid():N}");
             try
             {
-                using (VaultManager vault = await VaultManager.CreateMultiUserUvfVaultAsync(vaultDirectory, Password.ToCharArray()))
+                using (VaultManager vault = await VaultManager.CreateUvfVaultAsync(vaultDirectory, Password.ToCharArray()))
                 {
                     await WriteAllAsync(vault.EncryptingStorage, "/before.txt", "written with the first seed");
                 }
 
                 await VaultManager.RotateVaultKeysAsync(vaultDirectory, Password.ToCharArray());
-                using (VaultManager vault = await VaultManager.LoadMultiUserUvfVaultAsync(vaultDirectory, Password.ToCharArray()))
+                using (VaultManager vault = await VaultManager.LoadUvfVaultAsync(vaultDirectory, Password.ToCharArray()))
                 {
                     await WriteAllAsync(vault.EncryptingStorage, "/after.txt", "written with the second seed");
                 }
 
                 string recoveryKey;
-                using (VaultManager vault = await VaultManager.LoadMultiUserUvfVaultAsync(vaultDirectory, Password.ToCharArray()))
+                using (VaultManager vault = await VaultManager.LoadUvfVaultAsync(vaultDirectory, Password.ToCharArray()))
                 {
                     recoveryKey = await vault.CreateRecoveryKeyAsync(Password.ToCharArray());
                 }
@@ -72,7 +72,7 @@ namespace UvfLib.Tests.integration
                     (storage as IDisposable)?.Dispose();
                 }
 
-                using VaultManager recovered = await VaultManager.LoadMultiUserUvfVaultAsync(vaultDirectory, NewPassword.ToCharArray());
+                using VaultManager recovered = await VaultManager.LoadUvfVaultAsync(vaultDirectory, NewPassword.ToCharArray());
                 Assert.AreEqual("written with the first seed", await ReadAllAsync(recovered.EncryptingStorage, "/before.txt"));
                 Assert.AreEqual("written with the second seed", await ReadAllAsync(recovered.EncryptingStorage, "/after.txt"));
                 var names = (await recovered.EncryptingStorage.ReadDirAsync("/")).Select(e => Path.GetFileName(e.Filename)).ToList();
@@ -92,14 +92,14 @@ namespace UvfLib.Tests.integration
         {
             using var storage = await CreateMemoryStorageAsync();
             using var otherStorage = await CreateMemoryStorageAsync();
-            using (await VaultManager.CreateMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
-            using (await VaultManager.CreateMultiUserUvfVaultAsync(otherStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            using (await VaultManager.CreateUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            using (await VaultManager.CreateUvfVaultAsync(otherStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
             string otherKey = await VaultManager.CreateUvfRecoveryKeyAsync(otherStorage, VaultManager.StorageRoot, Password.ToCharArray());
 
             await Assert.ThrowsExceptionAsync<InvalidOperationException>(
                 () => VaultManager.RecoverUvfVaultAsync(storage, VaultManager.StorageRoot, otherKey, NewPassword.ToCharArray()));
 
-            using VaultManager stillOriginal = await VaultManager.LoadMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot);
+            using VaultManager stillOriginal = await VaultManager.LoadUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot);
             Assert.IsNotNull(stillOriginal.EncryptingStorage);
         }
 
@@ -155,14 +155,14 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
-        public async Task CreateRecoveryKeyAsync_WrongPassword_ThrowsUnauthorizedForBothFormats()
+        public async Task CreateRecoveryKeyAsync_WrongPassword_ThrowsForBothFormats()
         {
             using var uvfStorage = await CreateMemoryStorageAsync();
             using var cryptomatorStorage = await CreateMemoryStorageAsync();
-            using (await VaultManager.CreateMultiUserUvfVaultAsync(uvfStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            using (await VaultManager.CreateUvfVaultAsync(uvfStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
             using (await VaultManager.CreateCryptomatorVaultAsync(cryptomatorStorage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
 
-            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+            await Assert.ThrowsExceptionAsync<UvfLib.Core.Api.InvalidCredentialException>(
                 () => VaultManager.CreateRecoveryKeyAsync(uvfStorage, VaultManager.StorageRoot, NewPassword.ToCharArray()));
             await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
                 () => VaultManager.CreateRecoveryKeyAsync(cryptomatorStorage, VaultManager.StorageRoot, NewPassword.ToCharArray()));
@@ -181,7 +181,7 @@ namespace UvfLib.Tests.integration
         public async Task RecoveryKeyDocument_Create_ListsEveryWordNumberedAndCanBeTypedBack()
         {
             using var storage = await CreateMemoryStorageAsync();
-            using (await VaultManager.CreateMultiUserUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
+            using (await VaultManager.CreateUvfVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot)) { }
             string recoveryKey = await VaultManager.CreateUvfRecoveryKeyAsync(storage, VaultManager.StorageRoot, Password.ToCharArray());
 
             string document = RecoveryKeyDocument.Create("Photos\u0007\"", recoveryKey, new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));

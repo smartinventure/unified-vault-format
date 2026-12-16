@@ -42,7 +42,7 @@ namespace UvfLib.Tests.integration
 
             VaultManager manager = format == TestVaultFormat.Cryptomator
                 ? await VaultManager.CreateCryptomatorVaultAsync(recordedStorage, password, VaultManager.StorageRoot, ownsStorage: true)
-                : await VaultManager.CreateMultiUserUvfVaultAsync(recordedStorage, password, VaultManager.StorageRoot, encryptFilenames: true, kdfParams: null, ownsStorage: true);
+                : await VaultManager.CreateUvfVaultAsync(recordedStorage, password, VaultManager.StorageRoot, ownsStorage: true);
 
             return new RecordedVault(directory, manager, recorder);
         }

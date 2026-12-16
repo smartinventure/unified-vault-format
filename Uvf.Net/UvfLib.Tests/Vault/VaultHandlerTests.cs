@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Tests.Uvf;
 using UvfLib.Vault;
 
 namespace UvfLib.Tests.Vault
@@ -22,13 +23,11 @@ namespace UvfLib.Tests.Vault
         public static void Setup(TestContext context)
         {
             s_directory = Path.Combine(Path.GetTempPath(), $"VaultHandlerTests-{Guid.NewGuid():N}");
-            string uvfFile = Path.Combine(s_directory, "vault.uvf");
             byte[] password = Encoding.UTF8.GetBytes("size-pass-123");
             Directory.CreateDirectory(s_directory);
             VaultHandler.CreateNewCryptomatorV8VaultComplete(s_directory, password);
             s_cryptomator = VaultHandler.LoadCryptomatorV8Vault(File.ReadAllBytes(Path.Combine(s_directory, "masterkey.cryptomator")), password);
-            VaultHandler.CreateNewUvfVault(uvfFile, password, encryptFilenames: true);
-            s_uvf = VaultHandler.LoadUvfVault(File.ReadAllBytes(uvfFile), password);
+            s_uvf = VaultFiles.NewHandler();
         }
 
         [ClassCleanup]

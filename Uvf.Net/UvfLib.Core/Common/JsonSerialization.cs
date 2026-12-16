@@ -2,7 +2,6 @@ using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using UvfLib.Core.Api;
-using UvfLib.Core.Jwe;
 
 namespace UvfLib.Core.Common
 {
@@ -30,8 +29,6 @@ namespace UvfLib.Core.Common
                 throw new ArgumentNullException(nameof(obj));
 
             // For AOT compatibility, try to use UvfJsonContext first for known types
-            if (typeof(T) == typeof(UvfMasterkeyPayload))
-                return JsonSerializer.Serialize((UvfMasterkeyPayload)(object)obj!, UvfJsonContext.Default.UvfMasterkeyPayload);
             if (typeof(T) == typeof(MasterkeyFile))
                 return JsonSerializer.Serialize((MasterkeyFile)(object)obj!, UvfJsonContext.Default.MasterkeyFile);
             if (typeof(T) == typeof(KeyDerivationParameters))
@@ -53,9 +50,6 @@ namespace UvfLib.Core.Common
                 throw new ArgumentNullException(nameof(json));
 
             // For AOT compatibility, try to use UvfJsonContext first for known types
-            if (typeof(T) == typeof(UvfMasterkeyPayload))
-                return (T)(object)(JsonSerializer.Deserialize<UvfMasterkeyPayload>(json, UvfJsonContext.Default.UvfMasterkeyPayload) ?? 
-                    throw new InvalidOperationException("Deserialization returned null"));
             if (typeof(T) == typeof(MasterkeyFile))
                 return (T)(object)(JsonSerializer.Deserialize<MasterkeyFile>(json, UvfJsonContext.Default.MasterkeyFile) ?? 
                     throw new InvalidOperationException("Deserialization returned null"));

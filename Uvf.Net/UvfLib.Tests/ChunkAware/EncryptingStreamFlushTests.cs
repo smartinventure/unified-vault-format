@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UvfLib.Tests.integration;
+using UvfLib.Tests.Uvf;
 using UvfLib.Vault;
 
 namespace UvfLib.Tests.ChunkAware
@@ -119,16 +120,14 @@ namespace UvfLib.Tests.ChunkAware
 
         private VaultHandler CreateVault(TestVaultFormat format)
         {
-            byte[] password = Encoding.UTF8.GetBytes(Password);
             if (format == TestVaultFormat.Cryptomator)
             {
+                byte[] password = Encoding.UTF8.GetBytes(Password);
                 VaultHandler.CreateNewCryptomatorV8VaultComplete(_directory, password);
                 return VaultHandler.LoadCryptomatorV8Vault(File.ReadAllBytes(Path.Combine(_directory, "masterkey.cryptomator")), password);
             }
 
-            string vaultFile = Path.Combine(_directory, "vault.uvf");
-            VaultHandler.CreateNewUvfVault(vaultFile, password, encryptFilenames: true);
-            return VaultHandler.LoadUvfVault(File.ReadAllBytes(vaultFile), password);
+            return VaultFiles.NewHandler();
         }
 
         private static byte[] Decrypt(VaultHandler vault, byte[] ciphertext)
