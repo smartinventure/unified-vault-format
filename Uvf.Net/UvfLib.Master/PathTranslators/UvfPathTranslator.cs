@@ -81,9 +81,6 @@ namespace UvfLib.Master.PathTranslators
                 {
                     string simpleFilePath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, physicalPath + GetEncryptedFileExtension());
                     
-                    // Debug output to track path translation
-                    if (UvfLib.Core.Common.DebugLog.IsEnabled) Console.WriteLine($"🔍 UvfPathTranslator: '{virtualPath}' → '{simpleFilePath}'");
-                    
                     return new VaultPathResult
                     {
                         StoragePath = simpleFilePath,
@@ -220,8 +217,8 @@ namespace UvfLib.Master.PathTranslators
                 
                 string encryptedFilePath = Path.Combine(currentContentPath, encryptedFileName);
                 
-                // Debug output to track path translation
-                if (UvfLib.Core.Common.DebugLog.IsEnabled) Console.WriteLine($"🔍 UvfPathTranslator: '{virtualPath}' → '{encryptedFilePath}'");
+                // Debug output to track path translation; never the cleartext path
+                if (UvfLib.Core.Common.DebugLog.IsEnabled) Console.WriteLine($"🔍 UvfPathTranslator: '{encryptedFilePath}'");
                 
                 return new VaultPathResult
                 {

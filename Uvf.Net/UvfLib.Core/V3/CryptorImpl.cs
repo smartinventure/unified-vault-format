@@ -61,7 +61,9 @@ namespace UvfLib.Core.V3
         /// <inheritdoc/>
         public FileNameCryptor FileNameCryptor()
         {
-            throw new NotSupportedException("Direct access to FileNameCryptor without specified revision is not supported in v3");
+            throw new NotSupportedException(
+                "A UVF name cryptor needs the seed of its directory. Use FileNameCryptor(int revision), or " +
+                "DirectoryContentCryptor().FileNameEncryptor(directoryMetadata) and FileNameDecryptor(directoryMetadata).");
         }
 
         /// <inheritdoc/>

@@ -8,6 +8,7 @@ using System.Text.Json;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
+using UvfLib.Core.Uvf;
 using UvfLib.Core.V3;
 using UvfLib.Core.CryptomatorV8;
 using UvfLib.Vault.VaultHelpers; // Added for VaultKeyHelper
@@ -42,9 +43,11 @@ namespace UvfLib.Vault
         /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
         /// <param name="encryptFilenames">Whether to encrypt filenames</param>
         /// <returns>A byte array containing the encrypted UVF vault file data (JWE string as UTF-8 bytes).</returns>
+        /// <exception cref="PlatformNotSupportedException">If Unicode normalization does not work because ICU is missing.</exception>
         public static byte[] CreateNewUvfVaultFileContent(byte[] passwordBytes, bool encryptFilenames = true)
         {
             if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
+            UvfName.EnsureNormalizationAvailable();
 
             // Generate a new random master key
             byte[] encKey = new byte[32]; // 256-bit encryption key
@@ -177,10 +180,12 @@ namespace UvfLib.Vault
         /// <param name="uvfFileContent">The byte content of the UVF vault file (JWE string).</param>
         /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
         /// <returns>An initialized Vault instance ready for operations.</returns>
+        /// <exception cref="PlatformNotSupportedException">If Unicode normalization does not work because ICU is missing.</exception>
         public static VaultHandler LoadUvfVault(byte[] uvfFileContent, byte[] passwordBytes)
         {
             if (uvfFileContent == null || uvfFileContent.Length == 0) throw new ArgumentNullException(nameof(uvfFileContent));
             if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
+            UvfName.EnsureNormalizationAvailable();
 
             string jweString = Encoding.UTF8.GetString(uvfFileContent);
             UvfLib.Core.Api.UVFMasterkey? uvfMasterkey = null;

@@ -14,6 +14,7 @@ using System.Security.Cryptography;
 using System.Buffers.Binary;
 using UvfLib.Core.Jwe;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Master
 {
@@ -305,6 +306,8 @@ namespace UvfLib.Master
         /// <returns>VaultManager instance</returns>
         public static async Task<VaultManager> CreateMultiUserUvfVaultAsync(string vaultPath, char[] adminPassword, bool encryptFilenames = true, KeyDerivationParameters? kdfParams = null)
         {
+            // Checked again with the storage, but this call already creates the folder.
+            UvfName.EnsureNormalizationAvailable();
             var storage = await CreateLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
             return await CreateMultiUserUvfVaultAsync(storage, adminPassword, StorageRoot, encryptFilenames, kdfParams, ownsStorage: true).ConfigureAwait(false);
         }
@@ -547,7 +550,8 @@ namespace UvfLib.Master
 
             try
             {
-               
+                UvfName.EnsureNormalizationAvailable();
+
                 // Validate KDF parameters
                 kdfParams.Validate();
                

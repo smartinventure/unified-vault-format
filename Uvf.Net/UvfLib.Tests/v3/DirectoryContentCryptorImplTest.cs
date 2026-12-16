@@ -177,7 +177,7 @@ namespace UvfLib.Tests.V3
             {
                 Assert.ThrowsException<AuthenticationFailedException>(() =>
                 {
-                    dec.Decrypt("INVALIDamUJBS3u619f3yKOWlT2q_raURsHXhg==.uvf");
+                    dec.Decrypt("INVALIDamUJBS3u619f3yKOWlT2q_raURsHXhg.uvf");
                 });
             }
 
@@ -194,7 +194,7 @@ namespace UvfLib.Tests.V3
 
                 Assert.ThrowsException<AuthenticationFailedException>(() =>
                 {
-                    differentRevisionDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg==.uvf");
+                    differentRevisionDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg.uvf");
                 });
             }
 
@@ -215,7 +215,7 @@ namespace UvfLib.Tests.V3
 
                 Assert.ThrowsException<AuthenticationFailedException>(() =>
                 {
-                    differentDirIdDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg==.uvf");
+                    differentDirIdDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg.uvf");
                 });
             }
         }

@@ -18,15 +18,22 @@ public sealed class SpecVectors
     public byte[] KdfSalt { get; }
     public IReadOnlyList<SeedVector> Seeds { get; }
     public IReadOnlyList<SpecObject> Objects { get; }
+    public IReadOnlyList<SpecName> Names { get; }
 
     private SpecVectors(
-        int version, string directory, byte[] kdfSalt, IReadOnlyList<SeedVector> seeds, IReadOnlyList<SpecObject> objects)
+        int version,
+        string directory,
+        byte[] kdfSalt,
+        IReadOnlyList<SeedVector> seeds,
+        IReadOnlyList<SpecObject> objects,
+        IReadOnlyList<SpecName> names)
     {
         Version = version;
         Directory = directory;
         KdfSalt = kdfSalt;
         Seeds = seeds;
         Objects = objects;
+        Names = names;
     }
 
     public static SpecVectors Load(int version)
@@ -57,8 +64,8 @@ public sealed class SpecVectors
 
         SpecObject[] objects = document.RootElement.GetProperty("objects").EnumerateArray()
             .Select(entry => ReadObject(directory, entry)).ToArray();
-        return new SpecVectors(
-            version, directory, Convert.FromHexString(kdf.GetProperty("kdfSalt").GetString()!), seeds, objects);
+        SpecName[] names = document.RootElement.GetProperty("names").EnumerateArray().Select(ReadName).ToArray();
+        return new SpecVectors(version, directory, Hex(kdf, "kdfSalt"), seeds, objects, names);
     }
 
     /// <summary>A master key with the seeds and the salt of the vectors. The first seed is the initial one, the last one the latest.</summary>
@@ -104,6 +111,13 @@ public sealed class SpecVectors
             ciphertext,
             blocks);
     }
+
+    private static SpecName ReadName(JsonElement entry) => new(
+        BinaryPrimitives.ReadInt32BigEndian(Hex(entry, "seedId")),
+        Hex(entry, "parentDirId"),
+        entry.GetProperty("input").GetString()!,
+        entry.GetProperty("cleartextName").GetString()!,
+        entry.GetProperty("ciphertextName").GetString()!);
 
     private static byte[] Hex(JsonElement element, string name)
         => Convert.FromHexString(element.GetProperty(name).GetString()!);

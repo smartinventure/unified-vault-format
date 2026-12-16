@@ -27,6 +27,8 @@ namespace UvfLib.Tests.V3
         // FIX: Declare MASTERKEY as RevolvingMasterkey to aid type resolution
         private static readonly RevolvingMasterkey MASTERKEY = new UVFMasterkeyImpl(SEEDS, KDF_SALT, TestRevision, TestRevision);
 
+        private static readonly byte[] DirId = Enumerable.Repeat((byte)0x2A, 32).ToArray();
+
         private FileNameCryptorImpl _filenameCryptor;
         private RandomNumberGenerator _rng; // Add RNG instance
 
@@ -65,9 +67,9 @@ namespace UvfLib.Tests.V3
         public void TestDeterministicEncryptionOfFilenames(string origName)
         {
             // Assume default encoding (Base64Url) is handled internally by C# impl
-            string encrypted1 = _filenameCryptor.EncryptFilename(origName);
-            string encrypted2 = _filenameCryptor.EncryptFilename(origName);
-            string decrypted = _filenameCryptor.DecryptFilename(encrypted1);
+            string encrypted1 = _filenameCryptor.EncryptFilename(origName, DirId);
+            string encrypted2 = _filenameCryptor.EncryptFilename(origName, DirId);
+            string decrypted = _filenameCryptor.DecryptFilename(encrypted1, DirId);
 
             Assert.AreEqual(encrypted1, encrypted2, "Encryption should be deterministic");
             Assert.AreEqual(origName, decrypted, "Decryption should restore the original filename");
@@ -100,9 +102,9 @@ namespace UvfLib.Tests.V3
             // Block size length file name (16 chars = 128 bits ASCII)
             string originalPath = "aaaabbbbccccdddd";
             // Assume default encoding (Base64Url)
-            string encryptedPathA = _filenameCryptor.EncryptFilename(originalPath);
-            string encryptedPathB = _filenameCryptor.EncryptFilename(originalPath);
-            string decryptedPath = _filenameCryptor.DecryptFilename(encryptedPathA);
+            string encryptedPathA = _filenameCryptor.EncryptFilename(originalPath, DirId);
+            string encryptedPathB = _filenameCryptor.EncryptFilename(originalPath, DirId);
+            string decryptedPath = _filenameCryptor.DecryptFilename(encryptedPathA, DirId);
 
             Assert.AreEqual(encryptedPathA, encryptedPathB, "Encryption should be deterministic");
             Assert.AreEqual(originalPath, decryptedPath, "Decryption should restore the original 128-bit filename");
@@ -143,15 +145,9 @@ namespace UvfLib.Tests.V3
         [DisplayName("Test Decryption Of Malformed Filename")]
         public void TestDecryptionOfMalformedFilename()
         {
-            string invalidCiphertext = "lol";
-            // Java expects AuthenticationFailedException with cause IllegalArgumentException.
-            // C# should throw AuthenticationFailedException directly for consistency if the underlying SIV impl does.
-            // If C# throws InvalidCiphertextException or FormatException, adjust assert or impl.
-            var ex = Assert.ThrowsException<AuthenticationFailedException>(() =>
-                _filenameCryptor.DecryptFilename(invalidCiphertext));
-
-            // Optional: Check InnerException if needed, though direct AuthenticationFailedException is preferred.
-            // Assert.IsInstanceOfType(ex.InnerException, typeof(ArgumentException), "Inner exception should be ArgumentException for malformed input.");
+            string invalidCiphertext = "lol.uvf"; // 2 bytes, shorter than the SIV
+            Assert.ThrowsException<InvalidCiphertextException>(() =>
+                _filenameCryptor.DecryptFilename(invalidCiphertext, DirId));
         }
 
         // Corresponds to Java's testDecryptionOfManipulatedFilename
@@ -161,7 +157,7 @@ namespace UvfLib.Tests.V3
         {
             string origName = "test";
             // Assume default encoding (Base64Url) for encryption
-            string encrypted = _filenameCryptor.EncryptFilename(origName);
+            string encrypted = _filenameCryptor.EncryptFilename(origName, DirId);
 
             // Convert the Base64Url string to bytes for manipulation.
             // Need a robust Base64Url to byte array conversion. Using UTF8 might be incorrect.
@@ -183,7 +179,7 @@ namespace UvfLib.Tests.V3
             // Java expects AuthenticationFailedException with cause UnauthenticCiphertextException.
             // C# should throw AuthenticationFailedException directly.
             var ex = Assert.ThrowsException<AuthenticationFailedException>(() =>
-                _filenameCryptor.DecryptFilename(tamperedEncrypted));
+                _filenameCryptor.DecryptFilename(tamperedEncrypted, DirId));
 
             // Optional: Check InnerException if needed, although direct AuthFailed is cleaner.
             // Assert.IsInstanceOfType(ex.InnerException, typeof(CryptographicException)); // Or specific SivException if available
@@ -248,9 +244,9 @@ namespace UvfLib.Tests.V3
         public void TestWithEmptyFilename()
         {
             // Encrypting empty string should likely be disallowed.
-            Assert.ThrowsException<ArgumentException>(() => _filenameCryptor.EncryptFilename(""), "Encrypting empty string should throw ArgumentException.");
+            Assert.ThrowsException<InvalidNameException>(() => _filenameCryptor.EncryptFilename("", DirId), "Encrypting empty string should throw InvalidNameException.");
             // Decrypting "" should be treated as malformed input.
-            Assert.ThrowsException<AuthenticationFailedException>(() => _filenameCryptor.DecryptFilename(""), "Decrypting empty string should throw AuthenticationFailedException (malformed).");
+            Assert.ThrowsException<ArgumentException>(() => _filenameCryptor.DecryptFilename("", DirId), "Decrypting a name without the extension should throw ArgumentException.");
             // Hashing empty ID might be valid or invalid depending on requirements. Assuming invalid for now.
             // FIX: Convert empty string to empty byte array
             byte[] emptyDirIdBytes = Encoding.UTF8.GetBytes(""); // Or new byte[0]
@@ -262,8 +258,8 @@ namespace UvfLib.Tests.V3
         public void TestWithNullFilename()
         {
             // Test with null inputs
-            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.EncryptFilename(null), "Encrypting null filename should throw ArgumentNullException.");
-            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.DecryptFilename(null), "Decrypting null filename should throw ArgumentNullException.");
+            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.EncryptFilename(null, DirId), "Encrypting null filename should throw ArgumentNullException.");
+            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.DecryptFilename(null, DirId), "Decrypting null filename should throw ArgumentNullException.");
             // Null byte array for HashDirectoryId(byte[]) overload
             Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.HashDirectoryId((byte[])null), "Hashing null byte array directory ID should throw ArgumentNullException.");
             // Null string for HashDirectoryId(string) overload - REMOVED as HashDirectoryId only takes byte[]
@@ -271,12 +267,10 @@ namespace UvfLib.Tests.V3
             // Test null AD (Associated Data for Encrypt/Decrypt Filename)
             string name = "test";
             // Ensure EncryptFilename correctly throws ArgumentNullException for null AD
-            // FIX: Explicitly cast null to byte[] to resolve ambiguity
-            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.EncryptFilename(name, (byte[])null), "Encrypting with null AD should throw ArgumentNullException.");
-            string encryptedName = _filenameCryptor.EncryptFilename(name); // Encrypt without AD first (uses empty AD internally)
+            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.EncryptFilename(name, null), "Encrypting with null AD should throw ArgumentNullException.");
+            string encryptedName = _filenameCryptor.EncryptFilename(name, DirId);
             // Ensure DecryptFilename correctly throws ArgumentNullException for null AD
-            // FIX: Explicitly cast null to byte[] to resolve ambiguity
-            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.DecryptFilename(encryptedName, (byte[])null), "Decrypting with null AD should throw ArgumentNullException.");
+            Assert.ThrowsException<ArgumentNullException>(() => _filenameCryptor.DecryptFilename(encryptedName, null), "Decrypting with null AD should throw ArgumentNullException.");
         }
 
         [TestMethod]
@@ -297,8 +291,8 @@ namespace UvfLib.Tests.V3
             foreach (string name in unicodeNames)
             {
                 // Assume default encoding (Base64Url)
-                string encrypted = _filenameCryptor.EncryptFilename(name);
-                string decrypted = _filenameCryptor.DecryptFilename(encrypted);
+                string encrypted = _filenameCryptor.EncryptFilename(name, DirId);
+                string decrypted = _filenameCryptor.DecryptFilename(encrypted, DirId);
                 Assert.AreEqual(name, decrypted, $"Decryption failed for Unicode filename: {name}");
             }
         }

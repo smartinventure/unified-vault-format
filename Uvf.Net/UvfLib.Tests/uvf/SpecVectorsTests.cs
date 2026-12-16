@@ -32,4 +32,10 @@ public class SpecVectorsTests
 
         Assert.IsTrue(seeds[0].Subkeys.ContainsKey(UvfSpec.RootDirIdContext), "the initial seed has no rootDirId");
     }
+
+    [TestMethod]
+    [DataRow(1, 10)]
+    [DataRow(2, 13)]
+    public void Load_VectorFile_HasAllNames(int version, int expectedCount)
+        => Assert.AreEqual(expectedCount, SpecVectors.Load(version).Names.Count);
 }

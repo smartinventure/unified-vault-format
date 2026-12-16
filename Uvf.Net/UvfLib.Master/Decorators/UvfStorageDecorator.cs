@@ -1,5 +1,6 @@
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 using UvfLib.Master.Common;
 using UvfLib.Master.PathTranslators;
 using UvfLib.Vault;
@@ -133,7 +134,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Error creating UVF directory: {DirectoryPath}", directoryPath);
+                _logger?.LogError(ex, "Error creating UVF directory");
                 throw new IOException($"Failed to create directory '{directoryPath}': {ex.Message}", ex);
             }
         }
@@ -180,7 +181,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Error deleting UVF directory: {DirectoryPath}", path);
+                _logger?.LogError(ex, "Error deleting UVF directory");
                 throw new IOException($"Failed to delete directory '{path}': {ex.Message}", ex);
             }
         }
@@ -246,7 +247,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "Error checking directory existence for: {DirectoryPath}", directoryPath);
+                _logger?.LogWarning(ex, "Error checking directory existence");
                 return false;
             }
         }
@@ -279,7 +280,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "Error checking file existence for: {FilePath}", filePath);
+                _logger?.LogWarning(ex, "Error checking file existence");
                 return false;
             }
         }
@@ -310,7 +311,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex) when (!(ex is FileNotFoundException || ex is ArgumentException))
             {
-                _logger?.LogError(ex, "Error deleting UVF file: {FilePath}", filePath);
+                _logger?.LogError(ex, "Error deleting UVF file");
                 throw new IOException($"Failed to delete file '{filePath}': {ex.Message}", ex);
             }
         }
@@ -319,6 +320,9 @@ namespace UvfLib.Master.Decorators
         {
             try
             {
+                // Reported the way a listing does, whatever form the caller uses.
+                filePath = UvfName.Normalize(filePath ?? string.Empty);
+
                 // Directories (incl. root) must report as a directory — the rest of this method is
                 // file-oriented and would otherwise treat a directory as a missing file.
                 if (string.IsNullOrEmpty(filePath) || filePath == "/" || await DirectoryExistsAsync(filePath, cancellationToken))
@@ -366,14 +370,14 @@ namespace UvfLib.Master.Decorators
                 return virtualFileInfo;
             }
             // A missing parent directory surfaces from path translation. It is still "not found", which a FUSE
-            // caller must map to ENOENT, not EIO.
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            // caller must map to ENOENT, not EIO. So is a name that no entry can have.
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidNameException)
             {
                 return null;
             }
             catch (Exception ex) when (!(ex is ArgumentException))
             {
-                _logger?.LogError(ex, "Error getting UVF file info: {FilePath}", filePath);
+                _logger?.LogError(ex, "Error getting UVF file info");
                 throw new IOException($"Failed to get file info for '{filePath}': {ex.Message}", ex);
             }
         }
@@ -393,6 +397,10 @@ namespace UvfLib.Master.Decorators
                     throw new ArgumentException("Cannot move to root directory or empty destination path", nameof(destinationFilePath));
                 }
 
+                // Compared below as paths, where two forms of the same name must not look like two entries.
+                sourceFilePath = PathNormalizer.NormalizeVirtualPath(UvfName.Normalize(sourceFilePath));
+                destinationFilePath = PathNormalizer.NormalizeVirtualPath(UvfName.Normalize(destinationFilePath));
+
                 // Check if source exists (could be file or directory)
                 bool sourceIsFile = await FileExistsAsync(sourceFilePath, cancellationToken);
                 bool sourceIsDirectory = !sourceIsFile && await DirectoryExistsAsync(sourceFilePath, cancellationToken);
@@ -411,6 +419,11 @@ namespace UvfLib.Master.Decorators
                     throw new IOException($"Destination already exists and overwrite is false: {destinationFilePath}");
                 }
 
+                if (string.Equals(sourceFilePath, destinationFilePath, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
                 if (sourceIsFile)
                 {
                     // Moving a file
@@ -425,7 +438,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex) when (!(ex is ArgumentException || ex is FileNotFoundException || ex is IOException))
             {
-                _logger?.LogError(ex, "Error moving UVF item: {SourcePath} -> {DestinationPath}", sourceFilePath, destinationFilePath);
+                _logger?.LogError(ex, "Error moving UVF item");
                 throw new IOException($"Failed to move '{sourceFilePath}' to '{destinationFilePath}': {ex.Message}", ex);
             }
         }
@@ -493,6 +506,7 @@ namespace UvfLib.Master.Decorators
             
             try
             {
+                realPath = UvfName.Normalize(realPath ?? string.Empty);
                 if (_encryptFilenames)
                 {
                     // Complex encrypted mode: use directory metadata system
@@ -543,14 +557,14 @@ namespace UvfLib.Master.Decorators
                                     // needs to be determined by calling IsSymlinkAsync() when needed
                                     if (isSymlink)
                                     {
-                                        _logger?.LogDebug("Detected symlink in directory listing: {Path}", virtualDirPath);
+                                        _logger?.LogDebug("Detected symlink in directory listing: {CiphertextName}", item.Filename);
                                     }
                                     
                                     fileObjects.Add(dirObject);
                                 }
-                                catch (Exception ex)
+                                catch (Exception)
                                 {
-                                    _logger?.LogWarning(ex, "Could not decrypt directory name: {EncryptedName}", item.Filename);
+                                    LogSkippedEntry(item.Filename);
                                 }
                             }
                             else
@@ -580,9 +594,9 @@ namespace UvfLib.Master.Decorators
                                     
                                     fileObjects.Add(fileObject);
                                 }
-                                catch (Exception ex)
+                                catch (Exception)
                                 {
-                                    _logger?.LogWarning(ex, "Could not decrypt file name: {EncryptedName}", item.Filename);
+                                    LogSkippedEntry(item.Filename);
                                 }
                             }
                         }
@@ -628,11 +642,6 @@ namespace UvfLib.Master.Decorators
                                 SC = this
                             };
                             
-                            if (isSymlink)
-                            {
-                                _logger?.LogDebug("Detected symlink in simple mode directory listing: {Path}", virtualPath);
-                            }
-                            
                             fileObjects.Add(dirObject);
                         }
                         
@@ -671,11 +680,18 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Error enumerating UVF directory: {Path}", realPath);
+                _logger?.LogError(ex, "Error enumerating UVF directory");
                 // Return empty list if directory can't be read
                 return new List<FileObject>();
             }
         }
+
+        /// <summary>
+        /// An entry with an invalid or undecryptable name only affects itself. The log gets the ciphertext name and
+        /// nothing else, as an exception could describe the cleartext name.
+        /// </summary>
+        private void LogSkippedEntry(string ciphertextName) =>
+            _logger?.LogWarning("Skipped a directory entry that cannot be read: {CiphertextName}", ciphertextName);
 
         /// <summary>
         /// Gets directory metadata for a virtual path by navigating the UVF directory structure
@@ -802,11 +818,11 @@ namespace UvfLib.Master.Decorators
                 string symlinkUvfPath = Path.Combine(symlinkDirectory, _vault.GetSymlinkMetadataFilename());
                 await Common.StorageFileContent.WriteAsync(_underlyingStorage, symlinkUvfPath, encryptedTarget, cancellationToken);
                 
-                _logger?.LogDebug("Created UVF symlink: {SymlinkPath} -> {TargetPath}", symlinkPath, targetPath);
+                _logger?.LogDebug("Created UVF symlink: {CiphertextName}", encryptedSymlinkName);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Error creating UVF symlink: {SymlinkPath} -> {TargetPath}", symlinkPath, targetPath);
+                _logger?.LogError(ex, "Error creating UVF symlink");
                 throw new IOException($"Failed to create symlink '{symlinkPath}' -> '{targetPath}': {ex.Message}", ex);
             }
         }
@@ -876,7 +892,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex) when (!(ex is FileNotFoundException || ex is InvalidOperationException || ex is ArgumentException))
             {
-                _logger?.LogError(ex, "Error reading UVF symlink: {SymlinkPath}", symlinkPath);
+                _logger?.LogError(ex, "Error reading UVF symlink");
                 throw new IOException($"Failed to read symlink '{symlinkPath}': {ex.Message}", ex);
             }
         }
@@ -937,7 +953,7 @@ namespace UvfLib.Master.Decorators
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "Error checking if path is symlink: {Path}", path);
+                _logger?.LogWarning(ex, "Error checking if path is symlink");
                 return false;
             }
         }

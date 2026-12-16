@@ -323,6 +323,7 @@ namespace UvfLib.Vault
         /// <param name="directoryMetadata">The DirectoryMetadata of the parent directory.</param>
         /// <returns>The encrypted filename (Base64URL encoded + .uvf extension).</returns>
         /// <exception cref="ArgumentNullException">If plaintextFilename or directoryMetadata is null.</exception>
+        /// <exception cref="InvalidNameException">UVF only: if the name is not allowed.</exception>
         /// <exception cref="InvalidOperationException">If the vault is not initialized correctly.</exception>
         /// <exception cref="CryptoException">If encryption fails.</exception>
         public string EncryptFilename(string plaintextFilename, UvfLib.Core.Api.DirectoryMetadata directoryMetadata)
@@ -341,6 +342,7 @@ namespace UvfLib.Vault
         /// <exception cref="InvalidOperationException">If the vault is not initialized correctly.</exception>
         /// <exception cref="ArgumentException">If the encryptedFilename format is invalid.</exception>
         /// <exception cref="AuthenticationFailedException">If the filename authentication fails.</exception>
+        /// <exception cref="InvalidNameException">UVF only: if the decrypted name is not allowed.</exception>
         /// <exception cref="CryptoException">If decryption fails.</exception>
         public string DecryptFilename(string encryptedFilename, UvfLib.Core.Api.DirectoryMetadata directoryMetadata)
         {
