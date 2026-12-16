@@ -19,7 +19,7 @@ namespace UvfLib.Master.Decorators
         public OpenFlags Flags { get; }
 
         private readonly VaultHandler _vault;
-        private readonly CryptorStorageDecoratorBase _parent;
+        private readonly Stream _underlyingStream;
         private readonly SemaphoreSlim _streamLock = new(1, 1);
 
         // All crypto streams are created with leaveOpen:true: the underlying stream belongs to the underlying
@@ -27,19 +27,18 @@ namespace UvfLib.Master.Decorators
         private Stream? _sequentialEncryptingStream;
         private Stream? _randomAccessStream;
         private Stream? _decryptingStream;
-        private Stream? _underlyingStream;
 
         private GCHandle _gcHandle;
         private bool _disposed = false;
 
-        public CryptoHandle(string virtualPath, string physicalPath, IntPtr underlyingHandle, VaultHandler vault, OpenFlags flags, CryptorStorageDecoratorBase parent)
+        internal CryptoHandle(string virtualPath, string physicalPath, OpenedFile file, VaultHandler vault, OpenFlags flags)
         {
             VirtualPath = virtualPath;
             PhysicalPath = physicalPath;
-            UnderlyingHandle = underlyingHandle;
+            UnderlyingHandle = file.Handle;
+            _underlyingStream = file.Stream;
             _vault = vault;
             Flags = flags;
-            _parent = parent;
         }
 
         private bool IsAppendMode => (Flags & OpenFlags.Append) != 0;
@@ -53,10 +52,11 @@ namespace UvfLib.Master.Decorators
         /// <summary>
         /// A file that was just created or truncated by opening this handle has 0 bytes, which is no valid UVF file.
         /// Writes the complete empty file right away, as the handle may be closed without any write. Keeps no stream:
-        /// another handle may write the file before this one does.
+        /// another handle may write the file before this one does. This ends the opening of the handle.
         /// </summary>
         internal void CompleteNewFile()
         {
+            (_underlyingStream as StorageHandleStream)?.CompleteOpening();
             bool isCreatedOrTruncated = (Flags & (OpenFlags.Create | OpenFlags.Truncate)) != 0;
             bool isWritable = (Flags & OpenFlags.AccessMode) != OpenFlags.ReadOnly;
             if (!_vault.ContentLayout.HasEofBlock || !isCreatedOrTruncated || !isWritable)
@@ -64,10 +64,9 @@ namespace UvfLib.Master.Decorators
                 return;
             }
 
-            Stream underlyingStream = GetUnderlyingStream();
-            if (underlyingStream.Length == 0)
+            if (_underlyingStream.Length == 0)
             {
-                _vault.WriteEmptyUvfFile(underlyingStream);
+                _vault.WriteEmptyUvfFile(_underlyingStream);
             }
         }
 
@@ -153,7 +152,7 @@ namespace UvfLib.Master.Decorators
                 return _randomAccessStream;
             }
 
-            _decryptingStream ??= _vault.GetDecryptingStream(GetUnderlyingStream(), leaveOpen: true);
+            _decryptingStream ??= _vault.GetDecryptingStream(_underlyingStream, leaveOpen: true);
             return _decryptingStream;
         }
 
@@ -176,7 +175,7 @@ namespace UvfLib.Master.Decorators
             }
 
             DisposeDecryptingStream();
-            Stream stream = _vault.GetFirstWriteStream(GetUnderlyingStream(), offset == 0 || IsAppendMode, out bool isSequential);
+            Stream stream = _vault.GetFirstWriteStream(_underlyingStream, offset == 0 || IsAppendMode, out bool isSequential);
             if (isSequential)
             {
                 _sequentialEncryptingStream = stream;
@@ -198,10 +197,8 @@ namespace UvfLib.Master.Decorators
             _sequentialEncryptingStream?.Dispose();
             _sequentialEncryptingStream = null;
             DisposeDecryptingStream();
-            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(GetUnderlyingStream(), existingHeader: null, leaveOpen: true);
+            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(_underlyingStream, existingHeader: null, leaveOpen: true);
         }
-
-        private Stream GetUnderlyingStream() => _underlyingStream ??= _parent.GetUnderlyingStream(PhysicalPath, UnderlyingHandle);
 
         private void DisposeDecryptingStream()
         {
@@ -209,19 +206,31 @@ namespace UvfLib.Master.Decorators
             _decryptingStream = null;
         }
 
+        /// <summary>
+        /// Gives up the handle's share in what the vault knows about the open file. Called after the underlying handle
+        /// is closed, as the storage may report what was written only then.
+        /// </summary>
+        internal void LeaveOpenFile() => (_underlyingStream as StorageHandleStream)?.Dispose();
+
+        /// <exception cref="IOException">What the streams still held could not be written.</exception>
         public void Dispose()
         {
             if (!_disposed)
             {
-                _sequentialEncryptingStream?.Dispose();
-                _randomAccessStream?.Dispose();
-                _decryptingStream?.Dispose();
-                _streamLock.Dispose();
-
-                if (_gcHandle.IsAllocated)
-                    _gcHandle.Free();
-
                 _disposed = true;
+                try
+                {
+                    _sequentialEncryptingStream?.Dispose();
+                    _randomAccessStream?.Dispose();
+                    _decryptingStream?.Dispose();
+                }
+                finally
+                {
+                    _streamLock.Dispose();
+
+                    if (_gcHandle.IsAllocated)
+                        _gcHandle.Free();
+                }
             }
         }
     }

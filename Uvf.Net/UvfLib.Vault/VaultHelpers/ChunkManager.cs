@@ -35,7 +35,7 @@ namespace UvfLib.Vault.VaultHelpers
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (_activeChunks.TryGetValue(chunkNumber, out var existingChunk))
+            if (FindInCache(chunkNumber) is ChunkBuffer existingChunk)
             {
                 UpdateLRU(chunkNumber);
                 return existingChunk;
@@ -100,7 +100,8 @@ namespace UvfLib.Vault.VaultHelpers
             // Kept chunks that are only in memory so far would be a hole in the cut file.
             WriteDirtyChunks(n => n < chunkNumber);
 
-            bool isCached = _activeChunks.TryGetValue(chunkNumber, out ChunkBuffer? last);
+            ChunkBuffer? last = FindInCache(chunkNumber);
+            bool isCached = last != null;
             if (size > 0)
             {
                 last ??= _file.Load(chunkNumber); // not through the cache: making room could write chunks to be dropped
@@ -179,6 +180,26 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 RemoveFromCache(chunkNumber);
             }
+        }
+
+        /// <summary>
+        /// The cached chunk, or null. An unchanged chunk is dropped if another handle has made it longer or shorter:
+        /// writing it back would undo that and damage the file.
+        /// </summary>
+        private ChunkBuffer? FindInCache(long chunkNumber)
+        {
+            if (!_activeChunks.TryGetValue(chunkNumber, out ChunkBuffer? chunk))
+            {
+                return null;
+            }
+
+            if (chunk.IsDirty || _file.HasCurrentSize(chunk))
+            {
+                return chunk;
+            }
+
+            RemoveFromCache(chunkNumber);
+            return null;
         }
 
         private void RemoveFromCache(long chunkNumber)

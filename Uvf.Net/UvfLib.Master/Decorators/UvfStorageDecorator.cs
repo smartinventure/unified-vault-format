@@ -164,7 +164,7 @@ namespace UvfLib.Master.Decorators
                 // Delete content directory and all its contents
                 if (await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken))
                 {
-                    await _underlyingStorage.DeleteDirectoryAsync(contentDirectory, cancellationToken);
+                    await _underlyingFiles.DeleteDirectoryAsync(contentDirectory, cancellationToken);
                 }
                 
                 // Get reference directory path
@@ -305,7 +305,7 @@ namespace UvfLib.Master.Decorators
                 }
                 
                 // Delete the encrypted file
-                await _underlyingStorage.DeleteAsync(encryptedFilePath, cancellationToken);
+                await _underlyingFiles.DeleteAsync(encryptedFilePath, cancellationToken);
                 
             }
             catch (Exception ex) when (!(ex is FileNotFoundException || ex is ArgumentException))
@@ -440,7 +440,7 @@ namespace UvfLib.Master.Decorators
             string destEncryptedPath = destPathResult.StoragePath;
             
             // Use underlying storage to move the encrypted file
-            await _underlyingStorage.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken);
+            await _underlyingFiles.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken);
         }
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)

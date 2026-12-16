@@ -89,6 +89,42 @@ public class UvfFailedWriteTests
 
     [TestMethod]
     [DataRow(Block)]
+    [DataRow(Block + 10)]
+    [DataRow(0)]
+    public void SetLength_FlushAfterTheCutFails_FileStaysCut(int newLength)
+    {
+        byte[] cleartext = Data(3 * Block + 5);
+        var disk = new FullDiskStream();
+        Stream writer = s_fixture.OpenWriter(disk, randomWrite: true);
+        writer.Write(cleartext);
+        writer.Flush();
+
+        disk.CanBeFlushed = false;
+        Assert.ThrowsException<IOException>(() => writer.SetLength(newLength));
+        Assert.AreEqual(newLength, writer.Length);
+        disk.CanBeFlushed = true;
+        writer.Dispose();
+
+        CollectionAssert.AreEqual(cleartext[..newLength], s_fixture.Decrypt(disk.ToArray()));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Dispose_LastFlushFails_ReportsTheError(bool randomWrite)
+    {
+        var disk = new FullDiskStream();
+        Stream writer = s_fixture.OpenWriter(disk, randomWrite);
+        writer.Write(Data(10));
+        disk.DiskSize = disk.Length;
+
+        Assert.ThrowsException<IOException>(writer.Dispose);
+
+        Assert.AreEqual(0, s_fixture.Decrypt(disk.ToArray()).Length);
+    }
+
+    [TestMethod]
+    [DataRow(Block)]
     [DataRow(0)]
     public void SetLength_ShrinkToBlockBoundary_FileIsCompleteAfterEachStep(int newLength)
     {

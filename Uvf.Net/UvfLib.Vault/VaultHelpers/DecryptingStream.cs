@@ -25,6 +25,7 @@ namespace UvfLib.Vault.VaultHelpers
 
         private readonly Stream _inputStream;
         private readonly bool _leaveOpen;
+        private readonly FileChangeTiming _timing;
         private readonly FileHeader _fileHeader;
         private readonly BlockLayout _layout;
         private readonly int _plaintextChunkSize;
@@ -39,11 +40,12 @@ namespace UvfLib.Vault.VaultHelpers
         private long _virtualPosition = 0;  // Track position in decrypted stream
         private readonly long _virtualLength;  // Total decrypted length
 
-        public DecryptingStream(Cryptor cryptor, Stream inputStream, bool leaveOpen)
+        public DecryptingStream(Cryptor cryptor, Stream inputStream, bool leaveOpen, FileChangeTiming? timing = null)
         {
             ArgumentNullException.ThrowIfNull(cryptor);
             _inputStream = inputStream ?? throw new ArgumentNullException(nameof(inputStream));
             _leaveOpen = leaveOpen;
+            _timing = timing ?? FileChangeTiming.Default;
 
             if (!_inputStream.CanRead) throw new ArgumentException("Input stream must be readable.", nameof(inputStream));
             if (cryptor.FileHeaderCryptor() == null || cryptor.FileContentCryptor() == null)
@@ -58,7 +60,7 @@ namespace UvfLib.Vault.VaultHelpers
 
             if (isUvf)
             {
-                (_fileHeader, _virtualLength) = UvfFileOpener.Open(cryptor, _inputStream, _plaintextChunkBuffer);
+                (_fileHeader, _virtualLength) = UvfFileOpener.Open(cryptor, _inputStream, _timing, _plaintextChunkBuffer);
                 _currentChunkNumber = GetChunkNumber(_virtualLength); // the last chunk is in the buffer now
                 _plaintextBufferLength = GetOffsetInChunk(_virtualLength);
             }
@@ -229,7 +231,7 @@ namespace UvfLib.Vault.VaultHelpers
                 return TryLoadChunk(chunkNumber);
             }
 
-            var watch = new FileChangeWatch();
+            var watch = new FileChangeWatch(_timing);
             while (true)
             {
                 try

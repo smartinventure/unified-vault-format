@@ -408,7 +408,7 @@ namespace UvfLib.Master.Decorators
                     }
                     
                     // Delete the entire shortened directory structure
-                    await _underlyingStorage.DeleteDirectoryAsync(encryptedFilePath, cancellationToken);
+                    await _underlyingFiles.DeleteDirectoryAsync(encryptedFilePath, cancellationToken);
                 }
                 else
                 {
@@ -419,7 +419,7 @@ namespace UvfLib.Master.Decorators
                     }
                     
                     // Delete the encrypted .c9r file
-                    await _underlyingStorage.DeleteAsync(encryptedFilePath, cancellationToken);
+                    await _underlyingFiles.DeleteAsync(encryptedFilePath, cancellationToken);
                 }
                 
             }
@@ -559,7 +559,7 @@ namespace UvfLib.Master.Decorators
             string destEncryptedPath = destPathResult.StoragePath;
             
             // Use underlying storage to move the encrypted file
-            await _underlyingStorage.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken);
+            await _underlyingFiles.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken);
         }
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
@@ -669,11 +669,8 @@ namespace UvfLib.Master.Decorators
                 throw new FileNotFoundException($"Shortened file contents not found: {contentsFilePath}");
             }
             
-            var underlyingHandle = await _underlyingStorage.OpenAsync(contentsFilePath, OpenFlags.ReadOnly, cancellationToken);
-            
             // Get underlying stream and wrap with decryption
-            var underlyingStream = GetStreamFromUnderlyingHandle(contentsFilePath, underlyingHandle);
-            return _vault.GetDecryptingStream(underlyingStream, leaveOpen: false);
+            return await OpenStreamAsync(contentsFilePath, OpenFlags.ReadOnly, stream => _vault.GetDecryptingStream(stream, leaveOpen: false), cancellationToken);
         }
 
         /// <summary>
@@ -705,11 +702,9 @@ namespace UvfLib.Master.Decorators
             
             // 3. Open the contents.c9r file for writing
             string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
-            var underlyingHandle = await _underlyingStorage.OpenAsync(contentsFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
             
             // 4. Get underlying stream and wrap with encryption
-            var underlyingStream = GetStreamFromUnderlyingHandle(contentsFilePath, underlyingHandle);
-            return _vault.GetEncryptingStream(underlyingStream, leaveOpen: false);
+            return await OpenStreamAsync(contentsFilePath, OpenFlags.Create | OpenFlags.WriteOnly, stream => _vault.GetEncryptingStream(stream, leaveOpen: false), cancellationToken);
         }
 
         /// <summary>

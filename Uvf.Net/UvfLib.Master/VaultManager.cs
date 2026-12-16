@@ -366,13 +366,23 @@ namespace UvfLib.Master
         {
             if (_isOpen && !_disposed)
             {
-                if (_vaultStorage is IDisposable disposableStorage)
+                try
                 {
-                    disposableStorage.Dispose();
+                    // Writes what files that are still open hold, which can fail.
+                    (_vaultStorage as IDisposable)?.Dispose();
                 }
-                _vaultStorage = null;
+                finally
+                {
+                    _vaultStorage = null;
+                    await CloseStorageAndKeysAsync();
+                }
+            }
+        }
 
-
+        private async Task CloseStorageAndKeysAsync()
+        {
+            try
+            {
                 if (_ownsStorage && _baseStorage != null)
                 {
                     if (_baseStorage is IAsyncDisposable asyncDisposableBase)
@@ -382,7 +392,9 @@ namespace UvfLib.Master
 
                     _baseStorage = null;
                 }
-
+            }
+            finally
+            {
                 // Securely dispose vault (clears cryptographic keys)
                 _vault?.Dispose();
                 _vault = null;

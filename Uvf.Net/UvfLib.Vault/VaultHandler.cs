@@ -39,6 +39,9 @@ namespace UvfLib.Vault
         private static readonly RandomNumberGenerator CsPrng = RandomNumberGenerator.Create(); // Static instance for loading
         private bool _disposed = false;
 
+        /// <summary>How long to wait for another handle's unfinished write when a UVF file is opened.</summary>
+        internal FileChangeTiming FileChangeTiming { get; set; } = FileChangeTiming.Default;
+
         /// <summary>
         /// Gets the file content cryptor.
         /// </summary>
@@ -186,7 +189,7 @@ namespace UvfLib.Vault
         public Stream GetDecryptingStream(Stream inputStream, bool leaveOpen = false)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
-            return new VaultHelpers.DecryptingStream(_cryptor, inputStream, leaveOpen);
+            return new VaultHelpers.DecryptingStream(_cryptor, inputStream, leaveOpen, FileChangeTiming);
         }
 
         /// <summary>
@@ -859,7 +862,7 @@ namespace UvfLib.Vault
             bool isExistingFile = outputStream.CanSeek && outputStream.Length > 0;
             if (ContentLayout.HasEofBlock && isExistingFile)
             {
-                return OpenForRandomWrite(outputStream, UvfFileOpener.Open(_cryptor, outputStream, existingHeader), leaveOpen);
+                return OpenForRandomWrite(outputStream, UvfFileOpener.Open(_cryptor, outputStream, FileChangeTiming, existingHeader), leaveOpen);
             }
 
             FileHeader fileHeader;
@@ -914,7 +917,7 @@ namespace UvfLib.Vault
 
             if (ContentLayout.HasEofBlock)
             {
-                UvfFileOpener.Refresh(file);
+                UvfFileOpener.DropReadAhead(file);
             }
 
             if (file.Length == 0 && startsAtBeginning)
@@ -930,7 +933,7 @@ namespace UvfLib.Vault
                 return GetRandomWriteEncryptingStream(file, existingHeader: null, leaveOpen: true);
             }
 
-            OpenedUvfFile opened = UvfFileOpener.Open(_cryptor, file);
+            OpenedUvfFile opened = UvfFileOpener.Open(_cryptor, file, FileChangeTiming);
             isSequential = opened.CleartextLength == 0 && startsAtBeginning;
             return isSequential
                 ? new EncryptingStream(_cryptor, file, leaveOpen: true, opened.Header, isBodyEmpty: true)

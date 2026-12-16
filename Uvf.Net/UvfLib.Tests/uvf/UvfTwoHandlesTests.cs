@@ -37,6 +37,47 @@ public class UvfTwoHandlesTests
     [TestMethod]
     [DataRow(100)]
     [DataRow(Block)]
+    public void Write_OtherHandleAppendedSinceTheLastFlush_ChangesOnlyItsBytes(int length)
+    {
+        byte[] expected = Data(length + 100_000);
+        var file = new SharedFile(s_fixture.Encrypt(expected[..length]));
+        Stream writer = s_fixture.OpenWriter(file.Open(), randomWrite: true);
+        writer.Write(new byte[10]);
+        writer.Flush(); // the block stays in memory
+        Append(file, expected, length);
+
+        writer.Position = 5;
+        writer.Write(new byte[10]);
+        writer.Dispose();
+
+        Array.Clear(expected, 0, 15);
+        CollectionAssert.AreEqual(expected, s_fixture.Decrypt(file.ToArray()));
+    }
+
+    [TestMethod]
+    public void Write_OtherHandleShrankSinceTheLastFlush_ChangesOnlyItsBytes()
+    {
+        byte[] expected = Data(2 * Block);
+        var file = new SharedFile(s_fixture.Encrypt(expected));
+        Stream writer = s_fixture.OpenWriter(file.Open(), randomWrite: true);
+        writer.Write(new byte[10]);
+        writer.Flush();
+        using (Stream other = s_fixture.OpenWriter(file.Open(), randomWrite: true))
+        {
+            other.SetLength(100);
+        }
+
+        writer.Position = 5;
+        writer.Write(new byte[10]);
+        writer.Dispose();
+
+        Array.Clear(expected, 0, 15);
+        CollectionAssert.AreEqual(expected[..100], s_fixture.Decrypt(file.ToArray()));
+    }
+
+    [TestMethod]
+    [DataRow(100)]
+    [DataRow(Block)]
     [DataRow(0)]
     public void FlushAndDispose_OtherHandleShrank_LeaveTheShortFile(int newLength)
     {

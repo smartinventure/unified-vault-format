@@ -75,6 +75,21 @@ namespace UvfLib.Vault.VaultHelpers
         }
 
         /// <summary>
+        /// Whether a chunk that was loaded or written earlier still has the size it has in the file. If not, another
+        /// handle has moved the end of the file. In Cryptomator v8 files this is not checked.
+        /// </summary>
+        public bool HasCurrentSize(ChunkBuffer chunk)
+        {
+            if (!Layout.HasEofBlock) return true;
+
+            long start = GetChunkStart(chunk.ChunkNumber);
+            long end = start + chunk.ValidDataSize + ChunkCipher.Overhead;
+            long fileLength = _stream.Length;
+            if (chunk.ValidDataSize == Layout.CleartextSize) return fileLength >= end;
+            return fileLength == end || (chunk.ValidDataSize == 0 && fileLength <= start);
+        }
+
+        /// <summary>
         /// Encrypts the chunks, which are in ascending order, into one buffer, one fixed-size slot per chunk, then
         /// writes each run of consecutive chunks with a single write.
         /// </summary>
@@ -167,25 +182,13 @@ namespace UvfLib.Vault.VaultHelpers
         {
             bool needsEofBlock = Layout.HasEofBlock
                 && last.ValidDataSize == Layout.CleartextSize
-                && IsEndOfFile(GetChunkStart(last.ChunkNumber + 1));
+                && GetChunkStart(last.ChunkNumber + 1) >= _stream.Length;
             return needsEofBlock ? _cipher.Encrypt(ReadOnlySpan<byte>.Empty, destination, last.ChunkNumber + 1) : 0;
         }
 
-        private bool IsEndOfFile(long position) => position >= _stream.Length && position >= GetCurrentLength();
-
         /// <summary>Whether the file ends in an empty block at this position. Saves reading it, which a new file opened only for writing doesn't allow.</summary>
-        private bool IsEofBlock(long position)
-        {
-            long end = position + ChunkCipher.Overhead;
-            return Layout.HasEofBlock && _stream.Length == end && GetCurrentLength() == end;
-        }
-
-        /// <summary>The length including what other handles have appended since this stream last asked for it.</summary>
-        private long GetCurrentLength()
-        {
-            (_stream as IRefreshableStream)?.RefreshLength();
-            return _stream.Length;
-        }
+        private bool IsEofBlock(long position) =>
+            Layout.HasEofBlock && _stream.Length == position + ChunkCipher.Overhead;
 
         /// <summary>
         /// Writes the encrypted slots. Chunk n+1 directly follows chunk n on disk when n is full, and its slot

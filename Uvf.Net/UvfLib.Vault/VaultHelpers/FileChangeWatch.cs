@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace UvfLib.Vault.VaultHelpers
@@ -9,17 +8,19 @@ namespace UvfLib.Vault.VaultHelpers
     /// </summary>
     internal sealed class FileChangeWatch
     {
-        /// <summary>How long a single write may stall. This is also what opening a damaged file costs.</summary>
-        private const int MAX_UNCHANGED_MS = 250;
-        private const int MAX_TOTAL_MS = 2000;
-        private const int FIRST_DELAY_MS = 1;
-        private const int MAX_DELAY_MS = 5;
-
-        private readonly Stopwatch _elapsed = Stopwatch.StartNew();
-        private long _lastChangeMs;
-        private long _lastLength = -1;
+        private readonly FileChangeTiming _timing;
+        private TimeSpan _delay;
+        private long? _firstSeen;
+        private long _lastChange;
+        private long _lastLength;
         private byte[]? _lastHash;
-        private int _delayMs = FIRST_DELAY_MS;
+
+        public FileChangeWatch(FileChangeTiming timing)
+        {
+            ArgumentNullException.ThrowIfNull(timing);
+            _timing = timing;
+            _delay = timing.FirstDelay;
+        }
 
         /// <summary>
         /// Takes what was just seen of the file (ciphertext). Returns true after a short wait if it is worth looking
@@ -28,21 +29,23 @@ namespace UvfLib.Vault.VaultHelpers
         public bool WaitForChange(long fileLength, ReadOnlySpan<byte> seen)
         {
             byte[] hash = SHA256.HashData(seen);
-            long now = _elapsed.ElapsedMilliseconds;
-            if (fileLength != _lastLength || _lastHash == null || !hash.AsSpan().SequenceEqual(_lastHash))
+            long now = _timing.Clock.GetTimestamp();
+            _firstSeen ??= now;
+            if (_lastHash == null || fileLength != _lastLength || !hash.AsSpan().SequenceEqual(_lastHash))
             {
                 _lastLength = fileLength;
                 _lastHash = hash;
-                _lastChangeMs = now;
+                _lastChange = now;
             }
 
-            if (now - _lastChangeMs >= MAX_UNCHANGED_MS || now >= MAX_TOTAL_MS)
+            if (_timing.Clock.GetElapsedTime(_lastChange, now) >= _timing.MaxUnchanged
+                || _timing.Clock.GetElapsedTime(_firstSeen.Value, now) >= _timing.MaxTotal)
             {
                 return false;
             }
 
-            Thread.Sleep(_delayMs);
-            _delayMs = Math.Min(_delayMs * 2, MAX_DELAY_MS);
+            _timing.Sleep(_delay);
+            _delay = _delay * 2 < _timing.MaxDelay ? _delay * 2 : _timing.MaxDelay;
             return true;
         }
     }

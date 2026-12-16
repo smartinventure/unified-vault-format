@@ -16,6 +16,7 @@ namespace UvfLib.Vault.VaultHelpers
 
         private readonly Cryptor _cryptor;
         private readonly Stream _file;
+        private readonly FileChangeTiming _timing;
         private readonly FileHeader? _knownHeader;
 
         // What the last look saw: header and last block.
@@ -23,29 +24,30 @@ namespace UvfLib.Vault.VaultHelpers
         private int _seenLength;
         private long _fileLength;
 
-        private UvfFileOpener(Cryptor cryptor, Stream file, FileHeader? knownHeader)
+        private UvfFileOpener(Cryptor cryptor, Stream file, FileChangeTiming timing, FileHeader? knownHeader)
         {
             _cryptor = cryptor;
             _file = file;
+            _timing = timing;
             _knownHeader = knownHeader;
         }
 
         /// <summary>Opens the file and leaves the cleartext of its last block in <paramref name="lastBlock"/>.</summary>
         /// <exception cref="CryptoException">The file is truncated or damaged.</exception>
-        public static OpenedUvfFile Open(Cryptor cryptor, Stream file, byte[] lastBlock) =>
-            new UvfFileOpener(cryptor, file, null).Open(lastBlock);
+        public static OpenedUvfFile Open(Cryptor cryptor, Stream file, FileChangeTiming timing, byte[] lastBlock) =>
+            new UvfFileOpener(cryptor, file, timing, null).Open(lastBlock);
 
         /// <summary>
         /// Opens the file. If <paramref name="knownHeader"/> is given, it is used instead of the one in the file; it is
         /// disposed if the file is rejected.
         /// </summary>
         /// <exception cref="CryptoException">The file is truncated or damaged.</exception>
-        public static OpenedUvfFile Open(Cryptor cryptor, Stream file, FileHeader? knownHeader = null)
+        public static OpenedUvfFile Open(Cryptor cryptor, Stream file, FileChangeTiming timing, FileHeader? knownHeader = null)
         {
             byte[] lastBlock = ArrayPool<byte>.Shared.Rent(s_layout.CleartextSize);
             try
             {
-                return new UvfFileOpener(cryptor, file, knownHeader).Open(lastBlock);
+                return new UvfFileOpener(cryptor, file, timing, knownHeader).Open(lastBlock);
             }
             catch
             {
@@ -59,22 +61,26 @@ namespace UvfLib.Vault.VaultHelpers
             }
         }
 
-        /// <summary>Makes a stream forget what it knows about the file, so that changes by other handles are seen.</summary>
+        /// <summary>Makes a stream see what others have changed in the file, before looking at it again.</summary>
         public static void Refresh(Stream file)
         {
-            if (file is IRefreshableStream refreshable)
+            DropReadAhead(file);
+            (file as IRefreshableStream)?.RefreshLength();
+        }
+
+        /// <summary>A <see cref="FileStream"/> may hold bytes it has read before another handle changed them.</summary>
+        public static void DropReadAhead(Stream file)
+        {
+            if (file is FileStream)
             {
-                refreshable.RefreshLength();
-            }
-            else if (file is FileStream)
-            {
-                file.Flush(); // drops bytes it has read ahead
+                file.Flush();
             }
         }
 
         private OpenedUvfFile Open(byte[] lastBlock)
         {
-            var watch = new FileChangeWatch();
+            var watch = new FileChangeWatch(_timing);
+            DropReadAhead(_file);
             while (true)
             {
                 try
@@ -88,13 +94,14 @@ namespace UvfLib.Vault.VaultHelpers
                     {
                         throw;
                     }
+
+                    Refresh(_file);
                 }
             }
         }
 
         private OpenedUvfFile Look(byte[] lastBlock)
         {
-            Refresh(_file);
             _seenLength = 0;
             _fileLength = _file.Length;
 

@@ -1,11 +1,11 @@
 namespace UvfLib.Vault.VaultHelpers
 {
-    /// <summary>A stream that remembers the length of its file and therefore misses changes through other handles.</summary>
+    /// <summary>A stream that does not see by itself when others change the length of its file.</summary>
     internal interface IRefreshableStream
     {
         /// <summary>
-        /// Lets the next look at the length ask the storage again. What this stream itself wrote still counts, as a
-        /// storage may report it only later.
+        /// Asks the storage for the length again while the file is being opened or only read. A stream that writes
+        /// keeps the length it knows, as a wrong answer would damage the file.
         /// </summary>
         void RefreshLength();
     }

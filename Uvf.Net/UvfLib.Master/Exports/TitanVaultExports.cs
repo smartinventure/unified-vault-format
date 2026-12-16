@@ -1841,7 +1841,8 @@ namespace UvfLib.Master.Exports
         }
 
         /// <summary>
-        /// Close stream and free resources.
+        /// Close stream and free resources. The handle is gone afterwards in any case. An error means that the last
+        /// written data may be missing from the file; random-write streams of Cryptomator vaults do not report it.
         /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_close_stream")]
         public static unsafe int CloseStream(IntPtr streamHandle)
@@ -1861,8 +1862,8 @@ namespace UvfLib.Master.Exports
                     return TITAN_VAULT_ERROR_INVALID_PARAMETER;
                 }
 
-                stream.Dispose();
                 RemoveStreamHandle(streamHandle);
+                stream.Dispose();
 
                 return TITAN_VAULT_SUCCESS;
             }

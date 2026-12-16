@@ -3,6 +3,7 @@ using StorageLib.Streaming;
 using UvfLib.Master.Abstractions;
 using UvfLib.Master.Common;
 using UvfLib.Vault;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -17,6 +18,7 @@ namespace UvfLib.Master.Decorators
     public abstract class CryptorStorageDecoratorBase : IStorage, IStreamStorage
     {
         protected readonly IStorage _underlyingStorage;
+        private protected readonly UnderlyingFiles _underlyingFiles;
         protected readonly VaultHandler _vault;
         protected readonly IVaultPathTranslator _pathTranslator;
         protected readonly string _vaultBasePath;
@@ -33,6 +35,7 @@ namespace UvfLib.Master.Decorators
             string vaultBasePath)
         {
             _underlyingStorage = underlyingStorage ?? throw new ArgumentNullException(nameof(underlyingStorage));
+            _underlyingFiles = new UnderlyingFiles(underlyingStorage);
             _vault = vault ?? throw new ArgumentNullException(nameof(vault));
             _pathTranslator = pathTranslator ?? throw new ArgumentNullException(nameof(pathTranslator));
             _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
@@ -78,10 +81,10 @@ namespace UvfLib.Master.Decorators
                 {
                     underlyingFlags = (underlyingFlags & ~OpenFlags.AccessMode) | OpenFlags.ReadWrite;
                 }
-                var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, underlyingFlags, cancellationToken);
+                OpenedFile file = await _underlyingFiles.OpenAsync(physicalPath, underlyingFlags, StorageHandleOwnership.LeaveOpen, cancellationToken);
                 
                 // 3. Create our handle wrapper (no crypto streams yet - created lazily)
-                var cryptoHandle = new CryptoHandle(virtualPath, physicalPath, underlyingHandle, _vault, flags, this);
+                var cryptoHandle = new CryptoHandle(virtualPath, physicalPath, file, _vault, flags);
                 try
                 {
                     cryptoHandle.CompleteNewFile();
@@ -89,7 +92,7 @@ namespace UvfLib.Master.Decorators
                 catch
                 {
                     cryptoHandle.Dispose();
-                    await _underlyingStorage.CloseAsync(physicalPath, underlyingHandle, cancellationToken);
+                    await CloseUnderlyingHandleAsync(cryptoHandle, cancellationToken);
                     throw;
                 }
                 IntPtr handlePtr = cryptoHandle.CreateContext();
@@ -113,70 +116,43 @@ namespace UvfLib.Master.Decorators
             if (_disposed) throw new ObjectDisposedException(nameof(CryptorStorageDecoratorBase));
             if (fileHandle == IntPtr.Zero) return;
 
-            CryptoHandle? cryptoHandle = null;
-            
+            CryptoHandle? cryptoHandle;
             lock (_handlesLock)
             {
-                if (_openHandles.TryGetValue(fileHandle, out cryptoHandle))
+                if (!_openHandles.Remove(fileHandle, out cryptoHandle))
                 {
-                    _openHandles.Remove(fileHandle);
+                    return;
                 }
             }
 
-            if (cryptoHandle != null)
+            try
             {
-                try
-                {
-                    // Close crypto streams (both if they exist)
-                    cryptoHandle.Dispose();
-                    
-                    // Close underlying handle
-                    if (cryptoHandle.UnderlyingHandle != IntPtr.Zero)
-                    {
-                        await _underlyingStorage.CloseAsync(cryptoHandle.PhysicalPath, cryptoHandle.UnderlyingHandle, cancellationToken);
-                    }
-                }
-                finally
-                {
-                    // Handle disposal is already done in cryptoHandle.Dispose()
-                }
+                // Writes what the crypto streams still hold. The handle is closed even if that fails.
+                cryptoHandle.Dispose();
+            }
+            finally
+            {
+                await CloseUnderlyingHandleAsync(cryptoHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        public virtual async Task CloseAsync(string path, IntPtr fileHandle, CancellationToken cancellationToken = default)
+        private async Task CloseUnderlyingHandleAsync(CryptoHandle cryptoHandle, CancellationToken cancellationToken)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(CryptorStorageDecoratorBase));
-            if (fileHandle == IntPtr.Zero) return;
-
-            CryptoHandle? cryptoHandle = null;
-            
-            lock (_handlesLock)
+            try
             {
-                if (_openHandles.TryGetValue(fileHandle, out cryptoHandle))
+                if (cryptoHandle.UnderlyingHandle != IntPtr.Zero)
                 {
-                    _openHandles.Remove(fileHandle);
+                    await _underlyingStorage.CloseAsync(cryptoHandle.PhysicalPath, cryptoHandle.UnderlyingHandle, cancellationToken).ConfigureAwait(false);
                 }
             }
-
-            if (cryptoHandle != null)
+            finally
             {
-                try
-                {
-                    // Close crypto streams (both if they exist)
-                    cryptoHandle.Dispose();
-                    
-                    // Close underlying handle
-                    if (cryptoHandle.UnderlyingHandle != IntPtr.Zero)
-                    {
-                        await _underlyingStorage.CloseAsync(cryptoHandle.PhysicalPath, cryptoHandle.UnderlyingHandle, cancellationToken);
-                    }
-                }
-                finally
-                {
-                    // Handle disposal is already done in cryptoHandle.Dispose()
-                }
+                cryptoHandle.LeaveOpenFile();
             }
         }
+
+        public virtual Task CloseAsync(string path, IntPtr fileHandle, CancellationToken cancellationToken = default) =>
+            CloseAsync(fileHandle, cancellationToken);
 
         public virtual async Task<int> ReadAsync(IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default)
         {
@@ -243,14 +219,19 @@ namespace UvfLib.Master.Decorators
 
         public async Task ShutdownAsync(CancellationToken cancellationToken = default)
         {
-            // Phase 1: Clean up our crypto handles first
-            await CloseAllCryptoHandlesInternalAsync();
-            
-            // Phase 2: Delegate shutdown to underlying storage
-            await _underlyingStorage.ShutdownAsync(cancellationToken);
-            
-            // Phase 3: Mark as disposed
-            _disposed = true;
+            try
+            {
+                // Phase 1: Clean up our crypto handles first
+                CloseAllCryptoHandles();
+            }
+            finally
+            {
+                // Phase 2: Delegate shutdown to underlying storage
+                await _underlyingStorage.ShutdownAsync(cancellationToken);
+                
+                // Phase 3: Mark as disposed
+                _disposed = true;
+            }
         }
 
         public Task<long> GetTotalCapacityAsync(CancellationToken cancellationToken = default)
@@ -265,11 +246,16 @@ namespace UvfLib.Master.Decorators
 
         public async Task CloseAllHandlesAsync(CancellationToken cancellationToken = default)
         {
-            // Phase 1: Clean up our crypto handles first
-            await CloseAllCryptoHandlesInternalAsync();
-            
-            // Phase 2: Delegate close all to underlying storage
-            await _underlyingStorage.CloseAllHandlesAsync(cancellationToken);
+            try
+            {
+                // Phase 1: Clean up our crypto handles first
+                CloseAllCryptoHandles();
+            }
+            finally
+            {
+                // Phase 2: Delegate close all to underlying storage
+                await _underlyingStorage.CloseAllHandlesAsync(cancellationToken);
+            }
             
             // Note: Don't mark as disposed - storage still usable for new opens
         }
@@ -330,10 +316,11 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// Internal method to clean up all crypto handles without closing underlying handles individually.
-        /// Used by ShutdownAsync and CloseAllHandlesAsync to prevent resource leaks.
+        /// Disposes the crypto streams of all open handles, which writes what they still hold. The storage below
+        /// closes its own handles in bulk. If writing fails for some, the others are still disposed and the first
+        /// error is thrown.
         /// </summary>
-        private async Task CloseAllCryptoHandlesInternalAsync()
+        private void CloseAllCryptoHandles()
         {
             List<CryptoHandle> handlesToClose;
             
@@ -344,15 +331,24 @@ namespace UvfLib.Master.Decorators
                 _openHandles.Clear();
             }
             
-            // Dispose crypto streams only (don't close underlying handles individually)
-            // The underlying storage will handle closing its handles in bulk
+            ExceptionDispatchInfo? firstError = null;
             foreach (var handle in handlesToClose)
             {
-                handle.Dispose(); // Disposes crypto streams and frees GC handles
+                try
+                {
+                    handle.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    firstError ??= ExceptionDispatchInfo.Capture(ex);
+                }
+                finally
+                {
+                    handle.LeaveOpenFile();
+                }
             }
-            
-            // No await needed - Dispose() is synchronous for crypto streams
-            await Task.CompletedTask;
+
+            firstError?.Throw();
         }
 
         #endregion
@@ -403,12 +399,8 @@ namespace UvfLib.Master.Decorators
                 var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
                 string physicalPath = pathResult.StoragePath;
                 
-                // 2. Open underlying file handle
-                var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, OpenFlags.ReadOnly, cancellationToken);
-                
-                // 3. Get underlying stream and wrap with decryption - NO IntPtr conversion!
-                var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
-                return WrapOrClose(underlyingStream, stream => _vault.GetDecryptingStream(stream, leaveOpen: false));
+                // 2. Open the underlying file and wrap its stream with decryption
+                return await OpenStreamAsync(physicalPath, OpenFlags.ReadOnly, stream => _vault.GetDecryptingStream(stream, leaveOpen: false), cancellationToken);
             }
             catch (Exception ex)
             {
@@ -460,21 +452,18 @@ namespace UvfLib.Master.Decorators
                     await _underlyingStorage.CreateDirectoryAsync(physicalParentDir, cancellationToken);
                 }
                 
-                // 4. Open underlying file handle. The chunk-aware stream keeps an existing file and needs read
-                // access to its header and chunks. The sequential stream replaces the file, as File.Create does:
-                // leftover chunks of a longer old file would stay behind under a different file key.
+                // 4. Open the underlying file and wrap its stream with encryption. The chunk-aware stream keeps an
+                // existing file and needs read access to its header and chunks. The sequential stream replaces the
+                // file, as File.Create does: leftover chunks of a longer old file would stay behind under a
+                // different file key.
                 bool physicalFileExists = await _underlyingStorage.FileExistsAsync(physicalPath, cancellationToken);
                 OpenFlags underlyingFlags = requestRandomWrite && physicalFileExists
                     ? OpenFlags.ReadWrite
                     : OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate;
-                var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, underlyingFlags, cancellationToken);
                 
-                // 5. Get underlying stream and wrap with encryption
-                var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
-                
-                return WrapOrClose(underlyingStream, stream => requestRandomWrite
+                return await OpenStreamAsync(physicalPath, underlyingFlags, stream => requestRandomWrite
                     ? _vault.GetRandomWriteEncryptingStream(stream, existingHeader: null, leaveOpen: false)
-                    : _vault.GetEncryptingStream(stream, leaveOpen: false));
+                    : _vault.GetEncryptingStream(stream, leaveOpen: false), cancellationToken);
             }
             catch (Exception ex)
             {
@@ -495,15 +484,10 @@ namespace UvfLib.Master.Decorators
                 var pathResult = await _pathTranslator.TranslateToStoragePathAsync(virtualPath);
                 string physicalPath = pathResult.StoragePath;
                 
-                // 2. Open underlying file handle
-                var underlyingHandle = await _underlyingStorage.OpenAsync(physicalPath, OpenFlags.ReadWrite, cancellationToken);
-                
-                // 3. Get underlying stream - for read/write, we need to handle both encryption and decryption
-                var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
-                
+                // 2. Open the underlying file
                 // Note: For read/write streams, we might need a more sophisticated wrapper
                 // For now, return the decrypting stream (most common use case)
-                return WrapOrClose(underlyingStream, stream => _vault.GetDecryptingStream(stream, leaveOpen: false));
+                return await OpenStreamAsync(physicalPath, OpenFlags.ReadWrite, stream => _vault.GetDecryptingStream(stream, leaveOpen: false), cancellationToken);
             }
             catch (Exception ex)
             {
@@ -741,12 +725,6 @@ namespace UvfLib.Master.Decorators
         #region Helper Methods
 
         /// <summary>
-        /// A stream over a handle that stays open after the stream is gone; the caller closes the handle.
-        /// </summary>
-        internal Stream GetUnderlyingStream(string physicalPath, IntPtr underlyingHandle) =>
-            UnderlyingStreams.Open(new UnderlyingFile(_underlyingStorage, physicalPath, underlyingHandle), StorageHandleOwnership.LeaveOpen);
-
-        /// <summary>
         /// Checks that a directory may be moved to <paramref name="destinationPath"/>, with the rules of a POSIX rename:
         /// not into itself, not over a file, and over an existing directory only when that one is empty (it is
         /// removed). Returns false when both paths are the same, as there is nothing to move.
@@ -785,24 +763,22 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// A stream that owns the handle: disposing the stream closes the handle.
+        /// Opens a file of the storage below and puts a crypto stream on top, which closes the file when it is
+        /// disposed. If that fails, e.g. because the file is truncated, the underlying handle is closed: nobody else
+        /// knows it, and the file must stay deletable.
         /// </summary>
-        protected Stream GetStreamFromUnderlyingHandle(string physicalPath, IntPtr underlyingHandle) =>
-            UnderlyingStreams.Open(new UnderlyingFile(_underlyingStorage, physicalPath, underlyingHandle), StorageHandleOwnership.CloseWithStream);
-
-        /// <summary>
-        /// Puts a crypto stream on top of <paramref name="underlyingStream"/>. If that fails, e.g. because the file is
-        /// truncated, the underlying handle is closed: nobody else knows it, and the file must stay deletable.
-        /// </summary>
-        private static Stream WrapOrClose(Stream underlyingStream, Func<Stream, Stream> wrap)
+        private protected async Task<Stream> OpenStreamAsync(string physicalPath, OpenFlags flags, Func<Stream, Stream> wrap, CancellationToken cancellationToken)
         {
+            OpenedFile file = await _underlyingFiles.OpenAsync(physicalPath, flags, StorageHandleOwnership.CloseWithStream, cancellationToken).ConfigureAwait(false);
             try
             {
-                return wrap(underlyingStream);
+                Stream stream = wrap(file.Stream);
+                (file.Stream as StorageHandleStream)?.CompleteOpening();
+                return stream;
             }
             catch
             {
-                underlyingStream.Dispose();
+                await file.Stream.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
         }
@@ -831,31 +807,9 @@ namespace UvfLib.Master.Decorators
         {
             if (!_disposed)
             {
-                // Use the same cleanup logic as shutdown, but synchronously
-                CloseAllCryptoHandlesSynchronously();
                 _disposed = true;
                 GC.SuppressFinalize(this);
-            }
-        }
-
-        /// <summary>
-        /// Synchronous version of crypto handle cleanup for Dispose() method.
-        /// </summary>
-        private void CloseAllCryptoHandlesSynchronously()
-        {
-            List<CryptoHandle> handlesToClose;
-            
-            // Get all handles and clear tracking immediately to maintain consistent state
-            lock (_handlesLock)
-            {
-                handlesToClose = new List<CryptoHandle>(_openHandles.Values);
-                _openHandles.Clear();
-            }
-            
-            // Dispose crypto streams only (synchronously)
-            foreach (var handle in handlesToClose)
-            {
-                handle.Dispose(); // Disposes crypto streams and frees GC handles
+                CloseAllCryptoHandles();
             }
         }
 

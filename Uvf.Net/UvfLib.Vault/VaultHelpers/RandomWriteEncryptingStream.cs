@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using UvfLib.Core.Api;
 using UvfLib.Core.Uvf;
 
@@ -295,8 +296,13 @@ namespace UvfLib.Vault.VaultHelpers
             return totalBytesRead;
         }
 
+        /// <summary>
+        /// Writes what is still in memory and closes the file. If that fails, the exception is thrown for a UVF file
+        /// after everything is closed. For Cryptomator v8 it is ignored, as it has always been.
+        /// </summary>
         protected override void Dispose(bool disposing)
         {
+            ExceptionDispatchInfo? error = null;
             if (!_disposed)
             {
                 if (disposing)
@@ -313,9 +319,9 @@ namespace UvfLib.Vault.VaultHelpers
                         // Flush any remaining data
                         Flush();
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Ignore flush errors during disposal
+                        error = _layout.HasEofBlock ? ExceptionDispatchInfo.Capture(ex) : null;
                     }
 
                     _chunkManager.Dispose();
@@ -330,6 +336,7 @@ namespace UvfLib.Vault.VaultHelpers
                 _disposed = true;
             }
             base.Dispose(disposing);
+            error?.Throw();
         }
 
         private void CheckDisposed()
@@ -366,17 +373,18 @@ namespace UvfLib.Vault.VaultHelpers
                 throw new IOException("The file would become larger than the format allows.");
 
             EnsureHeaderWritten();
-            if (value < _writtenLength)
+            bool isCut = value < _writtenLength;
+            if (isCut)
             {
                 _chunkManager.Truncate(value);
                 _writtenLength = value;
-                if (_layout.HasEofBlock)
-                {
-                    _underlyingStream.Flush(); // a small EOF block must not wait in the stream's own buffer
-                }
             }
 
             _virtualLength = value;
+            if (isCut && _layout.HasEofBlock)
+            {
+                _underlyingStream.Flush(); // a small EOF block must not wait in the stream's own buffer
+            }
         }
     }
 } 

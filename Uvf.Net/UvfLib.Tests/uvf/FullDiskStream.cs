@@ -8,6 +8,8 @@ internal sealed class FullDiskStream : MemoryStream
     /// <summary>Whether a file can be made shorter.</summary>
     public bool CanBeCut { get; set; } = true;
 
+    public bool CanBeFlushed { get; set; } = true;
+
     public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
     public override void Write(ReadOnlySpan<byte> buffer)
@@ -28,5 +30,13 @@ internal sealed class FullDiskStream : MemoryStream
         }
 
         base.SetLength(value);
+    }
+
+    public override void Flush()
+    {
+        if (!CanBeFlushed)
+        {
+            throw new IOException("Input/output error");
+        }
     }
 }

@@ -1,0 +1,120 @@
+namespace UvfLib.Master.Decorators
+{
+    /// <summary>
+    /// What all handles and streams that one vault instance has open on the same file share: the file's path, which
+    /// changes when it is moved, and its current length. A storage can tell a length only by path, which may by then
+    /// name another file, and some storages report writes late. So every write and cut is recorded here, and the
+    /// storage is asked only while a handle is opened or where nobody writes.
+    /// Writers in other processes or in other instances of the vault are not seen: on storages without direct stream
+    /// access, they must not write a file that this instance has open for writing.
+    /// </summary>
+    internal sealed class OpenFileState(string path)
+    {
+        private readonly object _lock = new();
+        private long? _length;
+        private int _changes;
+        private int _handles;
+        private int _writers;
+
+        /// <summary>Where the file is now. Not valid once it is detached.</summary>
+        public string Path { get; private set; } = path;
+
+        /// <summary>The file was deleted or replaced: it lives on only in its open handles, without a path.</summary>
+        public bool IsDetached { get; private set; }
+
+        /// <summary>The length in bytes of the encrypted file.</summary>
+        /// <exception cref="IOException">The file was deleted or replaced while it was being opened.</exception>
+        public long Length
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _length ?? throw new IOException("The file was deleted or replaced while it was being opened.");
+                }
+            }
+        }
+
+        public void AddHandle(bool isWriter)
+        {
+            lock (_lock)
+            {
+                _handles++;
+                _writers += isWriter ? 1 : 0;
+            }
+        }
+
+        /// <summary>Returns whether this was the last handle.</summary>
+        public bool RemoveHandle(bool isWriter)
+        {
+            lock (_lock)
+            {
+                _writers -= isWriter ? 1 : 0;
+                return --_handles == 0;
+            }
+        }
+
+        public void MoveTo(string path)
+        {
+            lock (_lock)
+            {
+                Path = path;
+            }
+        }
+
+        public void Detach()
+        {
+            lock (_lock)
+            {
+                IsDetached = true;
+            }
+        }
+
+        /// <summary>Records a write that ended at <paramref name="end"/>.</summary>
+        public void ExtendTo(long end)
+        {
+            lock (_lock)
+            {
+                _length = Math.Max(_length ?? 0, end);
+                _changes++;
+            }
+        }
+
+        /// <summary>Records that the file was cut or extended to <paramref name="length"/>.</summary>
+        public void SetLength(long length)
+        {
+            lock (_lock)
+            {
+                _length = length;
+                _changes++;
+            }
+        }
+
+        /// <summary>
+        /// Whether the storage knows the length better than this object, and by which path it can be asked. It does
+        /// not if the file has no path any more, or if a handle other than the asking one may have written.
+        /// </summary>
+        public bool CanLookUp(bool isAskedByWriter, out string path, out int changes)
+        {
+            lock (_lock)
+            {
+                path = Path;
+                changes = _changes;
+                bool hasOtherWriter = _writers > (isAskedByWriter ? 1 : 0);
+                return !IsDetached && (_length == null || !hasOtherWriter);
+            }
+        }
+
+        /// <summary>Takes over a length the storage reported, unless the file was written since it was asked.</summary>
+        public void SetLookedUpLength(long length, int changesBefore)
+        {
+            lock (_lock)
+            {
+                if (_changes == changesBefore)
+                {
+                    _length = length;
+                }
+            }
+        }
+    }
+}
