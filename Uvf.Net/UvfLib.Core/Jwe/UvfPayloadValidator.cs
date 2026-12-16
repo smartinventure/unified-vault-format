@@ -1,0 +1,173 @@
+using System.Text.Json;
+using UvfLib.Core.Api;
+using UvfLib.Core.Jwe.Recipients;
+using UvfLib.Core.Uvf;
+
+namespace UvfLib.Core.Jwe;
+
+/// <summary>
+/// The checks on unlock: implementation-notes.md, "Validation on Unlock", the format checks in
+/// vault-metadata/README.md, "Encrypted Payload", and limits for the cost of password-based key derivation.
+/// </summary>
+public static class UvfPayloadValidator
+{
+    private const string AlgorithmMember = "alg";
+
+    /// <summary>Has to pass before any key is derived from the payload.</summary>
+    /// <exception cref="InvalidVaultFileException">A check failed. The vault must not be unlocked.</exception>
+    public static void Validate(JweFile file, UvfPayload payload, SeedPins pins)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentNullException.ThrowIfNull(pins);
+
+        int specVersion = file.SpecVersion;
+        ValidateFormats(payload);
+        if (specVersion >= UvfSpec.NameShorteningVersion)
+        {
+            ValidateNameShorteningThreshold(payload.NameShorteningThreshold);
+        }
+
+        ValidateRecipients(file.Recipients, payload.RecipientDetails);
+        if (!pins.AreAllIn(ValidateSeeds(payload)))
+        {
+            throw new InvalidVaultFileException("A pinned seed is missing: the vault file is an older or forged version.");
+        }
+    }
+
+    private static void ValidateFormats(UvfPayload payload)
+    {
+        if (payload.FileFormat != UvfSpec.FileFormat)
+        {
+            throw new InvalidVaultFileException("The fileFormat is not supported.");
+        }
+
+        if (payload.NameFormat != UvfSpec.NameFormat)
+        {
+            throw new InvalidVaultFileException("The nameFormat is not supported.");
+        }
+
+        if (payload.Kdf != UvfSpec.KdfName)
+        {
+            throw new InvalidVaultFileException("The kdf is not supported.");
+        }
+    }
+
+    private static void ValidateNameShorteningThreshold(int? threshold)
+    {
+        if (threshold is not (null or UvfSpec.NameShorteningDisabled or >= UvfSpec.MinNameShorteningThreshold))
+        {
+            throw new InvalidVaultFileException(
+                $"The {UvfSpec.NameShorteningThresholdMember} is neither {UvfSpec.NameShorteningDisabled} " +
+                $"nor at least {UvfSpec.MinNameShorteningThreshold}.");
+        }
+    }
+
+    private static void ValidateRecipients(
+        IReadOnlyList<JweRecipientEntry> recipients,
+        Dictionary<string, RecipientDetails> recipientDetails)
+    {
+        var keyIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JweRecipientEntry recipient in recipients)
+        {
+            if (!keyIds.Add(recipient.KeyId))
+            {
+                throw new InvalidVaultFileException("Two recipients have the same kid.");
+            }
+
+            if (!recipientDetails.TryGetValue(recipient.KeyId, out RecipientDetails? details))
+            {
+                throw new InvalidVaultFileException("A recipient has no recipientDetails.");
+            }
+
+            ValidateRecipient(recipient, details);
+        }
+
+        if (keyIds.Count != recipientDetails.Count)
+        {
+            throw new InvalidVaultFileException("The recipientDetails contain an entry without a recipient.");
+        }
+    }
+
+    private static void ValidateRecipient(JweRecipientEntry recipient, RecipientDetails details)
+    {
+        if (recipient.Algorithm != details.Alg)
+        {
+            throw new InvalidVaultFileException("The alg of a recipient differs from its recipientDetails.");
+        }
+
+        KeyAlgorithmKind kind = KeyAlgorithm.KindOf(details.Alg);
+        if (kind == KeyAlgorithmKind.Symmetric && details.Jwk is not null)
+        {
+            throw new InvalidVaultFileException("The recipientDetails of a symmetric recipient contain a jwk.");
+        }
+
+        if (kind == KeyAlgorithmKind.PublicKey && details.Jwk is null)
+        {
+            throw new InvalidVaultFileException("The recipientDetails of a public-key recipient contain no jwk.");
+        }
+
+        if (details.Jwk is { } jwk)
+        {
+            ValidateJwk(jwk, details.Alg);
+        }
+
+        PasswordRecipient.EnsureParametersInBounds(recipient);
+        ScryptRecipient.EnsureParametersInBounds(recipient);
+    }
+
+    private static void ValidateJwk(JsonElement jwk, string algorithm)
+    {
+        if (jwk.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidVaultFileException("A jwk is not a JSON object.");
+        }
+
+        if (jwk.TryGetProperty(AlgorithmMember, out JsonElement jwkAlgorithm)
+            && (jwkAlgorithm.ValueKind != JsonValueKind.String || jwkAlgorithm.GetString() != algorithm))
+        {
+            throw new InvalidVaultFileException("The alg of a jwk differs from that of its recipientDetails.");
+        }
+    }
+
+    // Returns the digests of all seeds.
+    private static List<byte[]> ValidateSeeds(UvfPayload payload)
+    {
+        byte[] kdfSalt = JsonMembers.DecodeBytes(payload.KdfSalt, "kdfSalt");
+        if (kdfSalt.Length != UvfSpec.KdfSaltLength)
+        {
+            throw new InvalidVaultFileException($"The kdfSalt does not have {UvfSpec.KdfSaltLength} bytes.");
+        }
+
+        if (payload.Seeds.Count == 0)
+        {
+            throw new InvalidVaultFileException("The payload contains no seeds.");
+        }
+
+        var digests = new List<byte[]>(payload.Seeds.Count);
+        foreach ((string id, string seed) in payload.Seeds)
+        {
+            byte[] digest = SeedPins.DigestOf(seed, kdfSalt);
+
+            // The ID is public: every file header contains it. Comparing the text also rejects other encodings of it.
+            if (SeedId.ToText(SeedId.FromDigest(digest)) != id)
+            {
+                throw new InvalidVaultFileException("A seed ID does not match its seed.");
+            }
+
+            digests.Add(digest);
+        }
+
+        if (!payload.Seeds.ContainsKey(payload.InitialSeed))
+        {
+            throw new InvalidVaultFileException("The initialSeed is not among the seeds.");
+        }
+
+        if (!payload.Seeds.ContainsKey(payload.LatestSeed))
+        {
+            throw new InvalidVaultFileException("The latestSeed is not among the seeds.");
+        }
+
+        return digests;
+    }
+}

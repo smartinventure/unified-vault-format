@@ -9,6 +9,30 @@ public static class UvfSpec
     /// <summary>Spec version written for new vaults.</summary>
     public const int DefaultVersion = 2;
 
+    /// <summary>First spec version that defines nameShorteningThreshold. In older files the member is an unknown one.</summary>
+    public const int NameShorteningVersion = 2;
+
+    /// <summary>Payload member that turns on file name shortening.</summary>
+    public const string NameShorteningThresholdMember = "nameShorteningThreshold";
+
+    /// <summary>Smallest threshold for file name shortening: the length of "{hash}.shortened.uvf".</summary>
+    public const int MinNameShorteningThreshold = 46;
+
+    /// <summary>Threshold that turns file name shortening off explicitly.</summary>
+    public const int NameShorteningDisabled = -1;
+
+    /// <summary>The only file format of spec versions 1 and 2.</summary>
+    public const string FileFormat = "AES-256-GCM-32k";
+
+    /// <summary>The only name format of spec versions 1 and 2.</summary>
+    public const string NameFormat = "AES-SIV-512-B64URL";
+
+    /// <summary>The only key derivation function of spec versions 1 and 2.</summary>
+    public const string KdfName = "HKDF-SHA512";
+
+    /// <summary>Length of the vault's kdfSalt in bytes.</summary>
+    public const int KdfSaltLength = 32;
+
     /// <summary>KDF context for the seed digest the seed ID is taken from.</summary>
     public const string SeedDigestContext = "seedDigest";
 

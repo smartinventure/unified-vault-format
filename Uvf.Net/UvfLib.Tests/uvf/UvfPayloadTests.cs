@@ -1,0 +1,98 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Core.Api;
+using UvfLib.Core.Jwe;
+
+namespace UvfLib.Tests.Uvf;
+
+[TestClass]
+public class UvfPayloadTests
+{
+    private const string Secret = "c2VjcmV0";
+
+    [TestMethod]
+    [DataRow("{\"kdf\":\"a\",\"kdf\":\"b\"}")]
+    [DataRow("{\"kdf\":\"a\",\"\\u006bdf\":\"b\"}")] // the same name, escaped
+    [DataRow("{\"seeds\":{\"AAAAAA\":\"x\",\"AAAAAA\":\"y\"}}")]
+    [DataRow("{\"com.example\":[{\"a\":1,\"a\":2}]}")]
+    public void Parse_DuplicateMember_Rejected(string json) => AssertRejected(json, "duplicate");
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("[]")]
+    [DataRow("null")]
+    [DataRow("{\"kdf\":\"" + Secret + "\"")]
+    [DataRow("{\"kdf\":\"" + Secret + "\",}")]
+    [DataRow("{\"com.example\":\"\\ud800\"}")]
+    public void Parse_NotAStrictJsonObject_Rejected(string json) => AssertRejected(json, "JSON");
+
+    [TestMethod]
+    [DataRow("{\"kdf\":{\"" + Secret + "\":1}}")]
+    [DataRow("{\"seeds\":[]}")]
+    [DataRow("{\"seeds\":{\"" + Secret + "\":1}}")]
+    [DataRow("{\"recipientDetails\":{\"a\":1}}")]
+    [DataRow("{\"nameShorteningThreshold\":\"" + Secret + "\"}")]
+    [DataRow("{\"nameShorteningThreshold\":100.5}")]
+    public void Parse_WrongType_RejectedWithoutContent(string json) => AssertRejected(json, "wrong type");
+
+    [TestMethod]
+    [DataRow("{\"fileFormat\":null}")]
+    [DataRow("{\"nameFormat\":null}")]
+    [DataRow("{\"seeds\":null}")]
+    [DataRow("{\"seeds\":{\"a\":null}}")]
+    [DataRow("{\"initialSeed\":null}")]
+    [DataRow("{\"latestSeed\":null}")]
+    [DataRow("{\"kdf\":null}")]
+    [DataRow("{\"kdfSalt\":null}")]
+    [DataRow("{\"recipientDetails\":null}")]
+    [DataRow("{\"recipientDetails\":{\"a\":null}}")]
+    [DataRow("{\"recipientDetails\":{\"a\":{\"jwk\":null}}}")]
+    [DataRow("{\"nameShorteningThreshold\":null}")]
+    public void Parse_NullForDefinedMember_Rejected(string json) => AssertRejected(json, "null");
+
+    [TestMethod]
+    public void ToUtf8Json_UnknownMembers_PreservedUnchanged()
+    {
+        const string values = "{\"a\":123456789012345678901234567890,\"b\":1.10,\"c\":1e400,\"d\":[null,{\"e\":\"\\u00e4<+\"}],\"f\":null}";
+        const string json = "{\"com.example.x\":" + values + ",\"com.example.n\":null,"
+            + "\"recipientDetails\":{\"k\":{\"alg\":\"A256KW\",\"com.example.y\":" + values + "}}}";
+
+        UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes(json), 2);
+        using JsonDocument written = JsonDocument.Parse(payload.ToUtf8Json());
+
+        JsonElement root = written.RootElement;
+        AssertSameValues(values, root.GetProperty("com.example.x"));
+        AssertSameValues(values, root.GetProperty("recipientDetails").GetProperty("k").GetProperty("com.example.y"));
+        Assert.AreEqual(JsonValueKind.Null, root.GetProperty("com.example.n").ValueKind);
+        Assert.IsFalse(root.TryGetProperty("nameShorteningThreshold", out _));
+        Assert.IsFalse(root.GetProperty("recipientDetails").GetProperty("k").TryGetProperty("jwk", out _));
+    }
+
+    [TestMethod]
+    public void Parse_Seeds_KeepOrdinalComparer()
+    {
+        UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"a\":\"1\",\"A\":\"2\",\"_\":\"3\"}}"), 2);
+
+        Assert.AreSame(StringComparer.Ordinal, payload.Seeds.Comparer);
+        CollectionAssert.AreEqual(new[] { "A", "_", "a" }, payload.Seeds.Keys);
+    }
+
+    private static void AssertSameValues(string expected, JsonElement actual)
+    {
+        Assert.AreEqual(JsonNode.Parse(expected)!.ToJsonString(), JsonNode.Parse(actual.GetRawText())!.ToJsonString());
+        StringAssert.Contains(actual.GetRawText(), "123456789012345678901234567890");
+        StringAssert.Contains(actual.GetRawText(), "1.10");
+        StringAssert.Contains(actual.GetRawText(), "1e400");
+    }
+
+    private static void AssertRejected(string json, string reason)
+    {
+        InvalidVaultFileException e = Assert.ThrowsException<InvalidVaultFileException>(
+            () => UvfPayload.Parse(Encoding.UTF8.GetBytes(json), 2));
+
+        StringAssert.Contains(e.Message, reason);
+        Assert.IsFalse(e.ToString().Contains(Secret), "The message contains payload content.");
+    }
+}

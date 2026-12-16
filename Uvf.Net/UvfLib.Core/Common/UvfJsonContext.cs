@@ -10,6 +10,8 @@ namespace UvfLib.Core.Common
     /// This source generator eliminates reflection-based serialization warnings (IL3050, IL2026).
     /// </summary>
     [JsonSerializable(typeof(UvfMasterkeyPayload))]
+    [JsonSerializable(typeof(UvfPayload))] // Encrypted payload of vault.uvf, spec versions 1 and 2
+    [JsonSerializable(typeof(RecipientDetails))]
     [JsonSerializable(typeof(PayloadKey))]
     [JsonSerializable(typeof(PayloadKdf))]
     [JsonSerializable(typeof(PayloadSeed))]
