@@ -9,7 +9,8 @@ namespace UvfLib.Vault.VaultHelpers
     /// Stream wrapper that encrypts data using chunk-aware random write management.
     /// This stream supports random writes within encrypted files by managing chunks in memory.
     /// A UVF file is valid on disk at any time: a new one is written as a complete empty file at once, an existing one
-    /// is checked before anything is written, and whatever makes the file longer or shorter also moves its EOF block.
+    /// was checked before, and whatever makes the file longer or shorter also moves its EOF block.
+    /// A stream that changed nothing writes nothing.
     /// </summary>
     internal class RandomWriteEncryptingStream : Stream
     {
@@ -31,7 +32,15 @@ namespace UvfLib.Vault.VaultHelpers
         private bool _disposed = false;
         private bool _headerWritten = false;
 
-        public RandomWriteEncryptingStream(Stream underlyingStream, ICryptor cryptor, FileHeader fileHeader, bool leaveOpen = false)
+        /// <param name="underlyingStream">The encrypted file.</param>
+        /// <param name="cryptor">The vault's cryptor.</param>
+        /// <param name="fileHeader">The file's header, or the one for a new file. This stream disposes it.</param>
+        /// <param name="existingLength">
+        /// The cleartext length of an existing UVF file as <see cref="UvfFileOpener"/> proved it; null for a new file.
+        /// Not used for Cryptomator v8, where the file size decides.
+        /// </param>
+        /// <param name="leaveOpen">Whether the underlying stream stays open when this one is disposed.</param>
+        public RandomWriteEncryptingStream(Stream underlyingStream, ICryptor cryptor, FileHeader fileHeader, long? existingLength, bool leaveOpen)
         {
             _underlyingStream = underlyingStream ?? throw new ArgumentNullException(nameof(underlyingStream));
             _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
@@ -41,44 +50,41 @@ namespace UvfLib.Vault.VaultHelpers
             if (!_underlyingStream.CanWrite)
                 throw new ArgumentException("Underlying stream must be writable.", nameof(underlyingStream));
             
-            // Check if header already exists (for existing files)
-            if (_underlyingStream.CanSeek && _underlyingStream.Length > 0)
-            {
-                _headerWritten = true;
-            }
-            
-            _chunkManager = new ChunkManager(_underlyingStream, cryptor, fileHeader, leaveOpen: true);
-            _layout = _chunkManager.Layout;
+            var chunkFile = new ChunkFile(_underlyingStream, fileHeader);
+            _layout = chunkFile.Layout;
+            _chunkManager = new ChunkManager(chunkFile);
 
             try
             {
-                _virtualLength = _layout.HasEofBlock ? OpenOrCreateUvfFile() : GetCryptomatorLength();
+                if (!_layout.HasEofBlock)
+                {
+                    // Check if header already exists (for existing files)
+                    _headerWritten = _underlyingStream.CanSeek && _underlyingStream.Length > 0;
+                    _virtualLength = _underlyingStream.CanSeek ? _layout.CleartextLengthForListing(_underlyingStream.Length) : 0;
+                }
+                else
+                {
+                    if (!_underlyingStream.CanSeek)
+                        throw new ArgumentException("Random writes need a seekable underlying stream.", nameof(underlyingStream));
+
+                    if (existingLength == null)
+                    {
+                        EmptyUvfFile.Write(_underlyingStream, cryptor.FileHeaderCryptor().EncryptHeader(fileHeader), chunkFile.Cipher);
+                    }
+
+                    _headerWritten = true;
+                    _virtualLength = existingLength ?? 0;
+                }
             }
             catch
             {
                 _chunkManager.Dispose(); // holds no changes yet, so this writes nothing
+                _fileHeader.Dispose();
                 throw;
             }
 
             _writtenLength = _virtualLength;
         }
-
-        private long OpenOrCreateUvfFile()
-        {
-            if (!_underlyingStream.CanSeek)
-                throw new ArgumentException("Random writes need a seekable underlying stream.");
-
-            if (_headerWritten)
-                return _chunkManager.AuthenticateLastChunk();
-
-            EnsureHeaderWritten();
-            _chunkManager.CompleteTail(0);
-            _underlyingStream.Flush();
-            return 0;
-        }
-
-        private long GetCryptomatorLength() =>
-            _underlyingStream.CanSeek ? _layout.CleartextLengthForListing(_underlyingStream.Length) : 0;
 
         private void EnsureHeaderWritten()
         {
@@ -122,13 +128,38 @@ namespace UvfLib.Vault.VaultHelpers
             // first fills the gap with zeros, as a sparse write on a plain file reads back.
             FillGapWithZeros();
 
-            // Use ChunkManager to handle the write across potentially multiple chunks
-            _chunkManager.WriteAt(_virtualPosition, buffer);
-            
-            // Update virtual position and length
+            WriteChunks(_virtualPosition, buffer);
             _virtualPosition += count;
-            _writtenLength = Math.Max(_writtenLength, _virtualPosition);
-            _virtualLength = Math.Max(_virtualLength, _virtualPosition);
+        }
+
+        /// <summary>Hands the data to the chunk cache, chunk by chunk, and updates the length.</summary>
+        private void WriteChunks(long position, ReadOnlySpan<byte> data)
+        {
+            long end = position;
+            try
+            {
+                while (!data.IsEmpty)
+                {
+                    int count = _chunkManager.WriteAt(end, data);
+                    data = data.Slice(count);
+                    end += count;
+                }
+            }
+            catch when (_layout.HasEofBlock)
+            {
+                // The chunks accepted before the error are part of the file, on disk or with the next flush.
+                // A length that ignored them would let a later write fill them with zeros.
+                ExtendTo(end);
+                throw;
+            }
+
+            ExtendTo(end);
+        }
+
+        private void ExtendTo(long end)
+        {
+            _writtenLength = Math.Max(_writtenLength, end);
+            _virtualLength = Math.Max(_virtualLength, end);
         }
 
         private void FillGapWithZeros()
@@ -150,12 +181,9 @@ namespace UvfLib.Vault.VaultHelpers
             while (gapPosition < newLength)
             {
                 int count = (int)Math.Min(zeros.Length - (gapPosition % _layout.CleartextSize), newLength - gapPosition);
-                _chunkManager.WriteAt(gapPosition, zeros, 0, count);
+                WriteChunks(gapPosition, zeros.AsSpan(0, count));
                 gapPosition += count;
             }
-
-            _writtenLength = newLength;
-            _virtualLength = Math.Max(_virtualLength, newLength);
         }
 
         public override void Flush()
@@ -167,7 +195,6 @@ namespace UvfLib.Vault.VaultHelpers
             
             // Flush all dirty chunks to disk
             _chunkManager.FlushAll();
-            _chunkManager.CompleteTail(_writtenLength);
             
             // Flush the underlying stream
             _underlyingStream.Flush();
@@ -291,8 +318,8 @@ namespace UvfLib.Vault.VaultHelpers
                         // Ignore flush errors during disposal
                     }
 
-                    // Dispose the chunk manager
-                    _chunkManager?.Dispose();
+                    _chunkManager.Dispose();
+                    _fileHeader.Dispose(); // the content key
 
                     // Dispose underlying stream if we own it
                     if (!_leaveOpen)

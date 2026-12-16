@@ -46,7 +46,11 @@ namespace UvfLib.Vault.VaultHelpers
         {
         }
 
-        public EncryptingStream(Cryptor cryptor, Stream outputStream, bool leaveOpen, FileHeader? existingHeader)
+        /// <summary>
+        /// With an existing header, the file stays as it is until the first write replaces its body, unless
+        /// <paramref name="isBodyEmpty"/> says that there is nothing to replace.
+        /// </summary>
+        public EncryptingStream(Cryptor cryptor, Stream outputStream, bool leaveOpen, FileHeader? existingHeader, bool isBodyEmpty = false)
         {
             _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
             _outputStream = outputStream ?? throw new ArgumentNullException(nameof(outputStream));
@@ -74,10 +78,9 @@ namespace UvfLib.Vault.VaultHelpers
 
             if (existingHeader != null)
             {
-                // The file stays as it is until the first write replaces its body.
                 _headerWritten = true;
                 _isPendingChunkWritten = true;
-                _hasOldBody = true;
+                _hasOldBody = !isBodyEmpty;
                 return;
             }
 
@@ -85,9 +88,9 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 try
                 {
-                    EnsureHeaderWritten();
-                    WritePendingChunk();
-                    _outputStream.Flush();
+                    EmptyUvfFile.Write(_outputStream, _cryptor.FileHeaderCryptor().EncryptHeader(_fileHeader), _cipher);
+                    _headerWritten = true;
+                    _isPendingChunkWritten = true;
                 }
                 catch
                 {
@@ -160,8 +163,8 @@ namespace UvfLib.Vault.VaultHelpers
         {
             if (_hasOldBody && _layout.HasEofBlock && _outputStream.CanSeek)
             {
-                _outputStream.SetLength(BlockLayout.FileHeaderSize);
-                EncryptAndWriteChunk(0);
+                EncryptAndWriteChunk(0); // over the start of the old body, so that the file stays complete
+                _outputStream.SetLength(EmptyUvfFile.Size);
             }
 
             _hasOldBody = false;
@@ -196,7 +199,7 @@ namespace UvfLib.Vault.VaultHelpers
                 _outputStream.Position = GetEncryptedChunkStartPosition(_currentChunkNumber);
                 _outputStream.Write(_ciphertextBuffer, 0, size);
             }
-            catch (IOException) when (_layout.HasEofBlock)
+            catch when (_layout.HasEofBlock)
             {
                 TryRestoreLastFlush();
                 throw;
@@ -218,7 +221,7 @@ namespace UvfLib.Vault.VaultHelpers
                 _outputStream.Position = start;
                 _outputStream.Write(_ciphertextBuffer, 0, EncryptChunk(_bufferedBytesOnDisk));
             }
-            catch (IOException)
+            catch (Exception)
             {
                 // The caller reports the first error; the storage does not even allow the repair.
             }

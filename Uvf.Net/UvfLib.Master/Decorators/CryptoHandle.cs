@@ -52,7 +52,8 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>
         /// A file that was just created or truncated by opening this handle has 0 bytes, which is no valid UVF file.
-        /// Writes the complete empty file right away, as the handle may be closed without any write.
+        /// Writes the complete empty file right away, as the handle may be closed without any write. Keeps no stream:
+        /// another handle may write the file before this one does.
         /// </summary>
         internal void CompleteNewFile()
         {
@@ -66,7 +67,7 @@ namespace UvfLib.Master.Decorators
             Stream underlyingStream = GetUnderlyingStream();
             if (underlyingStream.Length == 0)
             {
-                _sequentialEncryptingStream = _vault.GetEncryptingStream(underlyingStream, leaveOpen: true);
+                _vault.WriteEmptyUvfFile(underlyingStream);
             }
         }
 
@@ -175,16 +176,17 @@ namespace UvfLib.Master.Decorators
             }
 
             DisposeDecryptingStream();
-            Stream underlyingStream = GetUnderlyingStream();
-            if (underlyingStream.Length == 0 && (offset == 0 || IsAppendMode))
+            Stream stream = _vault.GetFirstWriteStream(GetUnderlyingStream(), offset == 0 || IsAppendMode, out bool isSequential);
+            if (isSequential)
             {
-                underlyingStream.Position = 0;
-                _sequentialEncryptingStream = _vault.GetEncryptingStream(underlyingStream, leaveOpen: true);
-                return _sequentialEncryptingStream;
+                _sequentialEncryptingStream = stream;
+            }
+            else
+            {
+                _randomAccessStream = stream;
             }
 
-            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: true);
-            return _randomAccessStream;
+            return stream;
         }
 
         /// <summary>

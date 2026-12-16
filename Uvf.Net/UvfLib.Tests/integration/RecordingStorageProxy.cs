@@ -19,6 +19,9 @@ namespace UvfLib.Tests.integration
 
         public List<string> Calls => _calls.ToList();
 
+        /// <summary>Runs before each call, with the name of the member.</summary>
+        public Action<string>? BeforeCall { get; set; }
+
         private long _bytesWritten;
 
         /// <summary>Bytes passed to <see cref="IStorage.WriteAsync"/> on the underlying storage.</summary>
@@ -45,6 +48,7 @@ namespace UvfLib.Tests.integration
             ArgumentNullException.ThrowIfNull(targetMethod);
 
             _calls.Enqueue(targetMethod.Name);
+            BeforeCall?.Invoke(targetMethod.Name);
             if (targetMethod.Name == nameof(IStorage.WriteAsync) && args is { Length: > 3 } && args[3] is long size)
             {
                 Interlocked.Add(ref _bytesWritten, size);

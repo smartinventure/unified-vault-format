@@ -1,20 +1,22 @@
 using System.Buffers;
 using StorageLib.Abstractions;
+using UvfLib.Vault.VaultHelpers;
 
 namespace UvfLib.Master.Decorators
 {
     /// <summary>
     /// A seekable stream over an open handle of any <see cref="IStorage"/>, using the storage's own handle
     /// operations. Reads fill the buffer unless the file ends, as the crypto streams expect. The length is asked from
-    /// the storage once; this stream's writes and truncations keep it current, so writes through other handles of
-    /// the same file are not seen.
+    /// the storage once; this stream's writes and truncations keep it current. Writes through other handles of the
+    /// same file are seen only after <see cref="RefreshLength"/>.
     /// </summary>
-    internal sealed class StorageHandleStream : Stream
+    internal sealed class StorageHandleStream : Stream, IRefreshableStream
     {
         private readonly UnderlyingFile _file;
         private readonly StorageHandleOwnership _ownership;
         private long _position;
         private long? _length;
+        private long _ownLength; // how long this stream's own writes made the file
         private bool _isDisposed;
 
         public StorageHandleStream(UnderlyingFile file, StorageHandleOwnership ownership)
@@ -61,6 +63,7 @@ namespace UvfLib.Master.Decorators
             ObjectDisposedException.ThrowIf(_isDisposed, this);
             Wait(_file.Storage.TruncateAsync(_file.Path, _file.Handle, value));
             _length = value;
+            _ownLength = value;
         }
 
         public override int Read(byte[] buffer, int offset, int count) =>
@@ -134,7 +137,14 @@ namespace UvfLib.Master.Decorators
 
             _position += written;
             _length = Math.Max(length, _position);
+            _ownLength = Math.Max(_ownLength, _position);
         }
+
+        /// <summary>
+        /// Asks the storage for the length again when it is needed next. Some storages report what was written only
+        /// after the handle is closed, so the length never falls below what this stream wrote.
+        /// </summary>
+        public void RefreshLength() => _length = null;
 
         public override void Flush() => Wait(FlushAsync(CancellationToken.None));
 
@@ -183,8 +193,9 @@ namespace UvfLib.Master.Decorators
             }
 
             FileObject info = await _file.Storage.GetFileInfoAsync(_file.Path, cancellationToken).ConfigureAwait(false);
-            _length = info.Size;
-            return info.Size;
+            long length = Math.Max(info.Size, _ownLength);
+            _length = length;
+            return length;
         }
 
         private static unsafe IntPtr AddressOf(in MemoryHandle pin) => (IntPtr)pin.Pointer;

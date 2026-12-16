@@ -22,6 +22,7 @@ using CryptoOps = UvfLib.Core.Common.CryptographicOperations;
 using JwtBase64Url = Jose.Base64Url; // Alias for JWT Base64Url operations
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("UvfLib.Tests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TitanVault")]
 
 namespace UvfLib.Vault
 {
@@ -855,6 +856,12 @@ namespace UvfLib.Vault
             if (outputStream == null) throw new ArgumentNullException(nameof(outputStream));
             if (!outputStream.CanWrite) throw new ArgumentException("Output stream must be writable", nameof(outputStream));
 
+            bool isExistingFile = outputStream.CanSeek && outputStream.Length > 0;
+            if (ContentLayout.HasEofBlock && isExistingFile)
+            {
+                return OpenForRandomWrite(outputStream, UvfFileOpener.Open(_cryptor, outputStream, existingHeader), leaveOpen);
+            }
+
             FileHeader fileHeader;
             
             if (existingHeader != null)
@@ -862,7 +869,7 @@ namespace UvfLib.Vault
                 // Use the provided existing header
                 fileHeader = existingHeader;
             }
-            else if (outputStream.CanSeek && outputStream.Length > 0)
+            else if (isExistingFile)
             {
                 // The existing chunks are encrypted under this header's content key. A header that cannot be
                 // read must fail the open: a new header would make every existing chunk unreadable.
@@ -890,7 +897,54 @@ namespace UvfLib.Vault
                 fileHeader = _cryptor.FileHeaderCryptor().Create();
             }
 
-            return new VaultHelpers.RandomWriteEncryptingStream(outputStream, (ICryptor)_cryptor, fileHeader, leaveOpen);
+            return new RandomWriteEncryptingStream(outputStream, (ICryptor)_cryptor, fileHeader, existingLength: null, leaveOpen);
+        }
+
+        private RandomWriteEncryptingStream OpenForRandomWrite(Stream file, OpenedUvfFile opened, bool leaveOpen) =>
+            new(file, (ICryptor)_cryptor, opened.Header, opened.CleartextLength, leaveOpen);
+
+        /// <summary>
+        /// The stream for the first write of a handle, which stays the owner of <paramref name="file"/>. Writing an
+        /// empty file from its start on uses the sequential stream. The file is looked at now, not when the handle was
+        /// opened, as another handle may have written to it since.
+        /// </summary>
+        internal Stream GetFirstWriteStream(Stream file, bool startsAtBeginning, out bool isSequential)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
+
+            if (ContentLayout.HasEofBlock)
+            {
+                UvfFileOpener.Refresh(file);
+            }
+
+            if (file.Length == 0 && startsAtBeginning)
+            {
+                isSequential = true;
+                file.Position = 0;
+                return GetEncryptingStream(file, leaveOpen: true);
+            }
+
+            if (!ContentLayout.HasEofBlock || file.Length == 0)
+            {
+                isSequential = false;
+                return GetRandomWriteEncryptingStream(file, existingHeader: null, leaveOpen: true);
+            }
+
+            OpenedUvfFile opened = UvfFileOpener.Open(_cryptor, file);
+            isSequential = opened.CleartextLength == 0 && startsAtBeginning;
+            return isSequential
+                ? new EncryptingStream(_cryptor, file, leaveOpen: true, opened.Header, isBodyEmpty: true)
+                : OpenForRandomWrite(file, opened, leaveOpen: true);
+        }
+
+        /// <summary>Makes a file of 0 bytes a valid empty UVF file.</summary>
+        internal void WriteEmptyUvfFile(Stream file)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));
+
+            using FileHeader header = _cryptor.FileHeaderCryptor().Create();
+            using ChunkCipher cipher = ChunkCipher.For(header);
+            EmptyUvfFile.Write(file, _cryptor.FileHeaderCryptor().EncryptHeader(header), cipher);
         }
 
     }

@@ -22,9 +22,6 @@ namespace UvfLib.Vault.VaultHelpers
         private const int MAX_BULK_CHUNKS = 64;
         /// <summary>Below this many chunks a bulk read decrypts on the calling thread.</summary>
         private const int PARALLEL_THRESHOLD = 4;
-        /// <summary>How often opening looks at the end of a file that another handle may be writing.</summary>
-        private const int MAX_OPEN_ATTEMPTS = 5;
-        private const int OPEN_RETRY_DELAY_MS = 2;
 
         private readonly Stream _inputStream;
         private readonly bool _leaveOpen;
@@ -52,68 +49,38 @@ namespace UvfLib.Vault.VaultHelpers
             if (cryptor.FileHeaderCryptor() == null || cryptor.FileContentCryptor() == null)
                 throw new InvalidOperationException("Cryptor not fully initialized for file operations.");
 
-            // UVF v3 and Cryptomator v8 headers are both 68 bytes.
-            byte[] encryptedHeader = new byte[BlockLayout.FileHeaderSize];
-            int bytesRead = ReadUpTo(_inputStream, encryptedHeader);
-            if (bytesRead < encryptedHeader.Length)
-            {
-                throw new InvalidCiphertextException("Input stream ended before header could be fully read.");
-            }
-
-            _fileHeader = cryptor.FileHeaderCryptor().DecryptHeader(encryptedHeader);
-            _cipher = ChunkCipher.For(_fileHeader);
-            _cipherPool = new ChunkCipherPool(_fileHeader);
-            _layout = _cipher.Layout;
+            bool isUvf = cryptor.FileHeaderCryptor() is UvfLib.Core.V3.FileHeaderCryptorImpl;
+            _layout = isUvf ? BlockLayout.Uvf : BlockLayout.CryptomatorV8;
             _plaintextChunkSize = _layout.CleartextSize;
             _ciphertextChunkSize = _layout.CiphertextSize;
             _ciphertextChunkBuffer = new byte[_ciphertextChunkSize];
             _plaintextChunkBuffer = new byte[_plaintextChunkSize];
 
-            try
+            if (isUvf)
             {
-                _virtualLength = _layout.HasEofBlock
-                    ? AuthenticateLength()
-                    : _layout.CleartextLengthForListing(_inputStream.Length);
+                (_fileHeader, _virtualLength) = UvfFileOpener.Open(cryptor, _inputStream, _plaintextChunkBuffer);
+                _currentChunkNumber = GetChunkNumber(_virtualLength); // the last chunk is in the buffer now
+                _plaintextBufferLength = GetOffsetInChunk(_virtualLength);
             }
-            catch
+            else
             {
-                DisposeSecrets();
-                throw;
+                _fileHeader = ReadCryptomatorHeader(cryptor, _inputStream);
+                _virtualLength = _layout.CleartextLengthForListing(_inputStream.Length);
             }
+
+            _cipher = ChunkCipher.For(_fileHeader);
+            _cipherPool = new ChunkCipherPool(_fileHeader);
         }
 
-        /// <summary>
-        /// The cleartext length, proven by the last chunk: it must be authentic at the position the file size implies.
-        /// Another handle may be replacing that chunk right now, so a mismatch is checked again before it counts.
-        /// </summary>
-        private long AuthenticateLength()
+        private static FileHeader ReadCryptomatorHeader(Cryptor cryptor, Stream input)
         {
-            for (int attempt = 1; ; attempt++)
+            byte[] encryptedHeader = new byte[BlockLayout.FileHeaderSize];
+            if (ReadUpTo(input, encryptedHeader) < encryptedHeader.Length)
             {
-                try
-                {
-                    return LoadLastChunk(_inputStream.Length);
-                }
-                catch (CryptoException) when (attempt < MAX_OPEN_ATTEMPTS)
-                {
-                    Thread.Sleep(OPEN_RETRY_DELAY_MS);
-                    if (_inputStream is FileStream)
-                    {
-                        _inputStream.Flush(); // drops bytes the stream has read ahead
-                    }
-                }
-            }
-        }
-
-        private long LoadLastChunk(long fileSize)
-        {
-            long length = _layout.CleartextLength(fileSize);
-            if (!LoadChunk(GetChunkNumber(length)) || _plaintextBufferLength != GetOffsetInChunk(length))
-            {
-                throw new InvalidCiphertextException("The last block does not match the file size. The file is truncated or was changed while it was opened.");
+                throw new InvalidCiphertextException("Input stream ended before header could be fully read.");
             }
 
-            return length;
+            return cryptor.FileHeaderCryptor().DecryptHeader(encryptedHeader);
         }
 
         public override int Read(byte[] buffer, int offset, int count)
@@ -251,8 +218,37 @@ namespace UvfLib.Vault.VaultHelpers
             return bytesToCopy;
         }
 
-        /// <summary>Reads and decrypts chunk <paramref name="chunkNumber"/> into the plaintext buffer.</summary>
+        /// <summary>
+        /// Reads and decrypts chunk <paramref name="chunkNumber"/> into the plaintext buffer. An append by another
+        /// handle replaces the last chunk of a UVF file, so that one may be half written right now.
+        /// </summary>
         private bool LoadChunk(long chunkNumber)
+        {
+            if (!_layout.HasEofBlock || chunkNumber != GetChunkNumber(_virtualLength))
+            {
+                return TryLoadChunk(chunkNumber);
+            }
+
+            var watch = new FileChangeWatch();
+            while (true)
+            {
+                try
+                {
+                    return TryLoadChunk(chunkNumber);
+                }
+                catch (CryptoException)
+                {
+                    if (!watch.WaitForChange(_inputStream.Length, _ciphertextChunkBuffer))
+                    {
+                        throw;
+                    }
+
+                    UvfFileOpener.Refresh(_inputStream);
+                }
+            }
+        }
+
+        private bool TryLoadChunk(long chunkNumber)
         {
             _inputStream.Position = GetChunkStartPosition(chunkNumber);
             _currentChunkNumber = chunkNumber;
