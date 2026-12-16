@@ -388,7 +388,7 @@ namespace UvfLib.Tests
             // since we don't have a full cryptor setup in this test class
             
             // Arrange
-            string originalLongFilename = "VGhpc19pc19hX3ZlcnlfdmVyeV92ZXJ5X2xvbmdfZmlsZW5hbWVfdGhhdF93aWxsX2V4Y2VlZF90aGVfMjIwX2NoYXJhY3Rlcl9saW1pdF93aGVuX2VuY3J5cHRlZF9hbmRfYmFzZTY0X2VuY29kZWQudHh0.c9r";
+            string originalLongFilename = "VGhpc19pc19hX3ZlcnlfdmVyeV92ZXJ5X2xvbmdfZmlsZW5hbWVfdGhhdF93aWxsX2V4Y2VlZF90aGVfMjIwX2NoYXJhY3Rlcl9saW1pdF93aGVuX2VuY3J5cHRlZF9hbmRfYmFzZTY0X2VuY29kZWRfd2l0aF90aGVfY3J5cHRvbWF0b3JfZW5jcnlwdGlvbl9hbGdvcml0aG1fZm9yX2ZpbGVfbmFtZXMudHh0.c9r";
             string shortenedName = NameShorteningHelper.CreateShortenedDirectoryName(originalLongFilename);
             
             // Act & Assert - Verify the validation works
@@ -417,7 +417,7 @@ namespace UvfLib.Tests
         public void ShorteningWorkflow_EncryptThenValidate_WorksCorrectly()
         {
             // Arrange - Simulate the complete workflow
-            string longCleartext = "This_is_a_very_very_very_long_filename_that_will_definitely_exceed_the_220_character_limit_when_encrypted_and_base64_encoded.pdf";
+            string longCleartext = "This_is_a_very_very_very_long_filename_that_will_definitely_exceed_the_220_character_limit_when_encrypted_and_base64_encoded_with_cryptomator_encryption_algorithm.pdf";
             
             // Simulate encryption result (this would normally come from FileNameCryptor)
             byte[] cleartextBytes = Encoding.UTF8.GetBytes(longCleartext);
@@ -458,7 +458,7 @@ namespace UvfLib.Tests
             // This test simulates the complete encryption -> shortening -> decryption workflow
             
             // Step 1: Original cleartext filename
-            string originalCleartext = "My_Very_Long_Document_Name_That_Will_Definitely_Exceed_The_Cryptomator_Filename_Length_Threshold_When_Encrypted_With_AES_SIV_And_Base64URL_Encoded.pdf";
+            string originalCleartext = "My_Very_Long_Document_Name_That_Will_Definitely_Exceed_The_Cryptomator_Filename_Length_Threshold_When_Encrypted_With_AES_SIV_And_Base64URL_Encoded_By_A_Cryptomator_Vault.pdf";
             
             // Step 2: Simulate encryption (normally done by FileNameCryptor)
             byte[] cleartextBytes = Encoding.UTF8.GetBytes(originalCleartext);
