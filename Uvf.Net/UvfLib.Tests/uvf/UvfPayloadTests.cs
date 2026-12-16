@@ -71,6 +71,44 @@ public class UvfPayloadTests
     }
 
     [TestMethod]
+    [DataRow("fileFormat")]
+    [DataRow("nameFormat")]
+    [DataRow("seeds")]
+    [DataRow("initialSeed")]
+    [DataRow("latestSeed")]
+    [DataRow("kdf")]
+    [DataRow("kdfSalt")]
+    [DataRow("recipientDetails")]
+    [DataRow("nameShorteningThreshold")]
+    public void ToUtf8Json_DefinedNameInOther_Throws(string name)
+    {
+        var payload = new UvfPayload();
+        payload.Other[name] = JsonDocument.Parse("1").RootElement;
+
+        Assert.ThrowsException<InvalidOperationException>(() => payload.ToUtf8Json());
+    }
+
+    [TestMethod]
+    [DataRow("alg")]
+    [DataRow("jwk")]
+    public void ToUtf8Json_DefinedNameInOtherOfRecipient_Throws(string name)
+    {
+        var payload = new UvfPayload { RecipientDetails = { ["a"] = new RecipientDetails() } };
+        payload.RecipientDetails["a"].Other[name] = JsonDocument.Parse("1").RootElement;
+
+        Assert.ThrowsException<InvalidOperationException>(() => payload.ToUtf8Json());
+    }
+
+    [TestMethod]
+    public void ToUtf8Json_ThresholdSetInVersion1_Throws()
+    {
+        UvfPayload payload = UvfPayload.Parse("{\"nameShorteningThreshold\":100}"u8.ToArray(), 1);
+        payload.NameShorteningThreshold = 220;
+
+        Assert.ThrowsException<InvalidOperationException>(() => payload.ToUtf8Json());
+    }
+
+    [TestMethod]
     public void Parse_Seeds_KeepOrdinalComparer()
     {
         UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"a\":\"1\",\"A\":\"2\",\"_\":\"3\"}}"), 2);

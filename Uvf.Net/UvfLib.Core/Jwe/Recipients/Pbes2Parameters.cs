@@ -8,7 +8,10 @@ namespace UvfLib.Core.Jwe.Recipients;
 /// <summary>Salt input (p2s) and iteration count (p2c) of a PBES2 recipient (RFC 7518, section 4.8.1).</summary>
 public sealed class Pbes2Parameters
 {
-    /// <summary>Iteration count for new passwords.</summary>
+    /// <summary>
+    /// Iteration count for new passwords. Some JWE libraries refuse that many by default, for instance Jose.JWT more than
+    /// 120,000; applications that use them may need to allow this count to open our password recipients.
+    /// </summary>
     public const int DefaultIterations = 210_000;
 
     /// <summary>Lowest accepted iteration count, the minimum RFC 7518 recommends.</summary>

@@ -45,11 +45,13 @@ public static class EcdhRecipient
         return new RecipientDetails { Alg = KeyAlgorithm.EcdhEs, Jwk = StrictJson.ToElement(recipientKey.ToJson()) };
     }
 
-    /// <summary>Whether the recipient has a key on P-384; those on other curves belong to other applications.</summary>
+    /// <summary>
+    /// Whether the recipient is of this kind. Those with a key on another curve belong to other applications. One with a
+    /// missing or malformed key matches and is reported when it is used.
+    /// </summary>
     internal static bool Matches(JweRecipientEntry entry)
         => entry.Algorithm == KeyAlgorithm.EcdhEs
-            && entry.Members[EphemeralKeyMember] is JsonObject ephemeralKey
-            && P384Jwk.IsP384(ephemeralKey);
+            && !(entry.Members[EphemeralKeyMember] is JsonObject ephemeralKey && P384Jwk.IsOfOtherKind(ephemeralKey));
 
     /// <exception cref="InvalidVaultFileException">The header is malformed, or its key is not on P-384.</exception>
     internal static byte[] DeriveKek(JweRecipientEntry entry, ECDiffieHellman privateKey)

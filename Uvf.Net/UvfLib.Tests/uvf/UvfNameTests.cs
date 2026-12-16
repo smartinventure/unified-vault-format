@@ -163,6 +163,25 @@ public class UvfNameTests
         => Assert.ThrowsException<FormatException>(() => UvfName.DecodeCanonicalBase64Url(text));
 
     [TestMethod]
+    public void DecodeCanonicalBase64Url_AllPairsOfAsciiCharacters_OneTextPerByteValue()
+    {
+        var decoded = new List<byte>();
+        for (int pair = 0; pair < 128 * 128; pair++)
+        {
+            string text = $"{(char)(pair / 128)}{(char)(pair % 128)}";
+            try
+            {
+                decoded.Add(UvfName.DecodeCanonicalBase64Url(text).Single());
+            }
+            catch (FormatException)
+            {
+            }
+        }
+
+        CollectionAssert.AreEquivalent(Enumerable.Range(0, 256).Select(value => (byte)value).ToArray(), decoded);
+    }
+
+    [TestMethod]
     public void EnsureNormalizationAvailable_WithIcu_Returns() => UvfName.EnsureNormalizationAvailable();
 
     [TestMethod]

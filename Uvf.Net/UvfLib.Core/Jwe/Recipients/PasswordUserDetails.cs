@@ -8,8 +8,8 @@ namespace UvfLib.Core.Jwe.Recipients;
 
 /// <summary>
 /// What the recipientDetails of a named password user hold besides the algorithm: the parameters from which the user's
-/// KEK was derived, and that KEK wrapped with the <see cref="UserKekEscrow"/>. The user's unprotected header is an
-/// ordinary PBES2 one and contains none of this.
+/// KEK was derived, and that KEK wrapped with the <see cref="UserKekEscrow"/>, which binds it to these parameters and to
+/// the kid of the entry. The user's unprotected header is an ordinary PBES2 one and contains none of this.
 /// </summary>
 public sealed class PasswordUserDetails
 {

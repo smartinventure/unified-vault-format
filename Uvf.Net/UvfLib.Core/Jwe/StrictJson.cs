@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using UvfLib.Core.Api;
@@ -23,7 +25,7 @@ internal static class StrictJson
                 throw new InvalidVaultFileException($"The {description} is not a JSON object.");
             }
 
-            Check(document.RootElement, description);
+            Check(utf8Json.Span, description);
             return document;
         }
         catch (InvalidVaultFileException)
@@ -54,34 +56,36 @@ internal static class StrictJson
         return document.RootElement.Clone();
     }
 
-    private static void Check(JsonElement element, string description)
+    // Reads the text a second time instead of the document, which would create a string of every value.
+    private static void Check(ReadOnlySpan<byte> utf8Json, string description)
     {
-        switch (element.ValueKind)
+        char[] buffer = new char[utf8Json.Length]; // UTF-8 never has fewer bytes than UTF-16 has characters
+        try
         {
-            case JsonValueKind.Object:
-                var names = new HashSet<string>(StringComparer.Ordinal);
-                foreach (JsonProperty member in element.EnumerateObject())
+            var scopes = new Stack<HashSet<string>>();
+            var reader = new Utf8JsonReader(utf8Json);
+            while (reader.Read())
+            {
+                switch (reader.TokenType)
                 {
-                    if (!names.Add(member.Name))
-                    {
+                    case JsonTokenType.StartObject:
+                        scopes.Push(new HashSet<string>(StringComparer.Ordinal));
+                        break;
+                    case JsonTokenType.EndObject:
+                        scopes.Pop();
+                        break;
+                    case JsonTokenType.PropertyName when !scopes.Peek().Add(reader.GetString()!):
                         throw new InvalidVaultFileException($"The {description} contains a duplicate member name.");
-                    }
-
-                    Check(member.Value, description);
+                    case JsonTokenType.String:
+                        // Throws InvalidOperationException for invalid UTF-8 and unpaired surrogates.
+                        reader.CopyString(buffer);
+                        break;
                 }
-
-                break;
-            case JsonValueKind.Array:
-                foreach (JsonElement item in element.EnumerateArray())
-                {
-                    Check(item, description);
-                }
-
-                break;
-            case JsonValueKind.String:
-                // Throws InvalidOperationException for invalid UTF-8 and unpaired surrogates.
-                _ = element.GetString();
-                break;
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(buffer.AsSpan()));
         }
     }
 }

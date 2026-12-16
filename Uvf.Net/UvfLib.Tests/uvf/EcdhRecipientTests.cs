@@ -141,14 +141,14 @@ public class EcdhRecipientTests
         byte[] y = Base64Url.Decode(jwk["y"]!.GetValue<string>());
         y[^1] ^= 1;
         jwk["y"] = Base64Url.Encode(y);
-        AssertRejected(jwk);
+        AssertRejectedEverywhere(jwk);
 
         jwk["x"] = Base64Url.Encode(new byte[48]);
         jwk["y"] = Base64Url.Encode(new byte[48]);
-        AssertRejected(jwk);
+        AssertRejectedEverywhere(jwk);
 
         jwk["x"] = Base64Url.Encode(Enumerable.Repeat((byte)0xff, 48).ToArray()); // above the prime
-        AssertRejected(jwk);
+        AssertRejectedEverywhere(jwk);
     }
 
     [TestMethod]
@@ -162,16 +162,44 @@ public class EcdhRecipientTests
     }
 
     [TestMethod]
-    public void CanUnwrap_KeyOnOtherCurve_False()
+    [DataRow("crv", "P-256")]
+    [DataRow("crv", "X25519")]
+    [DataRow("kty", "OKP")]
+    public void TryUnwrap_KeyOfOtherKind_ReturnsNull(string name, string value)
     {
         using ECDiffieHellman alice = CreateKey();
         JweRecipientEntry entry = EcdhRecipient.Wrap(KeyId, P384Jwk.FromKey(alice), Cek);
         JsonObject header = entry.Header;
-        EphemeralKeyOf(header)["crv"] = "P-256";
+        EphemeralKeyOf(header)[name] = value;
         var key = new EcdhPrivateKey(alice);
+        var other = new JweRecipientEntry(header, entry.EncryptedKey);
 
         Assert.IsTrue(key.CanUnwrap(entry));
-        Assert.IsFalse(key.CanUnwrap(new JweRecipientEntry(header, entry.EncryptedKey)));
+        Assert.IsFalse(key.CanUnwrap(other));
+        Assert.IsNull(key.TryUnwrap(other));
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("1")]
+    [DataRow("{}")]
+    [DataRow("{\"kty\":\"EC\"}")]
+    [DataRow("{\"kty\":\"EC\",\"crv\":1}")]
+    [DataRow("{\"kty\":\"EC\",\"crv\":\"P-384\",\"x\":\"AAAA\",\"y\":\"AAAA\"}")]
+    public void TryUnwrap_MalformedEphemeralKey_Throws(string? ephemeralKey)
+    {
+        using ECDiffieHellman alice = CreateKey();
+        var header = new JsonObject { ["alg"] = "ECDH-ES+A256KW", ["kid"] = KeyId };
+        if (ephemeralKey is not null)
+        {
+            header["epk"] = JsonNode.Parse(ephemeralKey);
+        }
+
+        var key = new EcdhPrivateKey(alice);
+        var entry = new JweRecipientEntry(header, new byte[40]);
+
+        Assert.IsTrue(key.CanUnwrap(entry));
+        Assert.ThrowsException<InvalidVaultFileException>(() => key.TryUnwrap(entry));
     }
 
     [TestMethod]
@@ -184,15 +212,18 @@ public class EcdhRecipientTests
         Assert.ThrowsException<ArgumentException>(() => new EcdhPrivateKey(brainpool));
     }
 
-    // Both ways in: as key in the recipientDetails, and as ephemeral key in a header.
     private static void AssertRejected(JsonObject jwk)
+        => Assert.ThrowsException<InvalidVaultFileException>(() => P384Jwk.Parse(jwk));
+
+    // The second way in: as ephemeral key in a header.
+    private static void AssertRejectedEverywhere(JsonObject jwk)
     {
+        AssertRejected(jwk);
         using ECDiffieHellman alice = CreateKey();
         JweRecipientEntry entry = EcdhRecipient.Wrap(KeyId, P384Jwk.FromKey(alice), Cek);
         JsonObject header = entry.Header;
         header["epk"] = jwk.DeepClone();
 
-        Assert.ThrowsException<InvalidVaultFileException>(() => P384Jwk.Parse(jwk));
         Assert.ThrowsException<InvalidVaultFileException>(
             () => new EcdhPrivateKey(alice).TryUnwrap(new JweRecipientEntry(header, entry.EncryptedKey)));
     }

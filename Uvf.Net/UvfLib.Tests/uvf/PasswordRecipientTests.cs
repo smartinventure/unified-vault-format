@@ -41,7 +41,6 @@ public class PasswordRecipientTests
 
         Assert.IsNull(key.TryUnwrap(CreatePbes2("secret"), out byte[]? kek));
         Assert.IsNull(kek);
-        Assert.IsNull(key.TryUnwrap(CreateScrypt("secret")));
     }
 
     [TestMethod]
@@ -95,28 +94,6 @@ public class PasswordRecipientTests
     }
 
     [TestMethod]
-    public void TryUnwrap_ScryptRecipient_GivesKey()
-    {
-        JweRecipientEntry entry = CreateScrypt("secret");
-        using var key = new PasswordKey("secret".ToCharArray());
-
-        CollectionAssert.AreEqual(Cek, key.TryUnwrap(entry));
-        JsonObject parameters = entry.Header["io.speedbits.uvf.scrypt"]!.AsObject();
-        CollectionAssert.AreEqual(new[] { "alg", "kid", "io.speedbits.uvf.scrypt" }, entry.Header.Select(m => m.Key).ToArray());
-        CollectionAssert.AreEqual(new[] { "n", "r", "p", "salt" }, parameters.Select(m => m.Key).ToArray());
-        Assert.AreEqual("A256KW", entry.Algorithm);
-    }
-
-    [TestMethod]
-    public void CreateDetails_Scrypt_CommitsToCost()
-    {
-        RecipientDetails details = ScryptRecipient.CreateDetails(new ScryptParameters());
-
-        Assert.AreEqual("A256KW", details.Alg);
-        Assert.AreEqual("{\"n\":32768,\"r\":8,\"p\":1}", details.Other["io.speedbits.uvf.scrypt"].GetRawText());
-    }
-
-    [TestMethod]
     [DataRow("p2c", "999")]
     [DataRow("p2c", "5000001")]
     [DataRow("p2c", "-1")]
@@ -130,25 +107,6 @@ public class PasswordRecipientTests
     {
         JsonObject header = CreatePbes2("secret").Header;
         AssertRejectedWithoutKeyDerivation(header, header, name, value);
-    }
-
-    [TestMethod]
-    [DataRow("n", "32767")]
-    [DataRow("n", "8192")]
-    [DataRow("n", "0")]
-    [DataRow("n", "-2147483648")]
-    [DataRow("n", "524288")] // 512 MiB with r = 8
-    [DataRow("r", "0")]
-    [DataRow("r", "65")] // just above 256 MiB
-    [DataRow("r", "2147483647")]
-    [DataRow("p", "0")]
-    [DataRow("p", "5")]
-    [DataRow("salt", "\"AAAA\"")]
-    [DataRow("salt", null)]
-    public void TryUnwrap_ScryptParametersUnusable_Throws(string name, string? value)
-    {
-        JsonObject header = ScryptRecipient.Wrap(KeyId, new ScryptParameters(), kek: new byte[32], Cek).Header;
-        AssertRejectedWithoutKeyDerivation(header, header["io.speedbits.uvf.scrypt"]!.AsObject(), name, value);
     }
 
     [TestMethod]
@@ -235,7 +193,8 @@ public class PasswordRecipientTests
     {
         string json = JweFile.Encrypt(UvfProtectedHeader.Create(2), "{\"a\":1}"u8.ToArray(), Cek, new[] { entry }).Serialize();
 
-        // By default Jose.JWT refuses more than 120,000 iterations.
+        // By default Jose.JWT refuses more than 120,000 iterations, so an application that reads our files with it has to
+        // allow our default of 210,000 in the same way.
         Jose.JwtSettings settings = new Jose.JwtSettings().RegisterJwa(
             Jose.JweAlgorithm.PBES2_HS512_A256KW,
             new Jose.Pbse2HmacShaKeyManagementWithAesKeyWrap(
@@ -253,15 +212,8 @@ public class PasswordRecipientTests
         return PasswordRecipient.Wrap(KeyId, parameters, key.DeriveKek(parameters), Cek);
     }
 
-    private static JweRecipientEntry CreateScrypt(string password)
-    {
-        using var key = new PasswordKey(password.ToCharArray());
-        var parameters = new ScryptParameters(cost: 1 << 14); // the lowest, for 16 MiB of memory
-        return ScryptRecipient.Wrap(KeyId, parameters, key.DeriveKek(parameters), Cek);
-    }
-
     // A key derivation would need far more memory or time than reading the parameters.
-    private static void AssertRejectedWithoutKeyDerivation(JsonObject header, JsonObject parameters, string name, string? value)
+    internal static void AssertRejectedWithoutKeyDerivation(JsonObject header, JsonObject parameters, string name, string? value)
     {
         parameters.Remove(name);
         if (value is not null)

@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using UvfLib.Core.Api;
 
 namespace UvfLib.Core.Jwe.Recipients;
 
@@ -44,13 +43,4 @@ public static class PasswordRecipient
     public static RecipientDetails CreateDetails() => new() { Alg = KeyAlgorithm.Pbes2 };
 
     internal static bool Matches(JweRecipientEntry entry) => entry.Algorithm == KeyAlgorithm.Pbes2;
-
-    /// <exception cref="InvalidVaultFileException">It is a recipient of this kind, and its parameters are unusable.</exception>
-    internal static void EnsureParametersInBounds(JweRecipientEntry entry)
-    {
-        if (Matches(entry))
-        {
-            _ = Pbes2Parameters.Read(entry.Members);
-        }
-    }
 }

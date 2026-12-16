@@ -1,6 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using UvfLib.Core.Api;
-using UvfLib.Core.Common;
+using ZeroingOperations = System.Security.Cryptography.CryptographicOperations;
 
 namespace UvfLib.Core.Uvf;
 
@@ -13,6 +14,7 @@ public static class UvfName
     private const string ComposedSample = "\u00E9";
     private const string DecomposedSample = "e\u0301";
     private const int Base64GroupLength = 4;
+    private const int BytesPerBase64Group = 3;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -73,17 +75,33 @@ public static class UvfName
     public static byte[] DecodeCanonicalBase64Url(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        int groups = (text.Length + Base64GroupLength - 1) / Base64GroupLength;
-        string standard = text.Replace('-', '+').Replace('_', '/').PadRight(groups * Base64GroupLength, '=');
-        byte[] decoded = Convert.FromBase64String(standard);
+        int paddedLength = (text.Length + Base64GroupLength - 1) / Base64GroupLength * Base64GroupLength;
 
-        // The decoder above accepts '+', '/', '=', whitespace and non-zero trailing bits. Encoding again shows them.
-        if (!string.Equals(Base64Url.Encode(decoded), text, StringComparison.Ordinal))
+        // The text can be a secret, so there are no strings here, and the buffers are wiped.
+        char[] standard = new char[paddedLength];
+        char[] encodedAgain = new char[paddedLength];
+        byte[] decoded = new byte[text.Length * BytesPerBase64Group / Base64GroupLength];
+        bool isCanonical = false;
+        try
         {
-            throw new FormatException("The text is not canonical unpadded base64url.");
-        }
+            ToStandardBase64(text, standard);
 
-        return decoded;
+            // The decoder ignores non-zero trailing bits. Encoding again shows them.
+            isCanonical = Convert.TryFromBase64Chars(standard, decoded, out int decodedLength)
+                && decodedLength == decoded.Length
+                && Convert.TryToBase64Chars(decoded, encodedAgain, out _)
+                && encodedAgain.AsSpan().SequenceEqual(standard);
+            return isCanonical ? decoded : throw NotCanonical();
+        }
+        finally
+        {
+            ZeroingOperations.ZeroMemory(MemoryMarshal.AsBytes(standard.AsSpan()));
+            ZeroingOperations.ZeroMemory(MemoryMarshal.AsBytes(encodedAgain.AsSpan()));
+            if (!isCanonical)
+            {
+                ZeroingOperations.ZeroMemory(decoded);
+            }
+        }
     }
 
     /// <summary>
@@ -128,6 +146,24 @@ public static class UvfName
         EnsureValid(name);
         return name;
     }
+
+    // Translates the alphabet and adds the padding. Padding in the text itself is not allowed.
+    private static void ToStandardBase64(string text, Span<char> standard)
+    {
+        standard.Fill('=');
+        for (int i = 0; i < text.Length; i++)
+        {
+            standard[i] = text[i] switch
+            {
+                '-' => '+',
+                '_' => '/',
+                char c when char.IsAsciiLetterOrDigit(c) => c,
+                _ => throw NotCanonical(),
+            };
+        }
+    }
+
+    private static FormatException NotCanonical() => new("The text is not canonical unpadded base64url.");
 
     private static bool IsNormalized(string name)
     {

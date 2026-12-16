@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using Org.BouncyCastle.Crypto.Generators;
-using UvfLib.Core.Api;
 using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.Jwe.Recipients;
@@ -58,13 +57,4 @@ public static class ScryptRecipient
 
     internal static ScryptParameters ReadParameters(JweRecipientEntry entry)
         => ScryptParameters.Read(JsonMembers.GetObject(entry.Members, ParametersMember));
-
-    /// <exception cref="InvalidVaultFileException">It is a recipient of this kind, and its parameters are unusable.</exception>
-    internal static void EnsureParametersInBounds(JweRecipientEntry entry)
-    {
-        if (Matches(entry))
-        {
-            _ = ReadParameters(entry);
-        }
-    }
 }

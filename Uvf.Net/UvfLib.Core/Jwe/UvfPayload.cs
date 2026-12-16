@@ -22,13 +22,21 @@ public sealed class UvfPayload
     private const string KdfMember = "kdf";
     private const string KdfSaltMember = "kdfSalt";
     private const string RecipientDetailsMember = "recipientDetails";
-    private const string JwkMember = "jwk";
 
     private static readonly string[] RequiredMembers =
     {
         FileFormatMember, NameFormatMember, SeedsMember, InitialSeedMember, LatestSeedMember, KdfMember, KdfSaltMember,
         RecipientDetailsMember,
     };
+
+    private static readonly string[] DefinedRecipientMembers =
+    {
+        Jwe.RecipientDetails.AlgorithmMember, Jwe.RecipientDetails.JwkMember,
+    };
+
+    /// <summary>The spec version of the file this payload is for. It decides which members are defined.</summary>
+    [JsonIgnore]
+    public int SpecVersion { get; internal set; } = UvfSpec.DefaultVersion;
 
     /// <summary>The content encryption format.</summary>
     [JsonPropertyName(FileFormatMember)]
@@ -95,9 +103,11 @@ public sealed class UvfPayload
 
         try
         {
-            return hasThreshold && !isThresholdDefined
+            UvfPayload payload = hasThreshold && !isThresholdDefined
                 ? ReadWithUnknownThreshold(root, threshold)
                 : JsonSerializer.Deserialize(utf8Json.Span, UvfJsonContext.Default.UvfPayload)!;
+            payload.SpecVersion = specVersion;
+            return payload;
         }
         catch (JsonException)
         {
@@ -107,7 +117,27 @@ public sealed class UvfPayload
     }
 
     /// <summary>The payload as JSON, ready to be encrypted. The caller wipes the result.</summary>
-    public byte[] ToUtf8Json() => JsonSerializer.SerializeToUtf8Bytes(this, UvfJsonContext.Default.UvfPayload);
+    /// <exception cref="InvalidOperationException">
+    /// A member with a defined name is in <see cref="Other"/> and could be written twice, or a threshold is set although
+    /// the spec version has none.
+    /// </exception>
+    public byte[] ToUtf8Json()
+    {
+        bool isThresholdDefined = SpecVersion >= UvfSpec.NameShorteningVersion;
+        if (!isThresholdDefined && NameShorteningThreshold is not null)
+        {
+            throw new InvalidOperationException($"Spec version {SpecVersion} has no {UvfSpec.NameShorteningThresholdMember}.");
+        }
+
+        if (RequiredMembers.Any(Other.ContainsKey)
+            || (isThresholdDefined && Other.ContainsKey(UvfSpec.NameShorteningThresholdMember))
+            || RecipientDetails.Values.Any(details => DefinedRecipientMembers.Any(details.Other.ContainsKey)))
+        {
+            throw new InvalidOperationException("A member that the specification defines is among the unknown members.");
+        }
+
+        return JsonSerializer.SerializeToUtf8Bytes(this, UvfJsonContext.Default.UvfPayload);
+    }
 
     // Before spec version 2 the member has no meaning and may have any value, which has to be preserved.
     private static UvfPayload ReadWithUnknownThreshold(JsonElement root, JsonElement threshold)
@@ -140,7 +170,7 @@ public sealed class UvfPayload
         foreach (JsonElement recipient in ValuesOf(root, RecipientDetailsMember))
         {
             yield return recipient;
-            if (recipient.ValueKind == JsonValueKind.Object && recipient.TryGetProperty(JwkMember, out JsonElement jwk))
+            if (recipient.ValueKind == JsonValueKind.Object && recipient.TryGetProperty(Jwe.RecipientDetails.JwkMember, out JsonElement jwk))
             {
                 yield return jwk;
             }

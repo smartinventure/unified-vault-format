@@ -47,7 +47,7 @@ public sealed class P384Jwk
     public static P384Jwk Parse(JsonObject jwk)
     {
         ArgumentNullException.ThrowIfNull(jwk);
-        if (!IsP384(jwk))
+        if (TryGetText(jwk, KeyTypeMember) != KeyType || TryGetText(jwk, CurveMember) != Curve)
         {
             throw new InvalidVaultFileException($"A public key is not of type {KeyType} on the curve {Curve}.");
         }
@@ -86,11 +86,14 @@ public sealed class P384Jwk
         Q = new ECPoint { X = _x, Y = _y },
     });
 
-    /// <summary>Whether the JWK claims to be a key on this curve. Says nothing about the coordinates.</summary>
-    internal static bool IsP384(JsonObject jwk) => HasValue(jwk, KeyTypeMember, KeyType) && HasValue(jwk, CurveMember, Curve);
+    /// <summary>Whether the JWK names another key type or curve. False if one of the two is missing or malformed.</summary>
+    internal static bool IsOfOtherKind(JsonObject jwk)
+        => TryGetText(jwk, KeyTypeMember) is { } keyType
+            && TryGetText(jwk, CurveMember) is { } curve
+            && (keyType != KeyType || curve != Curve);
 
-    private static bool HasValue(JsonObject jwk, string name, string expected)
-        => jwk[name] is JsonValue value && value.TryGetValue(out string? text) && text == expected;
+    private static string? TryGetText(JsonObject jwk, string name)
+        => jwk[name] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
 
     private static bool IsOnCurve(byte[] x, byte[] y)
     {

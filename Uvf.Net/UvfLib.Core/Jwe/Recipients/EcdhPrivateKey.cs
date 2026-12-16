@@ -25,8 +25,7 @@ public sealed class EcdhPrivateKey : IRecipientKey
     /// <inheritdoc />
     public byte[]? TryUnwrap(JweRecipientEntry entry)
     {
-        ArgumentNullException.ThrowIfNull(entry);
-        if (entry.Algorithm != KeyAlgorithm.EcdhEs)
+        if (!CanUnwrap(entry))
         {
             return null;
         }

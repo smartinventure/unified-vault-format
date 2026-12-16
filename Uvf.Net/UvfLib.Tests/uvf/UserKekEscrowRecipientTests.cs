@@ -1,8 +1,6 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
 using UvfLib.Core.Jwe.Recipients;
 
@@ -17,28 +15,63 @@ public class UserKekEscrowRecipientTests
 
     private static readonly byte[] AdminKek = RandomNumberGenerator.GetBytes(32);
 
+    // Computed without this library: HKDF with Python's hmac module, AES key wrap (RFC 3394) written in Python over the
+    // AES block function of the openssl command, both checked against published vectors before. Inputs: see Fixed*.
+    // HKDF-SHA512 info: "io.speedbits.uvf.userKekWrapping" 00 | 0000001a kid | 00000010 p2s | 00033450
+    // Escrow key: 2a880da2b3aafe630e51659e47a73dc4ce62f6ca0d2eccf447606992382a9634
+    private const string FixedWrappedKek =
+        "E5A5EA91E67D6B79877FE776F6E16D7C119CF9326905E77065D6AAA0ECAEC3596C6DFB64706BBAEA";
+
+    private const string FixedKeyId = "io.speedbits.uvf.user.b\u00f3b"; // two bytes in UTF-8
+    private const int FixedIterations = 210_000;
+
+    private static readonly byte[] FixedAdminKek = Sequence(0x40, 32);
+    private static readonly byte[] FixedUserKek = Sequence(0x80, 32);
+    private static readonly byte[] FixedSalt = Sequence(0, 16);
+
     [TestMethod]
-    public void Wrap_KnownAdminKek_UsesDocumentedDerivation()
+    public void Wrap_FixedInputs_MatchesIndependentValue()
     {
-        byte[] userKek = RandomNumberGenerator.GetBytes(32);
-        byte[] escrowKey = HKDF.DeriveKey(
-            HashAlgorithmName.SHA512, AdminKek, 32, Array.Empty<byte>(), Encoding.ASCII.GetBytes("io.speedbits.uvf.userKekWrapping"));
-        using var escrow = new UserKekEscrow(AdminKek);
+        using var escrow = new UserKekEscrow(FixedAdminKek);
+        var parameters = new Pbes2Parameters(FixedSalt, FixedIterations);
 
-        byte[] wrapped = escrow.Wrap(userKek);
+        byte[] wrapped = escrow.Wrap(FixedKeyId, parameters, FixedUserKek);
 
-        CollectionAssert.AreEqual(AesKeyWrap.Wrap(escrowKey, userKek), wrapped);
-        CollectionAssert.AreEqual(userKek, escrow.TryUnwrap(wrapped));
+        Assert.AreEqual(FixedWrappedKek, Convert.ToHexString(wrapped));
+        CollectionAssert.AreEqual(FixedUserKek, escrow.TryUnwrap(FixedKeyId, parameters, wrapped));
     }
+
+    // The other kid is as long in UTF-8, so that only its content can make the difference.
+    [TestMethod]
+    public void TryUnwrap_MovedToOtherKeyId_ReturnsNull()
+        => AssertNotUnwrapped("io.speedbits.uvf.user.anna", new Pbes2Parameters(FixedSalt, FixedIterations));
+
+    [TestMethod]
+    public void TryUnwrap_OtherSalt_ReturnsNull()
+        => AssertNotUnwrapped(FixedKeyId, new Pbes2Parameters(Sequence(1, 16), FixedIterations));
+
+    [TestMethod]
+    public void TryUnwrap_OtherIterationCount_ReturnsNull()
+        => AssertNotUnwrapped(FixedKeyId, new Pbes2Parameters(FixedSalt, FixedIterations - 1));
 
     [TestMethod]
     public void TryUnwrap_OtherAdminKekOrUserKek_ReturnsNull()
     {
-        byte[] userKek = RandomNumberGenerator.GetBytes(32);
-        using var escrow = new UserKekEscrow(AdminKek);
-        using var fromUser = new UserKekEscrow(userKek);
+        var parameters = new Pbes2Parameters(FixedSalt, FixedIterations);
+        using var escrow = new UserKekEscrow(FixedAdminKek);
+        using var fromUser = new UserKekEscrow(FixedUserKek);
 
-        Assert.IsNull(fromUser.TryUnwrap(escrow.Wrap(userKek)));
+        Assert.IsNull(fromUser.TryUnwrap(FixedKeyId, parameters, escrow.Wrap(FixedKeyId, parameters, FixedUserKek)));
+    }
+
+    [TestMethod]
+    public void TryUnwrap_AfterDispose_Throws()
+    {
+        var escrow = new UserKekEscrow(FixedAdminKek);
+        escrow.Dispose();
+
+        Assert.ThrowsException<ObjectDisposedException>(
+            () => escrow.TryUnwrap(FixedKeyId, new Pbes2Parameters(FixedSalt, FixedIterations), new byte[40]));
     }
 
     [TestMethod]
@@ -49,7 +82,7 @@ public class UserKekEscrowRecipientTests
 
         // What an administrator does on every save, with nothing but the details from the payload.
         PasswordUserDetails user = PasswordUserDetails.TryRead(RoundTrip(details))!;
-        byte[] userKek = escrow.TryUnwrap(user.WrappedKek)!;
+        byte[] userKek = escrow.TryUnwrap(KeyId, user.Parameters, user.WrappedKek)!;
         JweRecipientEntry entry = PasswordRecipient.Wrap(KeyId, user.Parameters, userKek, PasswordRecipientTests.ContentKey);
 
         PasswordRecipientTests.AssertJoseDecrypts(entry, "bob's password");
@@ -96,13 +129,24 @@ public class UserKekEscrowRecipientTests
         Assert.IsNull(PasswordUserDetails.TryRead(otherAlgorithm));
     }
 
+    private static void AssertNotUnwrapped(string keyId, Pbes2Parameters parameters)
+    {
+        using var escrow = new UserKekEscrow(FixedAdminKek);
+        byte[] wrapped = escrow.Wrap(FixedKeyId, new Pbes2Parameters(FixedSalt, FixedIterations), FixedUserKek);
+
+        Assert.IsNull(escrow.TryUnwrap(keyId, parameters, wrapped));
+    }
+
+    private static byte[] Sequence(byte first, int length)
+        => Enumerable.Range(first, length).Select(value => (byte)value).ToArray();
+
     private static RecipientDetails AddUser(string password)
     {
         using var key = new PasswordKey(password.ToCharArray());
         using var escrow = new UserKekEscrow(AdminKek);
         Pbes2Parameters parameters = Pbes2Parameters.CreateNew(Pbes2Parameters.MinIterations);
         RecipientDetails details = PasswordRecipient.CreateDetails();
-        new PasswordUserDetails(parameters, escrow.Wrap(key.DeriveKek(parameters))).WriteTo(details);
+        new PasswordUserDetails(parameters, escrow.Wrap(KeyId, parameters, key.DeriveKek(parameters))).WriteTo(details);
         return details;
     }
 

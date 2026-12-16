@@ -6,8 +6,9 @@ using UvfLib.Core.Uvf;
 namespace UvfLib.Core.Jwe;
 
 /// <summary>
-/// The checks on unlock: implementation-notes.md, "Validation on Unlock", the format checks in
-/// vault-metadata/README.md, "Encrypted Payload", and limits for the cost of password-based key derivation.
+/// The checks on unlock: implementation-notes.md, "Validation on Unlock", and the format checks in
+/// vault-metadata/README.md, "Encrypted Payload". The parameters of a recipient's key derivation are not checked here but
+/// when its key is unwrapped, so that an unusable recipient doesn't keep the others from unlocking the vault.
 /// </summary>
 public static class UvfPayloadValidator
 {
@@ -15,6 +16,7 @@ public static class UvfPayloadValidator
 
     /// <summary>Has to pass before any key is derived from the payload.</summary>
     /// <exception cref="InvalidVaultFileException">A check failed. The vault must not be unlocked.</exception>
+    /// <exception cref="ArgumentException">The payload was parsed for another spec version than that of the file.</exception>
     public static void Validate(JweFile file, UvfPayload payload, SeedPins pins)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -22,6 +24,11 @@ public static class UvfPayloadValidator
         ArgumentNullException.ThrowIfNull(pins);
 
         int specVersion = file.SpecVersion;
+        if (payload.SpecVersion != specVersion)
+        {
+            throw new ArgumentException("The payload was parsed for another spec version than that of the file.", nameof(payload));
+        }
+
         ValidateFormats(payload);
         if (specVersion >= UvfSpec.NameShorteningVersion)
         {
@@ -111,9 +118,6 @@ public static class UvfPayloadValidator
         {
             ValidateJwk(jwk, details.Alg);
         }
-
-        PasswordRecipient.EnsureParametersInBounds(recipient);
-        ScryptRecipient.EnsureParametersInBounds(recipient);
     }
 
     private static void ValidateJwk(JsonElement jwk, string algorithm)

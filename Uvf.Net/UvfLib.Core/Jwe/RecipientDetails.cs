@@ -6,12 +6,15 @@ namespace UvfLib.Core.Jwe;
 /// <summary>What the encrypted payload commits to about one recipient (vault-metadata/README.md, "Recipient Details").</summary>
 public sealed class RecipientDetails
 {
+    internal const string AlgorithmMember = "alg";
+    internal const string JwkMember = "jwk";
+
     /// <summary>The key management algorithm, equal to the one in the recipient's unprotected header.</summary>
-    [JsonPropertyName("alg")]
+    [JsonPropertyName(AlgorithmMember)]
     public string Alg { get; set; } = "";
 
     /// <summary>The public key of a public-key recipient; absent for symmetric algorithms.</summary>
-    [JsonPropertyName("jwk")]
+    [JsonPropertyName(JwkMember)]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Jwk { get; set; }
 

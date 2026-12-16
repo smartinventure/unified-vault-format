@@ -7,7 +7,7 @@ using UvfLib.Core.Uvf;
 
 namespace UvfLib.Tests.Uvf;
 
-/// <summary>One test per rule of implementation-notes.md, "Validation on Unlock". Each checks that the right rule rejects.</summary>
+/// <summary>The rules of implementation-notes.md, "Validation on Unlock". Each test checks that the right rule rejects.</summary>
 [TestClass]
 public class UvfPayloadValidatorTests
 {
@@ -178,19 +178,38 @@ public class UvfPayloadValidatorTests
     [DataRow("p2c", "5000001")]
     [DataRow("p2c", "\"1000\"")]
     [DataRow("p2s", "\"AAAA\"")]
-    public void Validate_KeyDerivationOutOfBounds_Rejected(string parameter, string value) => AssertRejected(
-        sample => sample.PasswordHeader[parameter] = JsonNode.Parse(value), $"'{parameter}'");
+    public void Validate_UnusablePasswordRecipient_Accepted(string parameter, string value)
+    {
+        var sample = new VaultFileSample();
+        sample.PasswordHeader[parameter] = JsonNode.Parse(value);
+
+        sample.Open();
+    }
 
     [TestMethod]
-    public void Validate_ScryptParametersOutOfBounds_Rejected() => AssertRejected(
-        sample =>
-        {
-            const string keyId = "io.speedbits.uvf.admin";
-            sample.Recipients.Add(VaultFileSample.Recipient(
-                "A256KW", keyId, "\"io.speedbits.uvf.scrypt\":{\"n\":1024,\"r\":8,\"p\":1,\"salt\":\"AAAAAAAAAAAAAAAAAAAAAA\"}"));
-            sample.Payload["recipientDetails"]![keyId] = new JsonObject { ["alg"] = "A256KW" };
-        },
-        "scrypt parameter 'n'");
+    public void Validate_UnusableScryptRecipient_Accepted()
+    {
+        const string keyId = "io.speedbits.uvf.admin";
+        var sample = new VaultFileSample();
+        sample.Recipients.Add(VaultFileSample.Recipient(
+            "A256KW", keyId, "\"io.speedbits.uvf.scrypt\":{\"n\":1024,\"r\":8,\"p\":1,\"salt\":\"AAAAAAAAAAAAAAAAAAAAAA\"}"));
+        sample.Payload["recipientDetails"]![keyId] = new JsonObject { ["alg"] = "A256KW" };
+
+        sample.Open();
+    }
+
+    [TestMethod]
+    [DataRow(2, 1)]
+    [DataRow(1, 2)]
+    public void Validate_PayloadParsedForOtherVersion_Throws(int fileVersion, int parsedVersion)
+    {
+        var sample = new VaultFileSample(fileVersion);
+        sample.Payload["nameShorteningThreshold"] = 100;
+        JweFile file = JweFile.Parse(sample.ToText());
+        UvfPayload payload = UvfPayload.Parse(file.Decrypt(sample.Cek), parsedVersion);
+
+        Assert.ThrowsException<ArgumentException>(() => UvfPayloadValidator.Validate(file, payload, SeedPins.None));
+    }
 
     [TestMethod]
     [DataRow(null)]
@@ -235,6 +254,7 @@ public class UvfPayloadValidatorTests
         sample.File["com.example.other"] = 1;
         sample.Payload["com.example.other"] = new JsonObject();
         sample.DetailsOf(VaultFileSample.PasswordKeyId)["com.example.other"] = 1;
+        sample.DetailsOf(VaultFileSample.PasswordKeyId)[UvfSpec.VendorPrefix + "password"] = "nonsense";
 
         sample.Open();
     }
@@ -256,15 +276,6 @@ public class UvfPayloadValidatorTests
 
         sample.Recipients.Add(VaultFileSample.Recipient(algorithm.Trim('"'), "org.example.key"));
         sample.Payload["recipientDetails"]!["org.example.key"] = details;
-
-        sample.Open();
-    }
-
-    [TestMethod]
-    public void Validate_MalformedDetailsOfPasswordUser_Accepted()
-    {
-        var sample = new VaultFileSample();
-        sample.DetailsOf(VaultFileSample.PasswordKeyId)[UvfSpec.VendorPrefix + "password"] = "nonsense";
 
         sample.Open();
     }
