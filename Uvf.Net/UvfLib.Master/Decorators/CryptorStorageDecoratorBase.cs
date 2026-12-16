@@ -82,6 +82,16 @@ namespace UvfLib.Master.Decorators
                 
                 // 3. Create our handle wrapper (no crypto streams yet - created lazily)
                 var cryptoHandle = new CryptoHandle(virtualPath, physicalPath, underlyingHandle, _vault, flags, this);
+                try
+                {
+                    cryptoHandle.CompleteNewFile();
+                }
+                catch
+                {
+                    cryptoHandle.Dispose();
+                    await _underlyingStorage.CloseAsync(physicalPath, underlyingHandle, cancellationToken);
+                    throw;
+                }
                 IntPtr handlePtr = cryptoHandle.CreateContext();
                 
                 // 4. Track the handle for cleanup
@@ -398,7 +408,7 @@ namespace UvfLib.Master.Decorators
                 
                 // 3. Get underlying stream and wrap with decryption - NO IntPtr conversion!
                 var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
-                return _vault.GetDecryptingStream(underlyingStream, leaveOpen: false);
+                return WrapOrClose(underlyingStream, stream => _vault.GetDecryptingStream(stream, leaveOpen: false));
             }
             catch (Exception ex)
             {
@@ -462,9 +472,9 @@ namespace UvfLib.Master.Decorators
                 // 5. Get underlying stream and wrap with encryption
                 var underlyingStream = GetStreamFromUnderlyingHandle(physicalPath, underlyingHandle);
                 
-                return requestRandomWrite
-                    ? _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: false)
-                    : _vault.GetEncryptingStream(underlyingStream, leaveOpen: false);
+                return WrapOrClose(underlyingStream, stream => requestRandomWrite
+                    ? _vault.GetRandomWriteEncryptingStream(stream, existingHeader: null, leaveOpen: false)
+                    : _vault.GetEncryptingStream(stream, leaveOpen: false));
             }
             catch (Exception ex)
             {
@@ -493,7 +503,7 @@ namespace UvfLib.Master.Decorators
                 
                 // Note: For read/write streams, we might need a more sophisticated wrapper
                 // For now, return the decrypting stream (most common use case)
-                return _vault.GetDecryptingStream(underlyingStream, leaveOpen: false);
+                return WrapOrClose(underlyingStream, stream => _vault.GetDecryptingStream(stream, leaveOpen: false));
             }
             catch (Exception ex)
             {
@@ -779,6 +789,23 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         protected Stream GetStreamFromUnderlyingHandle(string physicalPath, IntPtr underlyingHandle) =>
             UnderlyingStreams.Open(new UnderlyingFile(_underlyingStorage, physicalPath, underlyingHandle), StorageHandleOwnership.CloseWithStream);
+
+        /// <summary>
+        /// Puts a crypto stream on top of <paramref name="underlyingStream"/>. If that fails, e.g. because the file is
+        /// truncated, the underlying handle is closed: nobody else knows it, and the file must stay deletable.
+        /// </summary>
+        private static Stream WrapOrClose(Stream underlyingStream, Func<Stream, Stream> wrap)
+        {
+            try
+            {
+                return wrap(underlyingStream);
+            }
+            catch
+            {
+                underlyingStream.Dispose();
+                throw;
+            }
+        }
 
         private CryptoHandle GetCryptoHandle(IntPtr fileHandle)
         {

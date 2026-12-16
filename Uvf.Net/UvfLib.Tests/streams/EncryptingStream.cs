@@ -189,7 +189,8 @@ namespace UvfLib.Tests.Streams
                 ReadOnlyMemory<byte> cleartext = new ReadOnlyMemory<byte>(_buffer, 0, _bufferPosition);
                 
                 // Create a buffer of the exact size needed for the ciphertext
-                int ciphertextSize = _cryptor.FileContentCryptor().CiphertextChunkSize();
+                int overhead = _cryptor.FileContentCryptor().CiphertextChunkSize() - _buffer.Length;
+                int ciphertextSize = _bufferPosition + overhead;
                 var ciphertextBuffer = new Memory<byte>(new byte[ciphertextSize]);
                 
                 // Encrypt directly into the ciphertext buffer

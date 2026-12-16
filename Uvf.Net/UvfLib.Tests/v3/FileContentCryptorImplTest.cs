@@ -72,8 +72,8 @@ namespace UvfLib.Tests.V3
             ReadOnlyMemory<byte> cleartextData = Encoding.ASCII.GetBytes(plaintext);
             Memory<byte> ciphertextBuffer = new Memory<byte>(new byte[_fileContentCryptor.CiphertextChunkSize()]);
 
-            // Expected ciphertext from Java test (with nonce 0x33...)
-            byte[] expectedCiphertext = Convert.FromBase64String("MzMzMzMzMzMzMzMzbYvL7CusRmzk70Kn1QxFA5WQg/hgKeba4bln");
+            // Expected ciphertext from Java test (with nonce 0x33...); the tag is recomputed for the 4-byte block number
+            byte[] expectedCiphertext = Convert.FromBase64String("MzMzMzMzMzMzMzMzbYvL7CusRmzk70LIx7uwkxm5p10QN85Kw9sM");
 
             // Setup mock RNG to return the specific nonce (0x33...)
             _mockRng.Setup(r => r.GetBytes(It.Is<byte[]>(b => b.Length == V3Constants.GCM_NONCE_SIZE)))
@@ -92,14 +92,14 @@ namespace UvfLib.Tests.V3
             _mockRng.Verify(r => r.GetBytes(It.Is<byte[]>(b => b.Length == V3Constants.GCM_NONCE_SIZE)), Times.Once);
         }
 
-        // Corresponds to Java Decryption.testChunkDecryption
+        // Corresponds to Java Decryption.testChunkDecryption; the tag is recomputed for the 4-byte block number
         [TestMethod]
         [DisplayName("Test Chunk Decryption Matches Java Vector")]
         public void TestChunkDecryption()
         {
             // Arrange
             string expectedPlaintext = "hello world";
-            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiCwCdaTYpzn1CXQjhSh7PHv");
+            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiDfG2Fm8hDO8ICgkDwxzpOE");
             ReadOnlyMemory<byte> ciphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
             Memory<byte> cleartextBuffer = new Memory<byte>(new byte[_fileContentCryptor.CleartextChunkSize()]);
 
@@ -168,7 +168,7 @@ namespace UvfLib.Tests.V3
         public void TestDecryptChunkWithInvalidCleartextBufferSize()
         {
             // Arrange: Use the known good ciphertext from TestChunkDecryption
-            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiCwCdaTYpzn1CXQjhSh7PHv");
+            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiDfG2Fm8hDO8ICgkDwxzpOE");
             ReadOnlyMemory<byte> ciphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
             int expectedCleartextSize = ciphertextBytes.Length - V3Constants.GCM_NONCE_SIZE - V3Constants.GCM_TAG_SIZE; // 11 bytes
 
@@ -198,7 +198,7 @@ namespace UvfLib.Tests.V3
         public void TestUnauthenticChunkDecryption_TamperedContent()
         {
             // Arrange: Use the known good ciphertext and tamper content byte
-            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiCwCdaTYpzn1CXQjhSh7PHv");
+            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiDfG2Fm8hDO8ICgkDwxzpOE");
             ciphertextBytes[V3Constants.GCM_NONCE_SIZE + 1] ^= 0x01; // Tamper content (N changed to O)
             ReadOnlyMemory<byte> tamperedCiphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
             Memory<byte> cleartextBuffer = new byte[_fileContentCryptor.CleartextChunkSize()];
@@ -213,7 +213,7 @@ namespace UvfLib.Tests.V3
         public void TestUnauthenticChunkDecryption_TamperedNonce()
         {
             // Arrange: Use the known good ciphertext and tamper nonce byte
-            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiCwCdaTYpzn1CXQjhSh7PHv");
+            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiDfG2Fm8hDO8ICgkDwxzpOE");
             ciphertextBytes[0] ^= 0x01; // Tamper first byte of nonce
             ReadOnlyMemory<byte> tamperedCiphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
             Memory<byte> cleartextBuffer = new byte[_fileContentCryptor.CleartextChunkSize()];
@@ -228,7 +228,7 @@ namespace UvfLib.Tests.V3
         public void TestUnauthenticChunkDecryption_TamperedTag()
         {
             // Arrange: Use the known good ciphertext and tamper tag byte
-            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiCwCdaTYpzn1CXQjhSh7PHv");
+            byte[] ciphertextBytes = Convert.FromBase64String("VVVVVVVVVVVVVVVVnHVdh+EbedvPeiDfG2Fm8hDO8ICgkDwxzpOE");
             ciphertextBytes[ciphertextBytes.Length - 1] ^= 0x01; // Tamper last byte of tag
             ReadOnlyMemory<byte> tamperedCiphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
             Memory<byte> cleartextBuffer = new byte[_fileContentCryptor.CleartextChunkSize()];

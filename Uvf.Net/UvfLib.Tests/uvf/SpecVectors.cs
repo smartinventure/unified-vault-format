@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace UvfLib.Tests.Uvf;
@@ -13,13 +14,16 @@ public sealed class SpecVectors
     public string Directory { get; }
     public byte[] KdfSalt { get; }
     public IReadOnlyList<SeedVector> Seeds { get; }
+    public IReadOnlyList<SpecObject> Objects { get; }
 
-    private SpecVectors(int version, string directory, byte[] kdfSalt, IReadOnlyList<SeedVector> seeds)
+    private SpecVectors(
+        int version, string directory, byte[] kdfSalt, IReadOnlyList<SeedVector> seeds, IReadOnlyList<SpecObject> objects)
     {
         Version = version;
         Directory = directory;
         KdfSalt = kdfSalt;
         Seeds = seeds;
+        Objects = objects;
     }
 
     public static SpecVectors Load(int version)
@@ -48,7 +52,46 @@ public sealed class SpecVectors
                 subkeys));
         }
 
+        SpecObject[] objects = document.RootElement.GetProperty("objects").EnumerateArray()
+            .Select(entry => ReadObject(directory, entry)).ToArray();
         return new SpecVectors(
-            version, directory, Convert.FromHexString(kdf.GetProperty("kdfSalt").GetString()!), seeds);
+            version, directory, Convert.FromHexString(kdf.GetProperty("kdfSalt").GetString()!), seeds, objects);
     }
+
+    private static SpecObject ReadObject(string directory, JsonElement entry)
+    {
+        // Short cleartexts are listed; those of the *.bin files follow the pattern byte[i] = i mod 251.
+        byte[] cleartext = entry.TryGetProperty("cleartext", out JsonElement listed)
+            ? Convert.FromHexString(listed.GetString()!)
+            : Enumerable.Range(0, entry.GetProperty("cleartextLength").GetInt32()).Select(i => (byte)(i % 251)).ToArray();
+
+        byte[] ciphertext = File.ReadAllBytes(Path.Combine(directory, entry.GetProperty("file").GetString()!));
+        if (!SHA256.HashData(ciphertext).AsSpan().SequenceEqual(Hex(entry, "ciphertextSha256")))
+        {
+            throw new InvalidDataException($"The vector file of {entry.GetProperty("cleartextPath")} is damaged.");
+        }
+
+        SpecBlock[] blocks = entry.GetProperty("blocks").EnumerateArray()
+            .Select(block => new SpecBlock(
+                block.GetProperty("index").GetInt64(),
+                Hex(block, "blockNonce"),
+                block.GetProperty("cleartextLength").GetInt32(),
+                block.TryGetProperty("ciphertextSha256", out _)
+                    ? Hex(block, "ciphertextSha256")
+                    : SHA256.HashData(Hex(block, "ciphertext")),
+                Hex(block, "tag")))
+            .ToArray();
+
+        return new SpecObject(
+            entry.GetProperty("cleartextPath").GetString()!,
+            Hex(entry, "headerNonce"),
+            Hex(entry, "fileContentKey"),
+            cleartext,
+            Hex(entry, "cleartextSha256"),
+            ciphertext,
+            blocks);
+    }
+
+    private static byte[] Hex(JsonElement element, string name)
+        => Convert.FromHexString(element.GetProperty(name).GetString()!);
 }

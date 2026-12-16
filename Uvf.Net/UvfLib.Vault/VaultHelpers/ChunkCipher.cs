@@ -3,12 +3,14 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
     /// The AES-GCM content cipher of one file, shared by UVF v3 and Cryptomator v8. Both lay a chunk out as
-    /// nonce (12) | ciphertext | tag (16) and authenticate bigEndian(chunkNumber) | headerNonce.
+    /// nonce (12) | ciphertext | tag (16) and authenticate bigEndian(chunkNumber) | headerNonce; the chunk size and
+    /// the width of the number come from the format's <see cref="BlockLayout"/>.
     /// One instance keeps one <see cref="AesGcm"/> for the file's content key, so a chunk costs a single
     /// encrypt or decrypt call instead of a fresh key schedule, two key copies and several small arrays.
     /// Not thread-safe: parallel workers each take their own instance from a <see cref="ChunkCipherPool"/>.
@@ -18,29 +20,34 @@ namespace UvfLib.Vault.VaultHelpers
         public const int NonceSize = 12;
         public const int TagSize = 16;
         public const int Overhead = NonceSize + TagSize;
-        private const int ChunkNumberSize = sizeof(long);
+        private const int MaxAadSize = sizeof(long) + NonceSize;
 
         private readonly AesGcm _aes;
         private readonly byte[] _headerNonce;
 
-        private ChunkCipher(byte[] contentKey, byte[] headerNonce)
+        private ChunkCipher(byte[] contentKey, byte[] headerNonce, BlockLayout layout)
         {
             _aes = new AesGcm(contentKey, TagSize);
             _headerNonce = headerNonce;
+            Layout = layout;
         }
+
+        /// <summary>The block layout of the file's format.</summary>
+        public BlockLayout Layout { get; }
 
         /// <summary>A cipher for the file whose decrypted header is <paramref name="header"/>.</summary>
         public static ChunkCipher For(FileHeader header)
         {
-            var (key, nonce) = header switch
+            var (key, nonce, layout) = header switch
             {
-                UvfLib.Core.V3.FileHeaderImpl v3 => (v3.GetContentKey().GetEncoded(), v3.GetNonce()),
-                UvfLib.Core.CryptomatorV8.FileHeaderImpl v8 => (v8.GetPayload().GetContentKey().GetEncoded(), v8.GetNonce()),
+                UvfLib.Core.V3.FileHeaderImpl v3 => (v3.GetContentKey().GetEncoded(), v3.GetNonce(), BlockLayout.Uvf),
+                UvfLib.Core.CryptomatorV8.FileHeaderImpl v8 =>
+                    (v8.GetPayload().GetContentKey().GetEncoded(), v8.GetNonce(), BlockLayout.CryptomatorV8),
                 _ => throw new NotSupportedException($"Unsupported FileHeader type: {header?.GetType()}"),
             };
             try
             {
-                return new ChunkCipher(key, nonce);
+                return new ChunkCipher(key, nonce, layout);
             }
             finally
             {
@@ -56,14 +63,22 @@ namespace UvfLib.Vault.VaultHelpers
         /// </summary>
         public int Encrypt(ReadOnlySpan<byte> cleartext, Span<byte> destination, long chunkNumber)
         {
+            Span<byte> nonce = stackalloc byte[NonceSize];
+            RandomNumberGenerator.Fill(nonce); // a nonce is never reused: every write of a chunk draws a new one
+            return Encrypt(cleartext, destination, chunkNumber, nonce);
+        }
+
+        /// <summary>
+        /// Encrypts with a given nonce. Only for test vectors: using a nonce twice breaks AES-GCM.
+        /// </summary>
+        internal int Encrypt(ReadOnlySpan<byte> cleartext, Span<byte> destination, long chunkNumber, ReadOnlySpan<byte> nonce)
+        {
             int length = cleartext.Length + Overhead;
             if (destination.Length < length)
                 throw new ArgumentException("Destination too small for the encrypted chunk.", nameof(destination));
 
-            Span<byte> nonce = destination.Slice(0, NonceSize);
-            RandomNumberGenerator.Fill(nonce); // a nonce is never reused: every write of a chunk draws a new one
-            Span<byte> aad = stackalloc byte[ChunkNumberSize + NonceSize];
-            WriteAad(aad, chunkNumber);
+            Span<byte> aad = WriteAad(stackalloc byte[MaxAadSize], chunkNumber);
+            nonce.CopyTo(destination);
             _aes.Encrypt(nonce, cleartext, destination.Slice(NonceSize, cleartext.Length),
                 destination.Slice(NonceSize + cleartext.Length, TagSize), aad);
             return length;
@@ -81,17 +96,29 @@ namespace UvfLib.Vault.VaultHelpers
             if (destination.Length < length)
                 throw new ArgumentException("Destination too small for the decrypted chunk.", nameof(destination));
 
-            Span<byte> aad = stackalloc byte[ChunkNumberSize + NonceSize];
-            WriteAad(aad, chunkNumber);
+            Span<byte> aad = WriteAad(stackalloc byte[MaxAadSize], chunkNumber);
             _aes.Decrypt(chunk.Slice(0, NonceSize), chunk.Slice(NonceSize, length),
                 chunk.Slice(NonceSize + length, TagSize), destination.Slice(0, length), aad);
             return length;
         }
 
-        private void WriteAad(Span<byte> aad, long chunkNumber)
+        /// <summary>Fills <paramref name="buffer"/> and returns the part of it that the format uses.</summary>
+        private Span<byte> WriteAad(Span<byte> buffer, long chunkNumber)
         {
-            BinaryPrimitives.WriteInt64BigEndian(aad, chunkNumber);
-            _headerNonce.CopyTo(aad.Slice(ChunkNumberSize));
+            int numberSize = Layout.BlockNumberBytes;
+            if (numberSize == sizeof(uint))
+            {
+                if (chunkNumber is < 0 or > uint.MaxValue)
+                    throw new ArgumentOutOfRangeException(nameof(chunkNumber), "A UVF block number is an unsigned 32-bit integer.");
+                BinaryPrimitives.WriteUInt32BigEndian(buffer, (uint)chunkNumber);
+            }
+            else
+            {
+                BinaryPrimitives.WriteInt64BigEndian(buffer, chunkNumber);
+            }
+
+            _headerNonce.CopyTo(buffer.Slice(numberSize));
+            return buffer.Slice(0, numberSize + NonceSize);
         }
 
         public void Dispose() => _aes.Dispose();

@@ -5,19 +5,19 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
     /// Manages in-memory chunks for random write operations in encrypted files.
     /// Chunks are cached (LRU); when the cache fills, every dirty chunk is encrypted at once, in parallel
-    /// across cores, and runs of adjacent chunks go to the underlying stream as one write.
+    /// across cores, and runs of adjacent chunks go to the underlying stream as one write. In a format with an EOF
+    /// block, the write that makes the file end in a full chunk carries the EOF block along, so a reader that opens
+    /// the file between two writes finds a complete one.
     /// </summary>
     internal class ChunkManager : IDisposable
     {
-        private const int CLEARTEXT_CHUNK_SIZE = ChunkBuffer.CLEARTEXT_CHUNK_SIZE;
-        private const int ENCRYPTED_CHUNK_SIZE = CLEARTEXT_CHUNK_SIZE + ChunkCipher.Overhead;
-        private const long HEADER_SIZE = 68; // UVF v3 and Cryptomator v8 file headers are both 68 bytes
         /// <summary>Chunks kept in memory (2 MiB): a 1 MiB write fits twice, so a batch is worth parallelising.</summary>
         private const int MAX_CACHED_CHUNKS = 64;
         /// <summary>Below this many dirty chunks a flush stays on the calling thread.</summary>
@@ -31,6 +31,8 @@ namespace UvfLib.Vault.VaultHelpers
         private readonly ChunkCipher _cipher;
         private readonly ChunkCipherPool _cipherPool;
         private readonly bool _leaveOpen;
+        private readonly int _cleartextChunkSize;
+        private readonly int _encryptedChunkSize;
 
         private bool _disposed;
 
@@ -43,11 +45,63 @@ namespace UvfLib.Vault.VaultHelpers
 
             _cipher = ChunkCipher.For(fileHeader);
             _cipherPool = new ChunkCipherPool(fileHeader);
+            _cleartextChunkSize = Layout.CleartextSize;
+            _encryptedChunkSize = Layout.CiphertextSize;
 
             _activeChunks = new Dictionary<long, ChunkBuffer>();
             _lruOrder = new LinkedList<long>();
             _lruNodes = new Dictionary<long, LinkedListNode<long>>();
         }
+
+        /// <summary>The block layout of the file's format.</summary>
+        public BlockLayout Layout => _cipher.Layout;
+
+        /// <summary>
+        /// Checks that the existing file is complete: its size is possible and its last chunk is authentic at that
+        /// position, so no chunk was cut off. Returns the cleartext length. Must run before the first write.
+        /// </summary>
+        /// <exception cref="CryptoException">The file is truncated or damaged.</exception>
+        public long AuthenticateLastChunk()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
+
+            long length = Layout.CleartextLength(_underlyingStream.Length);
+            long lastChunk = length / _cleartextChunkSize;
+            var chunk = ReadChunkFromDisk(lastChunk);
+            if (chunk.ValidDataSize != length % _cleartextChunkSize)
+            {
+                chunk.Dispose();
+                throw new InvalidCiphertextException("The file changed while it was opened.");
+            }
+
+            AddChunkToCache(lastChunk, chunk);
+            return length;
+        }
+
+        /// <summary>
+        /// Writes the EOF block if the format has one, a file of <paramref name="cleartextLength"/> bytes needs it, and
+        /// it isn't there yet. All chunks before it must be on disk.
+        /// </summary>
+        public void CompleteTail(long cleartextLength)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
+            if (!Layout.HasEofBlock || cleartextLength % _cleartextChunkSize != 0) return;
+
+            long chunkNumber = cleartextLength / _cleartextChunkSize;
+            if (IsEofBlockOnDisk(chunkNumber)) return;
+
+            Span<byte> eofBlock = stackalloc byte[ChunkCipher.Overhead];
+            _cipher.Encrypt(ReadOnlySpan<byte>.Empty, eofBlock, chunkNumber);
+            _underlyingStream.Position = GetEncryptedChunkStartPosition(chunkNumber);
+            _underlyingStream.Write(eofBlock);
+        }
+
+        /// <summary>
+        /// Whether the file ends in an empty block at this position. The length is enough to tell: the last block was
+        /// authenticated on opening or written by this instance.
+        /// </summary>
+        private bool IsEofBlockOnDisk(long chunkNumber) =>
+            Layout.HasEofBlock && _underlyingStream.Length == GetEncryptedChunkStartPosition(chunkNumber) + ChunkCipher.Overhead;
 
         /// <summary>
         /// Gets or loads a chunk for the specified chunk number
@@ -88,9 +142,9 @@ namespace UvfLib.Vault.VaultHelpers
             long currentPosition = virtualPosition;
             while (!data.IsEmpty)
             {
-                long chunkNumber = currentPosition / CLEARTEXT_CHUNK_SIZE;
-                int offsetInChunk = (int)(currentPosition % CLEARTEXT_CHUNK_SIZE);
-                int bytesToWrite = Math.Min(data.Length, CLEARTEXT_CHUNK_SIZE - offsetInChunk);
+                long chunkNumber = currentPosition / _cleartextChunkSize;
+                int offsetInChunk = (int)(currentPosition % _cleartextChunkSize);
+                int bytesToWrite = Math.Min(data.Length, _cleartextChunkSize - offsetInChunk);
 
                 GetChunk(chunkNumber).WriteAt(offsetInChunk, data.Slice(0, bytesToWrite));
 
@@ -131,8 +185,8 @@ namespace UvfLib.Vault.VaultHelpers
             if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
             ArgumentOutOfRangeException.ThrowIfNegative(newLength);
 
-            long keptChunks = newLength / CLEARTEXT_CHUNK_SIZE;
-            int tailBytes = (int)(newLength % CLEARTEXT_CHUNK_SIZE);
+            long keptChunks = newLength / _cleartextChunkSize;
+            int tailBytes = (int)(newLength % _cleartextChunkSize);
             long firstDroppedChunk = tailBytes == 0 ? keptChunks : keptChunks + 1;
             DropCachedChunksFrom(firstDroppedChunk);
 
@@ -145,11 +199,22 @@ namespace UvfLib.Vault.VaultHelpers
                     lastChunk.ValidDataSize = tailBytes;
                     lastChunk.IsDirty = true;
                 }
-                FlushChunkToDisk(lastChunk);
+                if (!Layout.HasEofBlock)
+                {
+                    FlushChunkToDisk(lastChunk);
+                }
                 encryptedLength += tailBytes + ChunkCipher.Overhead;
             }
 
+            if (Layout.HasEofBlock)
+            {
+                // Besides the new last chunk, writes every kept chunk that is only in memory so far: it would be a
+                // hole in the cut file.
+                FlushDirtyChunks();
+            }
+
             _underlyingStream.SetLength(encryptedLength);
+            CompleteTail(newLength);
         }
 
         private void DropCachedChunksFrom(long firstDroppedChunk)
@@ -162,18 +227,24 @@ namespace UvfLib.Vault.VaultHelpers
 
         private ChunkBuffer LoadChunkFromDisk(long chunkNumber)
         {
-            var chunk = new ChunkBuffer(chunkNumber);
-            long encryptedPosition = GetEncryptedChunkStartPosition(chunkNumber);
-            if (!_underlyingStream.CanSeek || _underlyingStream.Length <= encryptedPosition)
+            if (!_underlyingStream.CanSeek
+                || _underlyingStream.Length <= GetEncryptedChunkStartPosition(chunkNumber)
+                || IsEofBlockOnDisk(chunkNumber))
             {
-                return chunk; // past the end: a new, empty chunk
+                return new ChunkBuffer(chunkNumber, _cleartextChunkSize); // past the end: a new, empty chunk
             }
 
-            byte[] encrypted = ArrayPool<byte>.Shared.Rent(ENCRYPTED_CHUNK_SIZE);
+            return ReadChunkFromDisk(chunkNumber);
+        }
+
+        private ChunkBuffer ReadChunkFromDisk(long chunkNumber)
+        {
+            var chunk = new ChunkBuffer(chunkNumber, _cleartextChunkSize);
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(_encryptedChunkSize);
             try
             {
-                _underlyingStream.Position = encryptedPosition;
-                int bytesRead = ReadUpTo(_underlyingStream, encrypted.AsSpan(0, ENCRYPTED_CHUNK_SIZE));
+                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunkNumber);
+                int bytesRead = ReadUpTo(_underlyingStream, encrypted.AsSpan(0, _encryptedChunkSize));
                 if (bytesRead >= ChunkCipher.Overhead) // shorter: a torn or empty chunk, treated as empty as before
                 {
                     chunk.ValidDataSize = _cipher.Decrypt(encrypted.AsSpan(0, bytesRead), chunk.Data, chunkNumber);
@@ -197,7 +268,7 @@ namespace UvfLib.Vault.VaultHelpers
             if (!chunk.IsDirty || chunk.ValidDataSize == 0)
                 return;
 
-            byte[] encrypted = ArrayPool<byte>.Shared.Rent(ENCRYPTED_CHUNK_SIZE);
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(_encryptedChunkSize);
             try
             {
                 int length = _cipher.Encrypt(chunk.ValidData, encrypted, chunk.ChunkNumber);
@@ -223,12 +294,13 @@ namespace UvfLib.Vault.VaultHelpers
                 .ToArray();
             if (dirty.Length == 0) return;
 
-            byte[] encrypted = ArrayPool<byte>.Shared.Rent(dirty.Length * ENCRYPTED_CHUNK_SIZE);
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(dirty.Length * _encryptedChunkSize + ChunkCipher.Overhead);
             var lengths = new int[dirty.Length];
             try
             {
                 EncryptAll(dirty, encrypted, lengths);
-                WriteRuns(dirty, encrypted, lengths);
+                int eofBlockLength = AppendEofBlock(dirty[^1], encrypted.AsSpan(dirty.Length * _encryptedChunkSize));
+                WriteRuns(dirty, encrypted, lengths, eofBlockLength);
             }
             finally
             {
@@ -262,14 +334,27 @@ namespace UvfLib.Vault.VaultHelpers
                 cipher => _cipherPool.Return(cipher));
         }
 
-        private static int EncryptInto(ChunkCipher cipher, ChunkBuffer chunk, byte[] encrypted, int slot) =>
-            cipher.Encrypt(chunk.ValidData, encrypted.AsSpan(slot * ENCRYPTED_CHUNK_SIZE, ENCRYPTED_CHUNK_SIZE), chunk.ChunkNumber);
+        /// <summary>
+        /// If the file will end in the full chunk <paramref name="last"/>, encrypts the EOF block into
+        /// <paramref name="destination"/>, which directly follows that chunk's slot. Returns the bytes added.
+        /// </summary>
+        private int AppendEofBlock(ChunkBuffer last, Span<byte> destination)
+        {
+            bool endsFile = last.ValidDataSize == _cleartextChunkSize
+                && GetEncryptedChunkStartPosition(last.ChunkNumber + 1) >= _underlyingStream.Length;
+            return Layout.HasEofBlock && endsFile
+                ? _cipher.Encrypt(ReadOnlySpan<byte>.Empty, destination, last.ChunkNumber + 1)
+                : 0;
+        }
+
+        private int EncryptInto(ChunkCipher cipher, ChunkBuffer chunk, byte[] encrypted, int slot) =>
+            cipher.Encrypt(chunk.ValidData, encrypted.AsSpan(slot * _encryptedChunkSize, _encryptedChunkSize), chunk.ChunkNumber);
 
         /// <summary>
         /// Writes the encrypted slots. Chunk n+1 directly follows chunk n on disk when n is full, and its slot
         /// directly follows n's slot in the buffer, so such a run is one contiguous write.
         /// </summary>
-        private void WriteRuns(ChunkBuffer[] chunks, byte[] encrypted, int[] lengths)
+        private void WriteRuns(ChunkBuffer[] chunks, byte[] encrypted, int[] lengths, int eofBlockLength)
         {
             int start = 0;
             while (start < chunks.Length)
@@ -277,15 +362,76 @@ namespace UvfLib.Vault.VaultHelpers
                 int end = start;
                 while (end + 1 < chunks.Length
                        && chunks[end + 1].ChunkNumber == chunks[end].ChunkNumber + 1
-                       && lengths[end] == ENCRYPTED_CHUNK_SIZE)
+                       && lengths[end] == _encryptedChunkSize)
                 {
                     end++;
                 }
 
-                int bytes = (end - start) * ENCRYPTED_CHUNK_SIZE + lengths[end];
-                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunks[start].ChunkNumber);
-                _underlyingStream.Write(encrypted, start * ENCRYPTED_CHUNK_SIZE, bytes);
+                int bytes = (end - start) * _encryptedChunkSize + lengths[end];
+                if (end == chunks.Length - 1)
+                {
+                    bytes += eofBlockLength;
+                }
+
+                WriteRun(
+                    new ArraySegment<ChunkBuffer>(chunks, start, end - start + 1),
+                    new ArraySegment<byte>(encrypted, start * _encryptedChunkSize, bytes));
                 start = end + 1;
+            }
+        }
+
+        private void WriteRun(ArraySegment<ChunkBuffer> chunks, ArraySegment<byte> encrypted)
+        {
+            long lengthBefore = Layout.HasEofBlock ? _underlyingStream.Length : 0;
+            try
+            {
+                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunks[0].ChunkNumber);
+                _underlyingStream.Write(encrypted.Array!, encrypted.Offset, encrypted.Count);
+            }
+            catch (IOException) when (Layout.HasEofBlock)
+            {
+                TryRestoreLength(chunks, lengthBefore);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// After a failed write (disk full), cuts the file back to its previous length and writes the chunks of the run
+        /// up to there again. Without this, one failed append would make the whole file count as truncated. The chunks
+        /// stay dirty, so a later flush tries the rest again.
+        /// </summary>
+        private void TryRestoreLength(ArraySegment<ChunkBuffer> chunks, long length)
+        {
+            ChunkBuffer last = chunks[^1];
+            if (last.ValidDataSize < _cleartextChunkSize)
+            {
+                // The file's last chunk. It is shorter than before when the write was part of a truncation.
+                length = Math.Min(length,
+                    GetEncryptedChunkStartPosition(last.ChunkNumber) + last.ValidDataSize + ChunkCipher.Overhead);
+            }
+
+            byte[] encrypted = ArrayPool<byte>.Shared.Rent(_encryptedChunkSize);
+            try
+            {
+                _underlyingStream.SetLength(length);
+                foreach (ChunkBuffer chunk in chunks)
+                {
+                    long start = GetEncryptedChunkStartPosition(chunk.ChunkNumber);
+                    if (start >= length) break;
+
+                    int size = (int)Math.Min(_encryptedChunkSize, length - start);
+                    _cipher.Encrypt(chunk.ValidData.Slice(0, size - ChunkCipher.Overhead), encrypted, chunk.ChunkNumber);
+                    _underlyingStream.Position = start;
+                    _underlyingStream.Write(encrypted, 0, size);
+                }
+            }
+            catch (IOException)
+            {
+                // The caller reports the first error; the storage does not even allow the repair.
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(encrypted);
             }
         }
 
@@ -330,8 +476,8 @@ namespace UvfLib.Vault.VaultHelpers
             }
         }
 
-        private static long GetEncryptedChunkStartPosition(long chunkNumber) =>
-            HEADER_SIZE + chunkNumber * ENCRYPTED_CHUNK_SIZE;
+        private long GetEncryptedChunkStartPosition(long chunkNumber) =>
+            BlockLayout.FileHeaderSize + chunkNumber * _encryptedChunkSize;
 
         private static int ReadUpTo(Stream stream, Span<byte> buffer)
         {

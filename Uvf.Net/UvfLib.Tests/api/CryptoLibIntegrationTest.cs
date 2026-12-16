@@ -83,11 +83,7 @@ namespace UvfLib.Tests.Api
                         }
                         
                         // Make ciphertext buffer exactly the right size to avoid memory issues
-                        int headerSize = cryptor.FileHeaderCryptor().HeaderSize();
-                        int ciphertextChunkSize = cryptor.FileContentCryptor().CiphertextChunkSize();
-                        int cleartextChunkSize = cryptor.FileContentCryptor().CleartextChunkSize();
-                        int numChunks = (size + cleartextChunkSize - 1) / cleartextChunkSize; // Round up
-                        int ciphertextSize = headerSize + (numChunks * ciphertextChunkSize);
+                        int ciphertextSize = (int)cryptor.FileContentCryptor().CiphertextSize(size);
                         
                         var ciphertextBuffer = new byte[ciphertextSize];
                         var resultBuffer = new byte[size];

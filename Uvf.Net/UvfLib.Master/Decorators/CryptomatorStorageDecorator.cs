@@ -302,12 +302,12 @@ namespace UvfLib.Master.Decorators
                             string shortenedDirPath = Path.Combine(contentDirectoryPath, encryptedItem.Filename);
                             string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
                             var contentsFileInfo = await _underlyingStorage.GetFileInfoAsync(contentsFilePath, cancellationToken);
-                            expectedDecryptedSize = VaultHandler.CalculateExpectedDecryptedSize(contentsFileInfo.Size);
+                            expectedDecryptedSize = _vault.CalculateExpectedDecryptedSize(contentsFileInfo.Size);
                         }
                         else
                         {
                             // Regular file
-                            expectedDecryptedSize = VaultHandler.CalculateExpectedDecryptedSize(encryptedItem.Size);
+                            expectedDecryptedSize = _vault.CalculateExpectedDecryptedSize(encryptedItem.Size);
                         }
                         
                         var fileObject = new FileObject(decryptedVirtualPath)
@@ -467,7 +467,7 @@ namespace UvfLib.Master.Decorators
                 }
 
                 // Calculate the decrypted size using VaultHandler
-                long decryptedSize = VaultHandler.CalculateExpectedDecryptedSize(encryptedFileInfo.Size);
+                long decryptedSize = _vault.CalculateExpectedDecryptedSize(encryptedFileInfo.Size);
 
                 // Create virtual file object with decrypted information
                 var virtualFileInfo = new FileObject(filePath)

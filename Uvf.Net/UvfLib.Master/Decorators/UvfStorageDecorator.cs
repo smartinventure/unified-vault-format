@@ -363,7 +363,7 @@ namespace UvfLib.Master.Decorators
                 }
                 
                 // Calculate the decrypted size using VaultHandler
-                long decryptedSize = VaultHandler.CalculateExpectedDecryptedSize(encryptedFileInfo.Size);
+                long decryptedSize = _vault.CalculateExpectedDecryptedSize(encryptedFileInfo.Size);
                 
                 // Create virtual file object with decrypted information
                 var virtualFileInfo = new FileObject(filePath.Replace('\\', '/'))
@@ -588,7 +588,7 @@ namespace UvfLib.Master.Decorators
                                         Filename = decryptedFileName,
                                         RealPath = virtualFilePath,
                                         VirtualPath = virtualFilePath,
-                                        Size = VaultHandler.CalculateExpectedDecryptedSize(item.Size),
+                                        Size = _vault.CalculateExpectedDecryptedSize(item.Size),
                                         CreationTime = item.CreationTime,
                                         LastModified = item.LastModified,
                                         LastAccessTime = item.LastAccessTime,
@@ -672,7 +672,7 @@ namespace UvfLib.Master.Decorators
                                 Filename = decryptedFileName,
                                 RealPath = virtualPath,
                                 VirtualPath = virtualPath,
-                                Size = VaultHandler.CalculateExpectedDecryptedSize(file.Size), // Calculate decrypted size
+                                Size = _vault.CalculateExpectedDecryptedSize(file.Size), // Calculate decrypted size
                                 CreationTime = file.CreationTime,
                                 LastModified = file.LastModified,
                                 LastAccessTime = file.LastAccessTime,

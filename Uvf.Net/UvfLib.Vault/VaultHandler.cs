@@ -13,6 +13,7 @@ using System.Text.Json;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
+using UvfLib.Core.Uvf;
 using UvfLib.Core.V3;
 using UvfLib.Core.CryptomatorV8;
 using UvfLib.Vault.VaultHelpers; // Added for VaultKeyHelper
@@ -207,7 +208,15 @@ namespace UvfLib.Vault
             }
 
             var fileStream = new FileStream(encryptedFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return VaultHelpers.VaultStreamHelper.GetDecryptingStreamInternal(_cryptor, fileStream, leaveOpen: false);
+            try
+            {
+                return VaultHelpers.VaultStreamHelper.GetDecryptingStreamInternal(_cryptor, fileStream, leaveOpen: false);
+            }
+            catch
+            {
+                fileStream.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -231,7 +240,15 @@ namespace UvfLib.Vault
             }
 
             var fileStream = new FileStream(encryptedFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            return VaultHelpers.VaultStreamHelper.GetEncryptingStreamInternal(_cryptor, fileStream, leaveOpen: false);
+            try
+            {
+                return VaultHelpers.VaultStreamHelper.GetEncryptingStreamInternal(_cryptor, fileStream, leaveOpen: false);
+            }
+            catch
+            {
+                fileStream.Dispose();
+                throw;
+            }
         }
 
         // --- Directory Metadata Operations ---
@@ -407,21 +424,25 @@ namespace UvfLib.Vault
         /// </summary>
         /// <param name="sourceFileSize">The size of the source file in bytes</param>
         /// <returns>The expected size of the encrypted file in bytes</returns>
-        public static long CalculateExpectedEncryptedSize(long sourceFileSize)
+        public long CalculateExpectedEncryptedSize(long sourceFileSize)
         {
-            return VaultFileHelper.CalculateExpectedEncryptedSize(sourceFileSize);
+            return ContentLayout.CiphertextLength(sourceFileSize);
         }
 
         /// <summary>
-        /// Calculates the expected size of a decrypted file based on its encrypted size.
+        /// Calculates the cleartext size to show for a file, based on its encrypted size. A UVF file of an impossible
+        /// size (truncated or damaged) counts its whole blocks only; opening such a file fails.
         /// </summary>
         /// <param name="encryptedFileSize">The size of the encrypted file in bytes</param>
         /// <returns>The expected size of the decrypted file in bytes</returns>
-        /// <exception cref="ArgumentException">Thrown when the encrypted file size is invalid</exception>
-        public static long CalculateExpectedDecryptedSize(long encryptedFileSize)
+        /// <exception cref="ArgumentException">Cryptomator v8 only: thrown when the encrypted file size is invalid</exception>
+        public long CalculateExpectedDecryptedSize(long encryptedFileSize)
         {
-            return VaultFileHelper.CalculateExpectedDecryptedSize(encryptedFileSize);
+            return VaultFileHelper.CalculateExpectedDecryptedSize(encryptedFileSize, ContentLayout);
         }
+
+        /// <summary>How this vault's format cuts file contents into blocks.</summary>
+        public BlockLayout ContentLayout => IsCryptomatorV8() ? BlockLayout.CryptomatorV8 : BlockLayout.Uvf;
 
         /// <summary>
         /// Provides access to the underlying Cryptor instance.
@@ -749,43 +770,17 @@ namespace UvfLib.Vault
             if (symlinkTarget == null) throw new ArgumentNullException(nameof(symlinkTarget));
             if (IsCryptomatorV8()) throw new InvalidOperationException("Symlinks are only supported in UVF format");
 
-            var fileContentCryptor = _cryptor.FileContentCryptor();
-            var fileHeaderCryptor = _cryptor.FileHeaderCryptor();
-            if (fileContentCryptor == null) throw new InvalidOperationException("File content cryptor not available.");
-            if (fileHeaderCryptor == null) throw new InvalidOperationException("File header cryptor not available.");
-
             try
             {
                 // Convert symlink target to UTF-8 bytes (Normalization Form C as per UVF spec)
                 byte[] targetBytes = System.Text.Encoding.UTF8.GetBytes(symlinkTarget.Normalize(System.Text.NormalizationForm.FormC));
                 
-                // Create file header
-                var fileHeader = fileHeaderCryptor.Create();
-                
-                // Encrypt the header
-                Memory<byte> encryptedHeaderMemory = fileHeaderCryptor.EncryptHeader(fileHeader);
-                
-                // Encrypt the symlink target content in chunks
                 using var outputStream = new MemoryStream();
-                
-                // Write encrypted header first
-                outputStream.Write(encryptedHeaderMemory.Span);
-                
-                // Encrypt content in chunks
-                int cleartextChunkSize = fileContentCryptor.CleartextChunkSize();
-                long chunkNumber = 0;
-                
-                for (int offset = 0; offset < targetBytes.Length; offset += cleartextChunkSize)
+                using (var encryptingStream = new EncryptingStream(_cryptor, outputStream, leaveOpen: true))
                 {
-                    int chunkSize = Math.Min(cleartextChunkSize, targetBytes.Length - offset);
-                    ReadOnlyMemory<byte> cleartextChunk = new ReadOnlyMemory<byte>(targetBytes, offset, chunkSize);
-                    
-                    Memory<byte> encryptedChunk = fileContentCryptor.EncryptChunk(cleartextChunk, chunkNumber, fileHeader);
-                    outputStream.Write(encryptedChunk.Span);
-                    
-                    chunkNumber++;
+                    encryptingStream.Write(targetBytes, 0, targetBytes.Length);
                 }
-                
+
                 return outputStream.ToArray();
             }
             catch (Exception ex) when (!(ex is ArgumentNullException || ex is InvalidOperationException))
@@ -809,44 +804,12 @@ namespace UvfLib.Vault
             if (encryptedSymlinkBytes == null) throw new ArgumentNullException(nameof(encryptedSymlinkBytes));
             if (IsCryptomatorV8()) throw new InvalidOperationException("Symlinks are only supported in UVF format");
 
-            var fileContentCryptor = _cryptor.FileContentCryptor();
-            var fileHeaderCryptor = _cryptor.FileHeaderCryptor();
-            if (fileContentCryptor == null) throw new InvalidOperationException("File content cryptor not available.");
-            if (fileHeaderCryptor == null) throw new InvalidOperationException("File header cryptor not available.");
-
             try
             {
-                using var inputStream = new MemoryStream(encryptedSymlinkBytes);
-                
-                // Read and decrypt file header
-                int headerSize = fileHeaderCryptor.HeaderSize();
-                byte[] headerBytes = new byte[headerSize];
-                if (inputStream.Read(headerBytes, 0, headerSize) != headerSize)
-                {
-                    throw new CryptoException("Failed to read complete file header from symlink data");
-                }
-                
-                var fileHeader = fileHeaderCryptor.DecryptHeader(new ReadOnlyMemory<byte>(headerBytes));
-                
-                // Decrypt the symlink target content in chunks
-                using var outputStream = new MemoryStream();
-                int ciphertextChunkSize = fileContentCryptor.CiphertextChunkSize();
-                long chunkNumber = 0;
-                
-                byte[] chunkBuffer = new byte[ciphertextChunkSize];
-                int bytesRead;
-                
-                while ((bytesRead = inputStream.Read(chunkBuffer, 0, ciphertextChunkSize)) > 0)
-                {
-                    ReadOnlyMemory<byte> encryptedChunk = new ReadOnlyMemory<byte>(chunkBuffer, 0, bytesRead);
-                    Memory<byte> decryptedChunk = fileContentCryptor.DecryptChunk(encryptedChunk, chunkNumber, fileHeader, true);
-                    
-                    outputStream.Write(decryptedChunk.Span);
-                    chunkNumber++;
-                }
-                
-                byte[] targetBytes = outputStream.ToArray();
-                
+                using var decryptingStream = new DecryptingStream(_cryptor, new MemoryStream(encryptedSymlinkBytes), leaveOpen: false);
+                byte[] targetBytes = new byte[decryptingStream.Length];
+                decryptingStream.ReadExactly(targetBytes);
+
                 // Convert back to string (UTF-8 Normalization Form C)
                 return System.Text.Encoding.UTF8.GetString(targetBytes);
             }
@@ -885,6 +848,7 @@ namespace UvfLib.Vault
         /// <exception cref="ArgumentNullException">If outputStream is null.</exception>
         /// <exception cref="ArgumentException">If outputStream is not writable.</exception>
         /// <exception cref="InvalidOperationException">If the vault is not initialized correctly.</exception>
+        /// <exception cref="CryptoException">UVF only: the existing file is truncated or damaged. It is left unchanged.</exception>
         public Stream GetRandomWriteEncryptingStream(Stream outputStream, FileHeader? existingHeader = null, bool leaveOpen = false)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(VaultHandler));

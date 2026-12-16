@@ -50,6 +50,26 @@ namespace UvfLib.Master.Decorators
             return GCHandle.ToIntPtr(_gcHandle);
         }
 
+        /// <summary>
+        /// A file that was just created or truncated by opening this handle has 0 bytes, which is no valid UVF file.
+        /// Writes the complete empty file right away, as the handle may be closed without any write.
+        /// </summary>
+        internal void CompleteNewFile()
+        {
+            bool isCreatedOrTruncated = (Flags & (OpenFlags.Create | OpenFlags.Truncate)) != 0;
+            bool isWritable = (Flags & OpenFlags.AccessMode) != OpenFlags.ReadOnly;
+            if (!_vault.ContentLayout.HasEofBlock || !isCreatedOrTruncated || !isWritable)
+            {
+                return;
+            }
+
+            Stream underlyingStream = GetUnderlyingStream();
+            if (underlyingStream.Length == 0)
+            {
+                _sequentialEncryptingStream = _vault.GetEncryptingStream(underlyingStream, leaveOpen: true);
+            }
+        }
+
         public async Task<int> ReadAsync(long offset, byte[] buffer, CancellationToken cancellationToken)
         {
             await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);

@@ -127,7 +127,8 @@ namespace UvfLib.Tests.V3
         [DisplayName("Decrypt file containing 'Hello, World!'")]
         public void TestContentDecryption()
         {
-            byte[] input = Convert.FromBase64String("dXZmAEAbCRZxhI5sPsMiMlAQpwXzsOw13pBVX/yHydeHoOlHBS9d+wVpmRvzUKx5HQUmtGR4avjDownMNOS4sBX8G0SVc5dIADKnGUOwgF20kkc/EpGzrrgkS3C9lZoRPPOj3dm2ONfy3UkT1Q==");
+            // Java vector; the content tag is recomputed for the 4-byte block number
+            byte[] input = Convert.FromBase64String("dXZmAEAbCRZxhI5sPsMiMlAQpwXzsOw13pBVX/yHydeHoOlHBS9d+wVpmRvzUKx5HQUmtGR4avjDownMNOS4sBX8G0SVc5dIADKnGUOwgF20kkc/EpGzrrgkS3C9CVdvX8BrevzVKrptlLCe9w==");
             byte[] result = DecryptFile(input, cryptor);
 
             Assert.AreEqual(13, result.Length);

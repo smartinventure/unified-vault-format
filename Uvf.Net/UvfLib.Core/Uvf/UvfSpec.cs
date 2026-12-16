@@ -42,6 +42,12 @@ public static class UvfSpec
     /// <summary>Length of a seed ID in bytes.</summary>
     public const int SeedIdLength = 4;
 
+    /// <summary>Cleartext bytes in a full content block of the AES-256-GCM-32k format.</summary>
+    public const int CleartextBlockSize = 32740;
+
+    /// <summary>Length of the block number in a block's associated data (unsigned big-endian).</summary>
+    public const int BlockNumberLength = 4;
+
     /// <summary>Prefix of every vendor-specific name this library adds to UVF structures.</summary>
     public const string VendorPrefix = "io.speedbits.uvf.";
 }

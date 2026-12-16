@@ -642,10 +642,10 @@ namespace UvfLib.Vault.VaultHelpers
             return basePath + "/" + name;
         }
 
-        private static long CalculateDecryptedFileSize(long encryptedSize)
+        private long CalculateDecryptedFileSize(long encryptedSize)
         {
             // Use the existing method from Vault class to calculate original size
-            return VaultHandler.CalculateExpectedDecryptedSize(encryptedSize);
+            return _vault!.CalculateExpectedDecryptedSize(encryptedSize);
         }
 
         private static string NormalizePath(string path)

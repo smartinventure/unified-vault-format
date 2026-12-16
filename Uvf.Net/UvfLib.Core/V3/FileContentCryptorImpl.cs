@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.V3
 {
@@ -58,88 +59,19 @@ namespace UvfLib.Core.V3
         }
 
         /// <summary>
-        /// Calculates the cleartext size based on the ciphertext size.
+        /// Calculates the cleartext size of a whole encrypted file.
         /// </summary>
-        /// <param name="ciphertextSize">The size of the ciphertext in bytes</param>
-        /// <returns>The estimated cleartext size in bytes</returns>
-        public long CleartextSize(long ciphertextSize)
-        {
-            // Get header size
-            int headerSize = HeaderSize();
-
-            // Basic validation: ciphertext must be at least header size
-            if (ciphertextSize < headerSize)
-            {
-                // Consider throwing ArgumentException or returning 0 based on expected behavior for invalid size.
-                // Java tests imply 0 is expected for sizes slightly larger than header but too small for a chunk payload.
-                // Let's return 0 for sizes smaller than header + nonce + tag, matching Java test expectation indirectly.
-                if (ciphertextSize < headerSize + Constants.GCM_NONCE_SIZE + Constants.GCM_TAG_SIZE)
-                    return 0;
-                // Otherwise, it's an invalid size between header and smallest possible chunk.
-                throw new ArgumentException("Ciphertext size is too small to contain valid data.", nameof(ciphertextSize));
-            }
-
-            // Subtract header size before chunk calculation
-            long effectiveCiphertextSize = ciphertextSize - headerSize;
-            long cleartextSize = 0;
-
-            // Calculate number of complete chunks from the effective size
-            long numCompleteChunks = Math.DivRem(effectiveCiphertextSize, Constants.CHUNK_SIZE, out long remainder);
-
-            // Add size of complete chunks
-            cleartextSize += numCompleteChunks * Constants.PAYLOAD_SIZE;
-
-            // Handle the remainder (partial last chunk) if it exists
-            // A valid remainder must contain at least nonce + tag
-            if (remainder >= Constants.GCM_NONCE_SIZE + Constants.GCM_TAG_SIZE)
-            {
-                // Payload size is the remainder minus overhead
-                cleartextSize += remainder - Constants.GCM_NONCE_SIZE - Constants.GCM_TAG_SIZE;
-            }
-            else if (remainder > 0)
-            {
-                // Remainder exists but is too small to be a valid chunk (contains only nonce/tag or less)
-                // This indicates an invalid ciphertext size according to the chunk structure.
-                // Let's return 0 to match Java test expectations for sizes like 39 (after header)
-                return 0;
-                // Alternatively, throw: throw new ArgumentException("Invalid ciphertext size: remainder is too small.", nameof(ciphertextSize));
-            }
-
-            return cleartextSize;
-        }
+        /// <param name="ciphertextSize">The file size in bytes, including the header</param>
+        /// <returns>The exact cleartext size in bytes</returns>
+        /// <exception cref="InvalidCiphertextException">No complete file has this size</exception>
+        public long CleartextSize(long ciphertextSize) => BlockLayout.Uvf.CleartextLength(ciphertextSize);
 
         /// <summary>
-        /// Calculates the ciphertext size of a cleartext.
-        /// This overrides the default interface method to correctly handle partial last chunks.
+        /// Calculates the size of the whole encrypted file, including the header and the EOF block.
         /// </summary>
         /// <param name="cleartextSize">The cleartext size in bytes</param>
-        /// <returns>The ciphertext size in bytes</returns>
-        public long CiphertextSize(long cleartextSize) // cleartextSize is sourceFileSize
-        {
-            long totalEncryptedSize = (long)this.HeaderSize();
-
-            if (cleartextSize == 0)
-            {
-                // Empty file: header + one chunk (nonce + 0 payload + tag)
-                totalEncryptedSize += Constants.GCM_NONCE_SIZE + 0 + Constants.GCM_TAG_SIZE;
-            }
-            else
-            {
-                long numberOfFullChunks = cleartextSize / (long)this.CleartextChunkSize();
-                long remainingCleartextBytes = cleartextSize % (long)this.CleartextChunkSize();
-
-                // Add size for all full chunks
-                // this.CiphertextChunkSize() returns the size of a full ciphertext chunk (payload + overhead)
-                totalEncryptedSize += numberOfFullChunks * (long)this.CiphertextChunkSize(); 
-
-                if (remainingCleartextBytes > 0)
-                {
-                    // Last partial chunk: nonce + actual_remaining_payload_bytes + tag
-                    totalEncryptedSize += Constants.GCM_NONCE_SIZE + remainingCleartextBytes + Constants.GCM_TAG_SIZE;
-                }
-            }
-            return totalEncryptedSize;
-        }
+        /// <returns>The file size in bytes</returns>
+        public long CiphertextSize(long cleartextSize) => BlockLayout.Uvf.CiphertextLength(cleartextSize);
 
         /// <summary>
         /// Gets the header size in bytes.
@@ -148,48 +80,6 @@ namespace UvfLib.Core.V3
         public int HeaderSize()
         {
             return FileHeaderImpl.SIZE;
-        }
-
-        /// <summary>
-        /// Encrypts a chunk of data using a provided AesGcm instance.
-        /// </summary>
-        /// <param name="aesGcm">The initialized AesGcm instance for file content encryption.</param>
-        /// <param name="cleartextChunk">The chunk to encrypt.</param>
-        /// <param name="ciphertextChunk">The buffer to store the encrypted chunk (must include space for nonce and tag).</param>
-        /// <param name="chunkNumber">The number of the chunk in the stream.</param>
-        /// <param name="perChunkNonce">The unique nonce for this specific chunk.</param>
-        /// <param name="aad">The pre-constructed Associated Authenticated Data (chunkNumber + headerNonce).</param>
-        public void EncryptChunk(AesGcm aesGcm, ReadOnlyMemory<byte> cleartextChunk, Memory<byte> ciphertextChunk, long chunkNumber, ReadOnlySpan<byte> perChunkNonce, ReadOnlySpan<byte> aad)
-        {
-            if (aesGcm == null) throw new ArgumentNullException(nameof(aesGcm));
-            if (perChunkNonce.Length != Constants.GCM_NONCE_SIZE) throw new ArgumentException($"Per-chunk nonce must be {Constants.GCM_NONCE_SIZE} bytes.", nameof(perChunkNonce));
-            
-            int expectedCiphertextLength = Constants.GCM_NONCE_SIZE + cleartextChunk.Length + Constants.GCM_TAG_SIZE;
-            if (ciphertextChunk.Length < expectedCiphertextLength) throw new ArgumentException($"Ciphertext buffer is too small. Expected at least {expectedCiphertextLength} bytes for nonce, data, and tag.", nameof(ciphertextChunk));
-
-            // Copy nonce to beginning of ciphertext
-            perChunkNonce.CopyTo(ciphertextChunk.Span);
-            
-
-            try
-            {
-                aesGcm.Encrypt(
-                    perChunkNonce,
-                    cleartextChunk.Span,
-                    ciphertextChunk.Slice(Constants.GCM_NONCE_SIZE, cleartextChunk.Length).Span,
-                    ciphertextChunk.Slice(Constants.GCM_NONCE_SIZE + cleartextChunk.Length, Constants.GCM_TAG_SIZE).Span, // Tag destination
-                    aad);
-            }
-            catch (CryptographicException ex)
-            {
-                Debug.WriteLine($"Encryption failed for chunk {chunkNumber}: {ex.Message}");
-                throw new CryptoException("Encryption failed", ex);
-            }
-            finally
-            {
-                // ZeroMemory for aad if it was on heap and contains sensitive data derived from keys not just public numbers
-                // chunkNumberBytes is public, headerNonce is public. So direct aad zeroing is less critical here.
-            }
         }
 
         /// <summary>
@@ -235,9 +125,7 @@ namespace UvfLib.Core.V3
             nonce.CopyTo(ciphertextChunk);
 
             // Prepare AAD: chunk number + header nonce
-            byte[] headerNonce = headerImpl.GetNonce();
-            byte[] chunkNumberBytes = ByteBuffers.LongToByteArray(chunkNumber);
-            byte[] aad = ByteBuffers.Concat(chunkNumberBytes, headerNonce);
+            byte[] aad = CreateAad(chunkNumber, headerImpl);
 
             // Debug: Log AAD
 
@@ -272,53 +160,6 @@ namespace UvfLib.Core.V3
                 // Clear sensitive material
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(nonce);
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(aad);
-            }
-        }
-
-        /// <summary>
-        /// Decrypts a chunk of data using a provided AesGcm instance.
-        /// </summary>
-        /// <param name="aesGcm">The initialized AesGcm instance for file content decryption.</param>
-        /// <param name="ciphertextChunk">The encrypted chunk (must include nonce at the beginning and tag at the end).</param>
-        /// <param name="cleartextChunk">The buffer to store the decrypted chunk.</param>
-        /// <param name="chunkNumber">The number of the chunk in the stream.</param>
-        /// <param name="aad">The pre-constructed Associated Authenticated Data (chunkNumber + headerNonce).</param>
-        /// <returns>The number of bytes written to the cleartextChunk.</returns>
-        /// <exception cref="AuthenticationFailedException">If authentication fails.</exception>
-        public int DecryptChunk(AesGcm aesGcm, ReadOnlyMemory<byte> ciphertextChunk, Memory<byte> cleartextChunk, long chunkNumber, ReadOnlySpan<byte> aad)
-        {
-            if (aesGcm == null) throw new ArgumentNullException(nameof(aesGcm));
-            if (ciphertextChunk.Length < Constants.GCM_NONCE_SIZE + Constants.GCM_TAG_SIZE) throw new ArgumentException("Ciphertext chunk is too small to contain nonce and tag.", nameof(ciphertextChunk));
-
-            ReadOnlySpan<byte> nonce = ciphertextChunk.Slice(0, Constants.GCM_NONCE_SIZE).Span;
-            
-            int payloadSize = ciphertextChunk.Length - Constants.GCM_NONCE_SIZE - Constants.GCM_TAG_SIZE;
-            if (payloadSize < 0) throw new ArgumentException("Ciphertext chunk has invalid size (payload would be negative).", nameof(ciphertextChunk));
-            if (cleartextChunk.Length < payloadSize) throw new ArgumentException("Cleartext buffer is too small for the decrypted payload.", nameof(cleartextChunk));
-
-            ReadOnlySpan<byte> tag = ciphertextChunk.Slice(Constants.GCM_NONCE_SIZE + payloadSize, Constants.GCM_TAG_SIZE).Span;
-            ReadOnlySpan<byte> ciphertextPayload = ciphertextChunk.Slice(Constants.GCM_NONCE_SIZE, payloadSize).Span;
-
-            
-            try
-            {
-                aesGcm.Decrypt(
-                    nonce,
-                    ciphertextPayload,
-                    tag,
-                    cleartextChunk.Slice(0, payloadSize).Span,
-                    aad);
-                
-                return payloadSize;
-            }
-            catch (CryptographicException ex)
-            {
-                Debug.WriteLine($"Decryption failed for chunk {chunkNumber}: {ex.Message}");
-                throw new AuthenticationFailedException("Chunk decryption failed, possibly due to invalid authentication tag.", ex);
-            }
-            finally
-            {
-                // ZeroMemory for aad if it was on heap and contains sensitive data
             }
         }
 
@@ -404,10 +245,7 @@ namespace UvfLib.Core.V3
             byte[] aad = Array.Empty<byte>();
             if (authenticate && !CanSkipAuthentication())
             {
-                byte[] headerNonce = headerImpl.GetNonce();
-                byte[] chunkNumberBytes = ByteBuffers.LongToByteArray(chunkNumber);
-                aad = ByteBuffers.Concat(chunkNumberBytes, headerNonce);
-
+                aad = CreateAad(chunkNumber, headerImpl);
             }
             else if (authenticate)
             {
@@ -449,16 +287,24 @@ namespace UvfLib.Core.V3
             }
         }
 
+        /// <summary>The block's associated data: bigEndian(uint32 block number) | headerNonce.</summary>
+        private static byte[] CreateAad(long chunkNumber, FileHeaderImpl header)
+        {
+            if (chunkNumber is < 0 or > uint.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(chunkNumber), "A UVF block number is an unsigned 32-bit integer.");
+            }
+
+            byte[] blockNumber = new byte[UvfSpec.BlockNumberLength];
+            BinaryPrimitives.WriteUInt32BigEndian(blockNumber, (uint)chunkNumber);
+            return ByteBuffers.Concat(blockNumber, header.GetNonce());
+        }
+
         private static void ValidateEncryptionParameters(ReadOnlyMemory<byte> cleartextChunk, Memory<byte> ciphertextChunk, FileHeader header)
         {
             if (header == null)
             {
                 throw new ArgumentNullException(nameof(header));
-            }
-
-            if (cleartextChunk.IsEmpty)
-            {
-                throw new ArgumentException("Cleartext chunk must not be empty", nameof(cleartextChunk));
             }
 
             if (cleartextChunk.Length > Constants.PAYLOAD_SIZE)
