@@ -582,29 +582,38 @@ namespace UvfLib.Master.Decorators
                 throw new FileNotFoundException($"File not found and Create flag was not specified: {path}");
             }
 
-            // Now open with the appropriate access mode
+            // Now open with the appropriate access mode. Only a truncating write-only open may use the sequential
+            // stream, which replaces the file; every other write keeps the content, so it needs the chunk-aware one.
+            bool replaces = accessMode == OpenFlags.WriteOnly && shouldTruncate;
             Stream stream = accessMode switch
             {
                 OpenFlags.ReadOnly => await OpenReadAsync(path, cancellationToken).ConfigureAwait(false),
-                OpenFlags.WriteOnly => await OpenWriteAsync(path, cancellationToken).ConfigureAwait(false),
-                OpenFlags.ReadWrite => await OpenReadWriteAsync(path, cancellationToken).ConfigureAwait(false),
+                OpenFlags.WriteOnly or OpenFlags.ReadWrite => await OpenWriteAsync(path, requestRandomWrite: !replaces, cancellationToken).ConfigureAwait(false),
                 _ => throw new ArgumentException($"Invalid access mode: {accessMode}", nameof(flags))
             };
 
-            // Handle Truncate flag - clear the file content
-            if (shouldTruncate && stream.CanWrite)
+            try
             {
-                stream.SetLength(0);
-                stream.Position = 0;
-            }
+                // The sequential stream of a replacing open is empty already.
+                if (shouldTruncate && !replaces)
+                {
+                    stream.SetLength(0);
+                    stream.Position = 0;
+                }
 
-            // Handle Append flag - position at end of file
-            if (isAppend && stream.CanSeek && stream.CanWrite)
+                if (isAppend && stream.CanSeek && stream.CanWrite)
+                {
+                    stream.Position = stream.Length;
+                }
+
+                return stream;
+            }
+            catch
             {
-                stream.Position = stream.Length;
+                // Nobody else has the stream; an open one would keep the file open.
+                await stream.DisposeAsync().ConfigureAwait(false);
+                throw;
             }
-
-            return stream;
         }
 
         /// <summary>Creates an empty file. If somebody else has created it meanwhile, its content stays.</summary>

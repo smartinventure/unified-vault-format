@@ -95,6 +95,13 @@ Other ABI behavior:
   `-5`.
 - `titan_vault_read_file` no longer ends the process when reading fails (it rethrew from an inner catch, which a
   function called from native code cannot do); it returns the code and sets `*buffer_size` to 0.
+- `titan_vault_open_stream_with_flags` follows POSIX `open`. Only `O_WRONLY|O_TRUNC` replaces the file. `O_RDWR`, and
+  `O_WRONLY` without `O_TRUNC`, keep the content and write over it in place; `O_TRUNC` empties it first and `O_APPEND`
+  starts at the end. Before, `O_WRONLY` without `O_TRUNC` (also with `O_APPEND`) silently replaced the whole file,
+  `O_RDWR` gave a stream that could not write, and `O_TRUNC` with either failed with `INTERNAL` and left the file open
+  (so it could not be deleted). The same holds for `IStreamStorage.OpenAsync` in .NET. An open that fails after the
+  file was opened closes it again.
+- The header comments of the entry calls say which codes each returns.
 - `titan_vault_list_directory` follows the same size rule as `titan_vault_get_vault_users`: `*max_entries` gets the
   number of entries, and a too small array (or NULL while there are entries) gives `INSUFFICIENT_BUFFER` (`-6`) with
   nothing allocated. Before, the list was cut to the capacity without telling the caller.

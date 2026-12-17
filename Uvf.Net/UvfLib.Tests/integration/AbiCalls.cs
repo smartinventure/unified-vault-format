@@ -32,6 +32,13 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        /// <summary>The message of the last failure on this thread.</summary>
+        public static string? LastError()
+        {
+            delegate* unmanaged<IntPtr> function = &TitanVaultExports.GetLastError;
+            return TakeString(function());
+        }
+
         public static IntPtr LoadUvfVault(string path, string password, string? userId, byte[]? pins, int? pinCount = null)
         {
             delegate* unmanaged<byte*, int, byte*, int, byte*, int, byte*, int, IntPtr> function = &TitanVaultExports.LoadUvfVault;

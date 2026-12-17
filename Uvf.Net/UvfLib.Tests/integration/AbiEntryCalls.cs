@@ -52,6 +52,38 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        /// <summary>Opens the file with the flags, writes the text at the position the open left, and closes it.</summary>
+        public static int WriteWithFlags(IntPtr vault, string path, int flags, string text)
+        {
+            IntPtr stream = OpenStreamWithFlags(vault, path, flags);
+            if (stream == IntPtr.Zero)
+            {
+                return AbiCalls.LastErrorCode();
+            }
+
+            delegate* unmanaged<IntPtr, IntPtr, int, int> write = &TitanVaultExports.StreamWrite;
+            byte[] data = System.Text.Encoding.UTF8.GetBytes(text);
+            int written;
+            fixed (byte* d = data)
+            {
+                written = write(stream, (IntPtr)d, data.Length);
+            }
+
+            int closed = CloseStream(stream);
+            return written < 0 ? written : closed;
+        }
+
+        /// <summary>The text of the file, or null if read_all_text fails.</summary>
+        public static string? Text(IntPtr vault, string path)
+        {
+            delegate* unmanaged<IntPtr, IntPtr, int, IntPtr> function = &TitanVaultExports.ReadAllText;
+            byte[] p = AbiCalls.Utf8(path)!;
+            fixed (byte* pp = p)
+            {
+                return AbiCalls.TakeString(function(vault, (IntPtr)pp, p.Length));
+            }
+        }
+
         /// <summary>Opens the file for reading and reads it to the end. Returns the first negative code, or 0.</summary>
         public static int ReadToEnd(IntPtr vault, string path)
         {
@@ -89,14 +121,18 @@ namespace UvfLib.Tests.integration
             return function(stream);
         }
 
-        public static int FileInfo(IntPtr vault, string path)
+        public static int FileInfo(IntPtr vault, string path) => FileSize(vault, path).Code;
+
+        /// <summary>The code of titan_vault_get_file_info and the size it gave.</summary>
+        public static (int Code, long Size) FileSize(IntPtr vault, string path)
         {
             delegate* unmanaged<IntPtr, IntPtr, int, IntPtr, IntPtr, int> function = &TitanVaultExports.GetFileInfo;
             byte[] p = AbiCalls.Utf8(path)!;
-            long size, modified;
+            long size = -1, modified;
             fixed (byte* pp = p)
             {
-                return function(vault, (IntPtr)pp, p.Length, (IntPtr)(&size), (IntPtr)(&modified));
+                int code = function(vault, (IntPtr)pp, p.Length, (IntPtr)(&size), (IntPtr)(&modified));
+                return (code, size);
             }
         }
 
