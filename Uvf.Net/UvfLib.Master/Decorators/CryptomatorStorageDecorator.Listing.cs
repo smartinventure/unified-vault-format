@@ -177,7 +177,10 @@ namespace UvfLib.Master.Decorators
             return null;
         }
 
-        /// <summary>The cleartext name of a .c9s folder; null if its name.c9s is missing, empty or does not decrypt.</summary>
+        /// <summary>
+        /// The cleartext name of a .c9s folder; null if its name.c9s is missing, empty or does not decrypt. A storage error
+        /// while it is read is thrown, as for a .c9r folder: it says nothing about the entry.
+        /// </summary>
         private async Task<string?> TryReadShortenedNameAsync(
             string content, string storedName, DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
@@ -186,7 +189,7 @@ namespace UvfLib.Master.Decorators
                 string longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
                 return await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is FileNotFoundException || ex is not (IOException or OperationCanceledException))
             {
                 _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
                 return null;

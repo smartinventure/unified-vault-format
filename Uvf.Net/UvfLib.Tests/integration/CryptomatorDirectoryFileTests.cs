@@ -60,6 +60,21 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(new[] { $"/{CryptomatorTree.LongName}/" }, await vault.TreeAsync());
         }
 
+        /// <summary>A storage error while the name.c9s of a long name is read is thrown too; it never hides the entry.</summary>
+        [TestMethod]
+        [DynamicData(nameof(Kinds))]
+        public async Task Listing_StorageFailsOnTheNameFileOfALongName_Throws(EnumStorageType type)
+        {
+            await using CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);
+            await vault.WriteLongAsync("/" + CryptomatorTree.LongName);
+
+            vault.FailOn((name, _) => name == nameof(IStorage.ReadAsync));
+            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.ListDirectoryAsync("/"));
+            vault.StopFailing();
+
+            CollectionAssert.AreEqual(new[] { $"/{CryptomatorTree.LongName}=0102030405" }, await vault.TreeAsync());
+        }
+
         [TestMethod]
         [DynamicData(nameof(Kinds))]
         public async Task Directory_WhoseContentDirectoryIsMissing_IsLeftOutOfTheListing(EnumStorageType type)
