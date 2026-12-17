@@ -13,7 +13,7 @@ namespace UvfLib.Master.Decorators
     /// <param name="vaultBasePath">The folder of the vault in the storage.</param>
     internal sealed class CryptomatorEntryInspector(IStorage storage, VaultHandler vault, string vaultBasePath)
     {
-        /// <summary>The largest dir.c9r, name.c9s or dirid.c9r that is read.</summary>
+        /// <summary>The largest name.c9s or dirid.c9r that is read. See <see cref="CryptomatorDirectoryFile"/> for dir.c9r.</summary>
         private const long MaxSize = 4096;
 
         public string ContentPathOf(DirectoryMetadata metadata)
@@ -62,12 +62,8 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>The directory that a dir.c9r, or a retired one, points to; null if the file is missing or damaged.</summary>
         /// <exception cref="IOException">The storage failed.</exception>
-        public async Task<DirectoryMetadata?> TryReadDirectoryIdAsync(string file, CancellationToken cancellationToken)
-        {
-            byte[]? content = await TryReadSmallFileAsync(file, cancellationToken).ConfigureAwait(false);
-            string id = content is null ? string.Empty : Encoding.UTF8.GetString(content).Trim();
-            return id.Length == 0 ? null : vault.CreateCryptomatorV8DirectoryMetadataFromUuid(id);
-        }
+        public Task<DirectoryMetadata?> TryReadDirectoryIdAsync(string file, CancellationToken cancellationToken)
+            => CryptomatorDirectoryFile.TryReadAsync(storage, vault, file, cancellationToken);
 
         /// <summary>
         /// Whether the dirid.c9r in a content directory names another directory: then the content directory is not the one

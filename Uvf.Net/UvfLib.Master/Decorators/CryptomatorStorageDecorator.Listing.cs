@@ -11,7 +11,8 @@ namespace UvfLib.Master.Decorators
         /// <summary>
         /// Reads directory contents and returns decrypted file/directory names. A folder with an encrypted name is listed
         /// only if it holds a dir.c9r or a symlink.c9r: one without is what an interrupted deletion leaves, or no entry of
-        /// Cryptomator's at all.
+        /// Cryptomator's at all. A directory that cannot be entered (its dir.c9r is damaged or its content directory is
+        /// missing) is left out, as Cryptomator does.
         /// </summary>
         public override async Task<IEnumerable<FileObject>> ReadDirAsync(string virtualPath, bool readOnly = true, CancellationToken cancellationToken = default)
         {
@@ -113,10 +114,39 @@ namespace UvfLib.Master.Decorators
             return (name, item.IsDirectory);
         }
 
-        /// <summary>Whether a .c9r folder holds a directory or a symbolic link.</summary>
+        /// <summary>Whether a .c9r folder holds a directory that can be entered, or a symbolic link.</summary>
         private async Task<bool> HoldsEntryAsync(string folder, CancellationToken cancellationToken)
-            => await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false)
-                || await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+        {
+            string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
+            return await _underlyingStorage.FileExistsAsync(dirFile, cancellationToken).ConfigureAwait(false)
+                ? await CanBeEnteredAsync(dirFile, cancellationToken).ConfigureAwait(false)
+                : await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Whether the directory of a dir.c9r can be entered, by the rule of <see cref="DirectoryExistsAsync"/>. As in cryptofs
+        /// (BrokenDirectoryFilter), a directory whose dir.c9r is damaged or whose content directory is missing is left out.
+        /// </summary>
+        private async Task<bool> CanBeEnteredAsync(string dirFile, CancellationToken cancellationToken)
+        {
+            DirectoryMetadata? metadata;
+            try
+            {
+                metadata = await _inspector.TryReadDirectoryIdAsync(dirFile, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ArgumentException)
+            {
+                metadata = null; // not an ID
+            }
+
+            if (metadata is null || !await _underlyingStorage.DirectoryExistsAsync(_inspector.ContentPathOf(metadata), cancellationToken).ConfigureAwait(false))
+            {
+                _logger?.LogWarning("A broken directory is left out of the listing: {CiphertextName}", Path.GetFileName(Path.GetDirectoryName(dirFile)));
+                return false;
+            }
+
+            return true;
+        }
 
         /// <summary>A .c9s folder: the name in its name.c9s, and whether it holds a directory rather than a file.</summary>
         private async Task<(string Name, bool IsDirectory)?> TryDescribeShortenedAsync(
@@ -132,9 +162,10 @@ namespace UvfLib.Master.Decorators
                     return (name, false);
                 }
 
-                if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false))
+                string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
+                if (await _underlyingStorage.FileExistsAsync(dirFile, cancellationToken).ConfigureAwait(false))
                 {
-                    return (name, true);
+                    return await CanBeEnteredAsync(dirFile, cancellationToken).ConfigureAwait(false) ? (name, true) : null;
                 }
 
                 _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", storedName);
@@ -161,7 +192,8 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         private bool IsMetadataFile(string filename)
         {
-            return filename == "dirid.c9r" || filename == "dir.c9r" || filename == _vault.GetDirectoryMetadataFilename();
+            return filename is CryptomatorFolderFiles.DirectoryIdBackup or CryptomatorFolderFiles.Directory
+                || filename == _vault.GetDirectoryMetadataFilename();
         }
     }
 }

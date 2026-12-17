@@ -16,13 +16,14 @@ namespace UvfLib.Master.Decorators
             {
                 if (path == CryptomatorPath.Root)
                 {
-                    return await _underlyingStorage.DirectoryExistsAsync(RootContentPath(), cancellationToken).ConfigureAwait(false);
+                    string root = _inspector.ContentPathOf(_vault.GetRootDirectoryMetadata());
+                    return await _underlyingStorage.DirectoryExistsAsync(root, cancellationToken).ConfigureAwait(false);
                 }
 
                 string reference = (await _cryptomatorTranslator.TranslateToStoragePathAsync(path).ConfigureAwait(false)).StoragePath;
                 DirectoryMetadata? metadata = await TryReadDirectoryIdAsync(reference, cancellationToken).ConfigureAwait(false);
                 return metadata is not null
-                    && await _underlyingStorage.DirectoryExistsAsync(ContentPathOf(metadata), cancellationToken).ConfigureAwait(false);
+                    && await _underlyingStorage.DirectoryExistsAsync(_inspector.ContentPathOf(metadata), cancellationToken).ConfigureAwait(false);
             }, directoryPath);
 
         /// <summary>Whether there is a file. An error is thrown, never taken for "no".</summary>
@@ -41,8 +42,8 @@ namespace UvfLib.Master.Decorators
             }, filePath);
 
         /// <summary>
-        /// The ID in a directory's dir.c9r, or null if there is none or it is damaged (empty): such a directory can't be
-        /// entered.
+        /// The ID in a directory's dir.c9r, or null if there is none or it is damaged (see <see cref="CryptomatorDirectoryFile"/>):
+        /// such a directory can't be entered.
         /// </summary>
         /// <param name="reference">The folder of the directory.</param>
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
@@ -56,11 +57,11 @@ namespace UvfLib.Master.Decorators
 
             try
             {
-                return await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(reference, cancellationToken).ConfigureAwait(false);
+                return await _inspector.TryReadDirectoryIdAsync(Path.Combine(reference, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is DirectoryNotFoundException or InvalidDataException or ArgumentException)
+            catch (ArgumentException)
             {
-                return null;
+                return null; // not an ID
             }
         }
 
@@ -84,11 +85,5 @@ namespace UvfLib.Master.Decorators
                 throw new IOException($"Cannot find out whether '{virtualPath}' exists: {ex.Message}", ex);
             }
         }
-
-        private string RootContentPath()
-            => PathNormalizer.CombineWithMountPoint(_vaultBasePath, PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath()));
-
-        private string ContentPathOf(DirectoryMetadata metadata)
-            => PathNormalizer.CombineWithMountPoint(_vaultBasePath, PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetDirectoryPath(metadata)));
     }
 }

@@ -193,6 +193,10 @@ Other ABI behavior:
   while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle
   overwrote the new file on `MemoryStorage` and numbered-handle storages. A handle open on a file that is moved keeps
   working as before.
+- Cryptomator: one rule reads a `dir.c9r` everywhere (listing, exists checks, path resolution, deletion), that of
+  cryptofs: a `dir.c9r` that is empty, only white space or larger than 1000 bytes is damaged. Before, path resolution
+  read one of any size and the deletion one of up to 4096 bytes. As in Cryptomator, the listing leaves out a directory
+  that cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

@@ -27,7 +27,7 @@ namespace UvfLib.Master.Decorators
             CancellationToken cancellationToken)
         {
             string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedDirectoryName);
-            string nameFilePath = Path.Combine(shortenedDirectoryPath, "name.c9s");
+            string nameFilePath = Path.Combine(shortenedDirectoryPath, CryptomatorFolderFiles.InflatedName);
 
             if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken).ConfigureAwait(false))
             {
@@ -97,7 +97,7 @@ namespace UvfLib.Master.Decorators
             // that doesn't allow for simple reverse validation
 
             // The originalEncryptedFilename should include the .c9r extension
-            if (!originalEncryptedFilename.EndsWith(".c9r"))
+            if (!originalEncryptedFilename.EndsWith(CryptomatorFolderFiles.EncryptedSuffix, StringComparison.Ordinal))
             {
                 throw new InvalidDataException(
                     $"Original encrypted filename should end with .c9r extension: '{originalEncryptedFilename}'");
