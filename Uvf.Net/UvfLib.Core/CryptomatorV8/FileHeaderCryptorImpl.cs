@@ -126,12 +126,13 @@ namespace UvfLib.Core.CryptomatorV8
         /// </summary>
         /// <param name="ciphertext">The encrypted header bytes</param>
         /// <returns>The decrypted file header</returns>
+        /// <exception cref="InvalidCiphertextException">If the header does not have the size of one</exception>
         /// <exception cref="AuthenticationFailedException">If header authentication fails</exception>
         public FileHeader DecryptHeader(ReadOnlyMemory<byte> ciphertext)
         {
             if (ciphertext.Length != FileHeaderImpl.SIZE)
             {
-                throw new ArgumentException($"Invalid header length: {ciphertext.Length}, expected: {FileHeaderImpl.SIZE}");
+                throw new InvalidCiphertextException($"Invalid header length: {ciphertext.Length}, expected: {FileHeaderImpl.SIZE}");
             }
             
             var span = ciphertext.Span;
@@ -153,7 +154,7 @@ namespace UvfLib.Core.CryptomatorV8
                     using var gcmAlg = new AesGcm(encKey.GetEncoded());
                     gcmAlg.Decrypt(nonce, encryptedPayload, tag, decryptedPayload);
                 }
-                catch (CryptographicException ex)
+                catch (AuthenticationTagMismatchException ex)
                 {
                     throw new AuthenticationFailedException("Header authentication failed", ex);
                 }

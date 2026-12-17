@@ -124,7 +124,7 @@ public class FileHeaderVectorTests
         byte[] header = VectorHeader(UvfNodeType.File);
         header[2] = (byte)'x';
 
-        AssertRejected<ArgumentException>(header);
+        AssertRejected<InvalidCiphertextException>(header);
     }
 
     [TestMethod]

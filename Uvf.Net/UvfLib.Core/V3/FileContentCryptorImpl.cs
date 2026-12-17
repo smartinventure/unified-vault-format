@@ -267,7 +267,7 @@ namespace UvfLib.Core.V3
                 // Return the actual number of bytes decrypted
                 return payloadSize;
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 // Authentication likely failed
                 Debug.WriteLine($"Decryption failed for chunk {chunkNumber}: {ex.Message}");

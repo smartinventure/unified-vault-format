@@ -77,8 +77,8 @@ namespace UvfLib.Vault.VaultHelpers
                 {
                     return Look(lastBlock);
                 }
-                // ArgumentException: the header does not start like one, e.g. because it is not written yet.
-                catch (Exception ex) when (ex is CryptoException or ArgumentException)
+                // Also when the header does not start like one, e.g. because it is not written yet.
+                catch (CryptoException)
                 {
                     if (!watch.WaitForChange(_fileLength, _seen.AsSpan(0, _seenLength)))
                     {
@@ -128,7 +128,7 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 cipher.Decrypt(_seen.AsSpan(BlockLayout.FileHeaderSize, size), lastBlock, number);
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 throw new AuthenticationFailedException("The last block is not authentic. The file is truncated or damaged.", ex);
             }

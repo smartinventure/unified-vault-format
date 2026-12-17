@@ -142,18 +142,19 @@ namespace UvfLib.Core.V3
         /// <returns>The decrypted header</returns>
         /// <exception cref="ArgumentException">If the header is too short or does not start with the UVF signature</exception>
         /// <exception cref="InvalidCiphertextException">If the spec version is not supported or the vault has no such seed</exception>
+        /// <exception cref="InvalidCiphertextException">If the header is too short, does not start with the UVF signature, or names an unknown version or seed</exception>
         /// <exception cref="AuthenticationFailedException">If the header cannot be authenticated, e.g. because it belongs to another node type</exception>
         public FileHeader DecryptHeader(ReadOnlyMemory<byte> ciphertextHeader)
         {
             if (ciphertextHeader.Length < FileHeaderImpl.SIZE)
             {
-                throw new ArgumentException("Malformed ciphertext header", nameof(ciphertextHeader));
+                throw new InvalidCiphertextException("Malformed ciphertext header: it is shorter than a header.");
             }
 
             ReadOnlySpan<byte> bytes = ciphertextHeader.Span[..FileHeaderImpl.SIZE];
             if (!bytes.StartsWith(Constants.UVF_MAGIC_BYTES))
             {
-                throw new ArgumentException("Not a UVF file", nameof(ciphertextHeader));
+                throw new InvalidCiphertextException("Not a UVF file: the header does not start with the UVF signature.");
             }
 
             int specVersion = bytes[FileHeaderImpl.SPEC_VERSION_POS];
@@ -182,7 +183,7 @@ namespace UvfLib.Core.V3
                 return new FileHeaderImpl(
                     seedId, nonce.ToArray(), new DestroyableSecretKey(contentKeyBytes, Constants.CONTENT_ENC_ALG));
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 throw new AuthenticationFailedException("Header authentication failed", ex);
             }

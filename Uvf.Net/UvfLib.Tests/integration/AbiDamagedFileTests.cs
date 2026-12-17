@@ -64,6 +64,13 @@ namespace UvfLib.Tests.integration
                 AssertCorrupted(AbiEntryCalls.ReadAllText(vault, File), "read_all_text");
             });
 
+        /// <summary>Writing into the first block reads it first, as the rest of the block stays.</summary>
+        [DataTestMethod]
+        [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
+        public void DamagedFirstBlock_WritingIntoIt_IsCorrupted(TestVaultFormat format)
+            => WithDamagedFile(format, stored => Damage(stored, UvfLib.Core.Uvf.BlockLayout.FileHeaderSize + 20), vault =>
+                AssertCorrupted(AbiEntryCalls.WriteWithFlags(vault, File, TITAN_VAULT_O_RDWR, "S"), "stream_write"));
+
         [DataTestMethod]
         [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
         public void ShorterThanItsHeader_Opening_IsCorrupted(TestVaultFormat format)
@@ -72,6 +79,20 @@ namespace UvfLib.Tests.integration
                 AssertCorrupted(AbiEntryCalls.OpenRead(vault, File), "open_read_stream");
                 AssertCorrupted(AbiEntryCalls.ReadFile(vault, File), "read_file");
             });
+
+        /// <summary>
+        /// The file ends a few bytes into its first block, too short for the nonce and tag of one. UVF only: Cryptomator
+        /// has no end block and counts an incomplete last block as no content, as its listing does.
+        /// </summary>
+        [TestMethod]
+        public void Uvf_EndsInsideTheNonceOfABlock_Reading_IsCorrupted()
+        {
+            WithDamagedFile(TestVaultFormat.Uvf, stored => Truncate(stored, UvfLib.Core.V3.FileHeaderImpl.SIZE + 5), vault =>
+            {
+                AssertCorrupted(AbiEntryCalls.ReadToEnd(vault, File), "stream_read");
+                AssertCorrupted(AbiEntryCalls.ReadFile(vault, File), "read_file");
+            });
+        }
 
         [DataTestMethod]
         [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
@@ -98,6 +119,70 @@ namespace UvfLib.Tests.integration
             }
 
             Assert.IsNotNull(failure, "the read must fail");
+            Assert.AreEqual(TITAN_VAULT_ERROR_INTERNAL, AbiErrorCodes.Of(failure), failure.ToString());
+        }
+
+        [DataTestMethod]
+        [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
+        public async Task StorageThrowsArgumentExceptionWhileOpening_IsNotCorrupted(TestVaultFormat format)
+        {
+            await using RecordedVault vault = await RecordedVault.CreateAsync(format);
+            await vault.Manager.WriteAllBytesAsync(File, new byte[Size]);
+            vault.Recorder.BeforeCall = name =>
+            {
+                if (name == nameof(IStorage.ReadAsync))
+                {
+                    throw new ArgumentException("storage error");
+                }
+            };
+
+            Exception? failure = null;
+            try
+            {
+                await using Stream stream = await vault.Manager.OpenReadAsync(File);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+
+            Assert.IsNotNull(failure, "opening must fail");
+            Assert.AreNotEqual(TITAN_VAULT_ERROR_VAULT_CORRUPTED, AbiErrorCodes.Of(failure), failure.ToString());
+        }
+
+        /// <summary>A change inside a block reads that block first; the storage fails that read.</summary>
+        [DataTestMethod]
+        [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
+        public async Task StorageFailsWhileChangingTheFile_IsNotCorrupted(TestVaultFormat format)
+        {
+            await using RecordedVault vault = await RecordedVault.CreateAsync(format);
+            await vault.Manager.WriteAllBytesAsync(File, new byte[Size]);
+
+            Exception? failure = null;
+            try
+            {
+                await using Stream stream = await vault.Manager.OpenWriteAsync(File, requestRandomWrite: true);
+                vault.Recorder.BeforeCall = name =>
+                {
+                    if (name == nameof(IStorage.ReadAsync))
+                    {
+                        throw new IOException("storage error");
+                    }
+                };
+                stream.Seek(InContent, SeekOrigin.Begin);
+                stream.Write(new byte[] { 1 });
+                await stream.FlushAsync();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                vault.Recorder.BeforeCall = null;
+            }
+
+            Assert.IsNotNull(failure, "the change must fail");
             Assert.AreEqual(TITAN_VAULT_ERROR_INTERNAL, AbiErrorCodes.Of(failure), failure.ToString());
         }
 

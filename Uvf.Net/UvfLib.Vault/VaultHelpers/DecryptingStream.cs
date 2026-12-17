@@ -224,7 +224,7 @@ namespace UvfLib.Vault.VaultHelpers
                 cipher.Decrypt(ciphertext.AsSpan(i * _ciphertextChunkSize, _ciphertextChunkSize),
                     destination.Slice(i * _plaintextChunkSize, _plaintextChunkSize), chunkNumber);
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 throw AuthenticationFailure(chunkNumber, ex);
             }
@@ -303,7 +303,7 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 _plaintextBufferLength = _cipher.Decrypt(_ciphertextChunkBuffer.AsSpan(0, bytesRead), _plaintextChunkBuffer, chunkNumber);
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 _plaintextChunkBuffer.AsSpan().Clear();
                 throw AuthenticationFailure(chunkNumber, ex);

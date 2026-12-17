@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Security.Cryptography;
 using UvfLib.Core.Api;
 using UvfLib.Core.Uvf;
 
@@ -65,11 +66,16 @@ namespace UvfLib.Vault.VaultHelpers
                 // Cryptomator v8: a torn or empty chunk is treated as empty.
                 return chunk;
             }
-            catch (Exception ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 chunk.Dispose();
-                if (ex is CryptoException) throw;
-                throw new CryptoException($"Failed to decrypt chunk {chunkNumber}: {ex.Message}", ex);
+                throw new AuthenticationFailedException($"Chunk {chunkNumber} is not authentic. The file is damaged.", ex);
+            }
+            catch
+            {
+                // An error of the storage stays one: only a chunk that fails authentication is damage.
+                chunk.Dispose();
+                throw;
             }
             finally
             {

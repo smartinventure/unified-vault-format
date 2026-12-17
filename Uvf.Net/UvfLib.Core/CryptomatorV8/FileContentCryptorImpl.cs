@@ -184,7 +184,7 @@ namespace UvfLib.Core.CryptomatorV8
                     using var gcmAlg = new AesGcm(contentKey.GetEncoded());
                     gcmAlg.Decrypt(nonce, encryptedPayload, tag, decryptedPayload, aad);
                 }
-                catch (CryptographicException ex)
+                catch (AuthenticationTagMismatchException ex)
                 {
                     throw new AuthenticationFailedException($"Chunk {chunkNumber} authentication failed", ex);
                 }

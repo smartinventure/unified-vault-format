@@ -111,8 +111,8 @@ namespace UvfLib.Tests.V3
             // Arrange: Create ciphertext shorter than required size
             ReadOnlyMemory<byte> ciphertext = new byte[FileHeaderImpl.SIZE - 1];
 
-            // Act & Assert: Expect ArgumentException (or potentially InvalidCiphertextException)
-            var ex = Assert.ThrowsException<ArgumentException>(() =>
+            // Act & Assert: a header that is too short is damaged ciphertext
+            var ex = Assert.ThrowsException<InvalidCiphertextException>(() =>
             {
                 _headerCryptor.DecryptHeader(ciphertext);
             });

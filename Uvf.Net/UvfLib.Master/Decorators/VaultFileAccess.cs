@@ -47,7 +47,7 @@ namespace UvfLib.Master.Decorators
 
                 _streams.Prepare(use, cancellationToken);
             }
-            catch (Exception ex) when (DamagedFile.IsDamageWhileOpening(ex))
+            catch (Exception ex) when (DamagedFile.IsDamage(ex))
             {
                 throw DamagedFile.From(ex);
             }
