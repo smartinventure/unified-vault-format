@@ -23,23 +23,6 @@ namespace UvfLib.Master.Common
             await storage.CreateDirectoryAsync(normalized, cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Deletes a folder with everything in it. Not every backend does that on its own: some refuse to delete a folder
-        /// that is not empty.
-        /// </summary>
-        public static async Task DeleteTreeAsync(IStorage storage, string directoryPath, CancellationToken cancellationToken)
-        {
-            foreach (FileObject item in await storage.ReadDirAsync(directoryPath, readOnly: true, cancellationToken).ConfigureAwait(false))
-            {
-                string path = Path.Combine(directoryPath, item.Filename);
-                await (item.IsDirectory
-                    ? DeleteTreeAsync(storage, path, cancellationToken)
-                    : storage.DeleteAsync(path, cancellationToken)).ConfigureAwait(false);
-            }
-
-            await storage.DeleteDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
-        }
-
         private static async Task EnsureParentAsync(IStorage storage, string normalizedPath, CancellationToken cancellationToken)
         {
             int lastSlash = normalizedPath.LastIndexOf('/');

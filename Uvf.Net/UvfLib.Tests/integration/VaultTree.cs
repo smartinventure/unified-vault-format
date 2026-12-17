@@ -43,7 +43,7 @@ namespace UvfLib.Tests.integration
 
         /// <summary>The d/XX/YYYY folders.</summary>
         public static string[] ContentDirectories(RecordedVault vault)
-            => vault.PhysicalFolders().Where(path => Path.GetFileName(path).Length == 30).ToArray();
+            => vault.PhysicalFolders().Where(path => Path.GetFileName(path).Length == 30 && !path.EndsWith(".uvf", StringComparison.Ordinal)).ToArray();
 
         private static async Task ReadAsync(RecordedVault vault, string directory, SortedSet<string> found)
         {

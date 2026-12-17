@@ -1,7 +1,5 @@
-using Microsoft.Extensions.Logging;
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
-using UvfLib.Core.Uvf;
 using UvfLib.Master.Common;
 
 namespace UvfLib.Master.Decorators
@@ -13,18 +11,29 @@ namespace UvfLib.Master.Decorators
     /// dir.uvf gets a temporary name. That one step takes the directory out of the vault. What is still stored afterwards
     /// belongs to no entry, and the temporary file tells the next attempt where the content directory is.
     /// </para>
+    /// <para>
+    /// A content directory is deleted only through an entry that a listing accepts, because a dir.uvf also works where
+    /// somebody copied it to, and then leads to a directory that is in use elsewhere. Of any other entry only its own file
+    /// or folder is deleted. Links of the file system are never followed.
+    /// </para>
     /// </summary>
+    /// <remarks>
+    /// Two accepted entries with the same directory ID are not detected: that would take a search of the whole vault.
+    /// Deleting one of them deletes the content of both. They can be made by somebody who has the keys, or stay behind if
+    /// a storage that moves by copying is interrupted before it deletes the source.
+    /// </remarks>
     internal sealed class UvfDirectoryRemover(
         IStorage storage,
-        NameShortening shortening,
+        StorageLinks links,
         UvfNodeResolver resolver,
         UvfEntryInspector inspector,
+        UvfDirectoryReader reader,
+        UvfLeftoverCleaner leftovers,
         UnderlyingFiles files,
-        ChangeLock changes,
-        ILogger? logger)
+        ChangeLock changes)
     {
         /// <summary>Deletes the folder of a directory and its content, but not its sidecar.</summary>
-        /// <param name="folder">The folder with the directory's dir.uvf.</param>
+        /// <param name="folder">The folder with the directory's dir.uvf, which is no link. A listing must accept its name.</param>
         /// <param name="metadata">The content of that file.</param>
         /// <param name="passed">
         /// Content directories that must stay: those of the parents. Somebody may have copied the dir.uvf of one of them to
@@ -33,175 +42,145 @@ namespace UvfLib.Master.Decorators
         /// <param name="cancellationToken">Stops the deletion as long as the directory itself is still there.</param>
         public async Task DeleteAsync(string folder, DirectoryMetadata metadata, ISet<string> passed, CancellationToken cancellationToken)
         {
-            string content = resolver.ContentPath(metadata);
-            bool isContentOwned = passed.Add(content);
+            bool isContentOwned = passed.Add(resolver.ContentPath(metadata));
             if (isContentOwned)
             {
-                await DeleteEntriesAsync(content, passed, cancellationToken).ConfigureAwait(false);
+                await DeleteEntriesAsync(metadata, passed, cancellationToken).ConfigureAwait(false);
             }
 
             using (await changes.EnterAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (isContentOwned && !await IsEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
+                if (isContentOwned && !await leftovers.IsEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
                 {
                     throw new IOException("Something was created in the directory while it was deleted.");
                 }
 
-                await DeleteEmptyAsync(folder, isContentOwned ? content : null, passed, cancellationToken).ConfigureAwait(false);
+                await RetireAsync(folder, isContentOwned ? metadata : null, passed, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        /// <summary>Deletes a directory for which <see cref="IsEmptyAsync"/> is true. The caller has the change lock.</summary>
+        /// <summary>Deletes a directory for which <see cref="UvfLeftoverCleaner.IsEmptyAsync"/> is true. The caller has the change lock.</summary>
         public Task DeleteEmptyAsync(string folder, DirectoryMetadata metadata, ISet<string> passed, CancellationToken cancellationToken)
-        {
-            string content = resolver.ContentPath(metadata);
-            return DeleteEmptyAsync(folder, passed.Add(content) ? content : null, passed, cancellationToken);
-        }
+            => RetireAsync(folder, passed.Add(resolver.ContentPath(metadata)) ? metadata : null, passed, cancellationToken);
 
         /// <summary>
-        /// Whether nothing would be lost with the directory. Entries that a listing leaves out count, but not what
-        /// interrupted operations left behind.
+        /// Deletes the folder of anything but a directory that can be entered. If it is a link, only the link.
         /// </summary>
-        public async Task<bool> IsEmptyAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
+        /// <param name="folder">The folder. A listing must accept its name.</param>
+        /// <param name="kind">What it is.</param>
+        /// <param name="passed">See <see cref="DeleteAsync"/>.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        public async Task DeleteFolderWithoutContentAsync(
+            string folder, UvfEntryKind kind, ISet<string> passed, CancellationToken cancellationToken)
         {
-            string content = resolver.ContentPath(metadata);
-            foreach (FileObject item in await ReadContentAsync(content, cancellationToken).ConfigureAwait(false))
+            if (await links.IsLinkedFolderAsync(folder, cancellationToken).ConfigureAwait(false))
             {
-                bool isEntry = item.IsDirectory
-                    ? !await IsEmptyLeftoverAsync(Path.Combine(content, item.Filename), cancellationToken).ConfigureAwait(false)
-                    : item.Filename != UvfFolderFiles.Directory && !UvfFolderFiles.IsTemporary(item.Filename) && !IsSidecar(item);
-                if (isEntry)
-                {
-                    return false;
-                }
+                await DeleteLinkAsync(folder, cancellationToken).ConfigureAwait(false);
+                return;
             }
 
-            return true;
+            await DeleteListedFolderAsync(folder, kind, passed, cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Deletes the folder that an interrupted operation left under a name, and finishes the deletion of a directory.
-        /// </summary>
-        /// <exception cref="IOException">The folder holds something that this library did not put there.</exception>
-        public async Task DeleteLeftoverAsync(string folder, ISet<string> passed, CancellationToken cancellationToken)
+        private async Task DeleteListedFolderAsync(
+            string folder, UvfEntryKind kind, ISet<string> passed, CancellationToken cancellationToken)
         {
-            await DeleteTemporaryFilesAsync(folder, passed, cancellationToken).ConfigureAwait(false);
-            if (!await IsEmptyLeftoverAsync(folder, cancellationToken).ConfigureAwait(false))
+            if (kind is UvfEntryKind.DamagedDirectory or UvfEntryKind.Ambiguous)
             {
-                throw new IOException($"The folder contains files that do not belong there: {folder}");
+                leftovers.LogContentStays(folder, kind.ToString());
             }
 
-            await StorageDirectory.DeleteTreeAsync(storage, folder, cancellationToken).ConfigureAwait(false);
+            await leftovers.DeleteTemporaryFilesAsync(folder, passed, cancellationToken).ConfigureAwait(false);
+            await links.DeleteFolderAsync(folder, UvfFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Deletes the temporary files in a folder that is no entry, and before them the content directories they point at,
-        /// if these are empty.
-        /// </summary>
-        public async Task DeleteTemporaryFilesAsync(string folder, ISet<string> passed, CancellationToken cancellationToken)
+        private async Task DeleteLinkAsync(string path, CancellationToken cancellationToken)
         {
-            var found = await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false);
-            foreach (FileObject item in found.Where(item => !item.IsDirectory && UvfFolderFiles.IsTemporary(item.Filename)).ToArray())
-            {
-                string path = Path.Combine(folder, item.Filename);
-                DirectoryMetadata? metadata = UvfFolderFiles.IsTemporaryOf(item.Filename, UvfFolderFiles.Directory)
-                    ? await inspector.TryReadMetadataAsync(path, item, cancellationToken).ConfigureAwait(false)
-                    : null;
-                if (metadata is not null
-                    && await IsEmptyAsync(metadata, cancellationToken).ConfigureAwait(false)
-                    && passed.Add(resolver.ContentPath(metadata)))
-                {
-                    await DeleteContentAsync(resolver.ContentPath(metadata), passed, cancellationToken).ConfigureAwait(false);
-                }
-
-                await storage.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
-            }
+            await links.DeleteLinkedFolderAsync(path, cancellationToken).ConfigureAwait(false);
+            leftovers.LogContentStays(path, "Link");
         }
 
-        private async Task DeleteEmptyAsync(string folder, string? content, ISet<string> passed, CancellationToken cancellationToken)
+        /// <summary>Takes an empty directory out of the vault, then deletes what is left of it.</summary>
+        /// <param name="folder">The folder with its dir.uvf.</param>
+        /// <param name="metadata">The directory, or null if its content directory must stay.</param>
+        /// <param name="passed">See <see cref="DeleteAsync"/>.</param>
+        /// <param name="cancellationToken">Only stops the first step; later it would only leave garbage.</param>
+        private async Task RetireAsync(string folder, DirectoryMetadata? metadata, ISet<string> passed, CancellationToken cancellationToken)
         {
             string dirFile = Path.Combine(folder, UvfFolderFiles.Directory);
             string retired = Path.Combine(folder, UvfFolderFiles.NewTemporaryName(UvfFolderFiles.Directory));
             await storage.MoveAsync(dirFile, retired, overwrite: false, cancellationToken).ConfigureAwait(false);
-
-            // The directory is gone; stopping now would only leave garbage.
-            if (content is not null)
+            if (metadata is not null)
             {
-                await DeleteContentAsync(content, passed, CancellationToken.None).ConfigureAwait(false);
+                await leftovers.DeleteContentAsync(metadata, passed, CancellationToken.None).ConfigureAwait(false);
             }
 
-            await StorageDirectory.DeleteTreeAsync(storage, folder, CancellationToken.None).ConfigureAwait(false);
+            await links.DeleteFolderAsync(folder, UvfFolderFiles.IsOwn, CancellationToken.None).ConfigureAwait(false);
         }
 
-        private async Task DeleteEntriesAsync(string content, ISet<string> passed, CancellationToken cancellationToken)
+        private async Task DeleteEntriesAsync(DirectoryMetadata directory, ISet<string> passed, CancellationToken cancellationToken)
         {
-            FileObject[] found = await ReadContentAsync(content, cancellationToken).ConfigureAwait(false);
+            string content = resolver.ContentPath(directory);
+            FileObject[] found = await leftovers.ReadContentAsync(content, cancellationToken).ConfigureAwait(false);
+            Array.ForEach(found, item => StorageLinks.EnsureAddressable(content, item));
+            if (!links.AreRecognized && found.Any(item => item.IsDirectory || !leftovers.IsOwnFile(item.Filename)))
+            {
+                await EnsureContentBelongsToAsync(directory, found, cancellationToken).ConfigureAwait(false);
+            }
 
-            // Sidecars after the nodes they belong to, so that what is left keeps its name.
-            foreach (FileObject item in found.Where(item => item.Filename != UvfFolderFiles.Directory).OrderBy(IsSidecar))
+            // Sidecars after the nodes they belong to, so that what is left keeps its name. Folders first: without its sidecar,
+            // one with a long name would be rejected (MemoryStorage does not list the sidecars under their names).
+            Dictionary<string, FileObject> sidecars = reader.FindSidecars(found);
+            foreach (FileObject item in found.Where(item => item.Filename != UvfFolderFiles.Directory)
+                .OrderBy(item => item.IsDirectory ? 0 : 1).ThenBy(item => sidecars.ContainsKey(item.Filename)))
             {
                 string path = Path.Combine(content, item.Filename);
-                await (item.IsDirectory
-                    ? DeleteFolderAsync(path, passed, cancellationToken)
-                    : DeleteFileAsync(path, cancellationToken)).ConfigureAwait(false);
+                if (!item.IsDirectory)
+                {
+                    await DeleteFileAsync(path, item, cancellationToken).ConfigureAwait(false);
+                }
+                else if (await links.IsLinkAsync(path, item, cancellationToken).ConfigureAwait(false))
+                {
+                    await DeleteLinkAsync(path, cancellationToken).ConfigureAwait(false);
+                }
+                else if (await reader.IsNameAcceptedAsync(directory, item, sidecars, cancellationToken).ConfigureAwait(false))
+                {
+                    await DeleteFolderAsync(path, passed, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await leftovers.DeleteRejectedFolderAsync(path, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Where a link looks like a folder, the dir.uvf in the content directory must prove that it is the one of this
+        /// directory, before anything in it is deleted.
+        /// </summary>
+        private async Task EnsureContentBelongsToAsync(DirectoryMetadata directory, FileObject[] found, CancellationToken cancellationToken)
+        {
+            string content = resolver.ContentPath(directory);
+            DirectoryMetadata? stored = found.FirstOrDefault(item => item.Filename == UvfFolderFiles.Directory) is { } copy
+                ? await inspector.TryReadMetadataAsync(Path.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
+                : null;
+            if (stored is null || resolver.ContentPath(stored) != content)
+            {
+                throw new IOException($"It cannot be verified that the content directory belongs to this directory: {content}");
             }
         }
 
         private async Task DeleteFolderAsync(string folder, ISet<string> passed, CancellationToken cancellationToken)
         {
             UvfEntry entry = await inspector.LookIntoFolderAsync(folder, cancellationToken).ConfigureAwait(false);
-            if (entry.Metadata is not null)
-            {
-                await DeleteAsync(folder, entry.Metadata, passed, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            await DeleteFolderWithoutContentAsync(folder, entry.Kind, passed, cancellationToken).ConfigureAwait(false);
+            await (entry.Metadata is not null
+                ? DeleteAsync(folder, entry.Metadata, passed, cancellationToken)
+                : DeleteListedFolderAsync(folder, entry.Kind, passed, cancellationToken)).ConfigureAwait(false);
         }
 
-        /// <summary>Deletes the folder of anything but a directory that can be entered.</summary>
-        public async Task DeleteFolderWithoutContentAsync(
-            string folder, UvfEntryKind kind, ISet<string> passed, CancellationToken cancellationToken)
+        private async Task DeleteFileAsync(string path, FileObject listed, CancellationToken cancellationToken)
         {
-            if (kind is UvfEntryKind.DamagedDirectory or UvfEntryKind.Ambiguous)
-            {
-                logger?.LogWarning(
-                    "Deleting a directory whose content cannot be found; it stays in the vault: {CiphertextName} ({Kind})",
-                    Path.GetFileName(folder),
-                    kind);
-            }
-
-            await DeleteTemporaryFilesAsync(folder, passed, cancellationToken).ConfigureAwait(false);
-            await StorageDirectory.DeleteTreeAsync(storage, folder, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Deletes the content directory of a directory that is empty and no longer part of the vault. Does not delete an
-        /// entry: if another client has just created one, it stays where it is.
-        /// </summary>
-        private async Task DeleteContentAsync(string content, ISet<string> passed, CancellationToken cancellationToken)
-        {
-            foreach (FileObject item in await ReadContentAsync(content, cancellationToken).ConfigureAwait(false))
-            {
-                string path = Path.Combine(content, item.Filename);
-                if (item.IsDirectory)
-                {
-                    await DeleteLeftoverAsync(path, passed, cancellationToken).ConfigureAwait(false);
-                }
-                else if (item.Filename != UvfFolderFiles.Directory && !UvfFolderFiles.IsTemporary(item.Filename) && !IsSidecar(item))
-                {
-                    throw new IOException($"The content directory is not empty: {content}");
-                }
-            }
-
-            if (await inspector.IsFolderAsync(content, cancellationToken).ConfigureAwait(false))
-            {
-                await StorageDirectory.DeleteTreeAsync(storage, content, cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        private async Task DeleteFileAsync(string path, CancellationToken cancellationToken)
-        {
+            await links.EnsureFileCanBeDeletedAsync(path, listed, cancellationToken).ConfigureAwait(false);
             try
             {
                 await files.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
@@ -211,18 +190,5 @@ namespace UvfLib.Master.Decorators
                 // Somebody else deleted it.
             }
         }
-
-        private async Task<FileObject[]> ReadContentAsync(string content, CancellationToken cancellationToken)
-            => await inspector.IsFolderAsync(content, cancellationToken).ConfigureAwait(false)
-                ? (await storage.ReadDirAsync(content, readOnly: true, cancellationToken).ConfigureAwait(false)).ToArray()
-                : Array.Empty<FileObject>();
-
-        private async Task<bool> IsEmptyLeftoverAsync(string folder, CancellationToken cancellationToken)
-        {
-            var found = await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false);
-            return found.All(item => !item.IsDirectory && UvfFolderFiles.IsTemporary(item.Filename));
-        }
-
-        private bool IsSidecar(FileObject item) => shortening.IsEnabled && NameShortening.IsSidecar(item.Filename);
     }
 }

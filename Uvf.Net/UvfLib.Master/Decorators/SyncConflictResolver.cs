@@ -8,7 +8,7 @@ namespace UvfLib.Master.Decorators
     /// service, and names that should have been shortened (file-name-shortening/README.md, "Sync Conflicts").
     /// </summary>
     internal sealed class SyncConflictResolver(
-        IStorage storage,
+        StorageLinks links,
         UvfNodeResolver resolver,
         UvfEntryInspector inspector,
         ShortenedNameStore longNames,
@@ -33,11 +33,18 @@ namespace UvfLib.Master.Decorators
                     throw new IOException("There is already a node with this name.");
                 }
 
+                // The files of a folder are moved one by one; those behind a link belong to somebody else.
+                if (await links.IsLinkAsync(source, found, cancellationToken).ConfigureAwait(false)
+                    || (existing.Kind == UvfEntryKind.Leftover && await links.IsLinkedFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false)))
+                {
+                    throw new IOException("The entry is a link of the file system.");
+                }
+
                 await longNames.WriteSidecarAsync(node, cancellationToken).ConfigureAwait(false);
                 if (found.IsDirectory)
                 {
                     await mover.MoveFolderAsync(source, node.StoredPath, overwrite: false, cancellationToken).ConfigureAwait(false);
-                    await StorageDirectory.DeleteTreeAsync(storage, source, cancellationToken).ConfigureAwait(false);
+                    await links.DeleteFolderAsync(source, UvfFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {

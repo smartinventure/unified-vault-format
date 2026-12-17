@@ -67,6 +67,7 @@ namespace UvfLib.Master.Decorators
                 passed.Add(_resolver.ContentPath(moved.Metadata));
             }
 
+            await EnsureNoLinksAsync(source, moved, target, existing, cancellationToken).ConfigureAwait(false);
             await ClearTargetAsync(target, existing, moved.Kind, passed, cancellationToken).ConfigureAwait(false);
 
             // In this order a node never lacks its name: target sidecar, node, source sidecar.
@@ -82,12 +83,59 @@ namespace UvfLib.Master.Decorators
             }
             else
             {
-                await _mover.MoveFolderAsync(source.StoredPath, target.StoredPath, overwrite, cancellationToken).ConfigureAwait(false);
+                await MoveFolderAsync(source, moved, target, overwrite, cancellationToken).ConfigureAwait(false);
                 await TidyUpAsync(() => _remover.DeleteFolderWithoutContentAsync(
                     source.StoredPath, UvfEntryKind.Leftover, passed, CancellationToken.None)).ConfigureAwait(false);
             }
 
             await DeleteSidecarAsync(source).ConfigureAwait(false);
+        }
+
+        /// <summary>The files of a folder are moved one by one; those behind a link of the file system stay where they are.</summary>
+        private async Task EnsureNoLinksAsync(
+            UvfNode source, UvfEntry moved, UvfNode target, UvfEntry existing, CancellationToken cancellationToken)
+        {
+            if (moved.Stored is { IsDirectory: true })
+            {
+                await _links.EnsureNoLinkedFolderAsync(source.StoredPath, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (existing.Stored is { IsDirectory: true })
+            {
+                await _links.EnsureNoLinkedFolderAsync(target.StoredPath, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Moves the folder of a directory or symlink. If a storage that moves by copying fails to delete the source, the
+        /// directory has two entries, and deleting one of them would delete the content of both. So the copy is removed.
+        /// </summary>
+        private async Task MoveFolderAsync(UvfNode source, UvfEntry moved, UvfNode target, bool overwrite, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await _mover.MoveFolderAsync(source.StoredPath, target.StoredPath, overwrite, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (moved.Metadata is not null)
+            {
+                await TidyUpAsync(() => DeleteCopyOfAsync(source, moved.Metadata, target)).ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        private async Task DeleteCopyOfAsync(UvfNode source, DirectoryMetadata directory, UvfNode target)
+        {
+            string content = _resolver.ContentPath(directory);
+            foreach (UvfNode node in new[] { source, target })
+            {
+                UvfEntry entry = await _inspector.FindAsync(node, CancellationToken.None).ConfigureAwait(false);
+                if (entry.Metadata is null || _resolver.ContentPath(entry.Metadata) != content)
+                {
+                    return; // only one of them leads to the directory
+                }
+            }
+
+            await _underlyingStorage.DeleteAsync(Path.Combine(target.StoredPath, UvfFolderFiles.Directory), CancellationToken.None).ConfigureAwait(false);
         }
 
         private async Task<(UvfNode Node, UvfEntry Entry)> FindSourceAsync(string path, CancellationToken cancellationToken)
@@ -121,12 +169,12 @@ namespace UvfLib.Master.Decorators
                 case UvfEntryKind.File or UvfEntryKind.Symlink when existing.Kind == moved:
                     return;
                 case UvfEntryKind.Leftover:
-                    await _remover.DeleteLeftoverAsync(target.StoredPath, passed, cancellationToken).ConfigureAwait(false);
+                    await _leftovers.DeleteLeftoverAsync(target.StoredPath, passed, cancellationToken).ConfigureAwait(false);
                     return;
                 case UvfEntryKind.Directory when moved is UvfEntryKind.Directory or UvfEntryKind.DamagedDirectory:
                     // Both have the same ID if a storage copies and then deletes, and was interrupted. Then the content stays.
                     bool isSameDirectory = passed.Contains(_resolver.ContentPath(existing.Metadata!));
-                    if (!isSameDirectory && !await _remover.IsEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
+                    if (!isSameDirectory && !await _leftovers.IsEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
                     {
                         throw new IOException("The destination directory is not empty.");
                     }

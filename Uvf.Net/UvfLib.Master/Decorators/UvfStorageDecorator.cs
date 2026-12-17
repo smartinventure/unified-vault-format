@@ -25,6 +25,8 @@ namespace UvfLib.Master.Decorators
         private readonly UvfNodeMover _mover;
         private readonly UvfDirectoryReader _reader;
         private readonly UvfDirectoryRemover _remover;
+        private readonly UvfLeftoverCleaner _leftovers;
+        private readonly StorageLinks _links;
         private readonly ChangeLock _changes = new();
 
         public UvfStorageDecorator(
@@ -44,10 +46,12 @@ namespace UvfLib.Master.Decorators
             _inspector = new UvfEntryInspector(underlyingStorage, vault, _shortening);
             _resolver = new UvfNodeResolver(vault, _vaultBasePath, _shortening, _inspector);
             _longNames = new ShortenedNameStore(underlyingStorage, _shortening);
+            _links = new StorageLinks(underlyingStorage);
             _mover = new UvfNodeMover(underlyingStorage, _underlyingFiles);
-            var conflicts = new SyncConflictResolver(underlyingStorage, _resolver, _inspector, _longNames, _mover, _changes);
+            var conflicts = new SyncConflictResolver(_links, _resolver, _inspector, _longNames, _mover, _changes);
             _reader = new UvfDirectoryReader(underlyingStorage, vault, _shortening, _resolver, _longNames, conflicts, logger);
-            _remover = new UvfDirectoryRemover(underlyingStorage, _shortening, _resolver, _inspector, _underlyingFiles, _changes, logger);
+            _leftovers = new UvfLeftoverCleaner(underlyingStorage, _links, _shortening, _resolver, _inspector, _reader, logger);
+            _remover = new UvfDirectoryRemover(underlyingStorage, _links, _resolver, _inspector, _reader, _leftovers, _underlyingFiles, _changes);
         }
 
         private static bool IsRoot(string? virtualPath) => UvfPath.Split(virtualPath).Length == 0;

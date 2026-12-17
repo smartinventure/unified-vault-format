@@ -57,7 +57,8 @@ namespace UvfLib.Master.Common
 
         /// <summary>
         /// Creates the file with this content. It appears complete or not at all, and an existing file is never
-        /// replaced: the content is written next to it and then moved.
+        /// replaced: the content is written next to it, flushed to the disk and then moved. Without the flush, a power
+        /// failure soon afterwards could leave an empty file under the final name.
         /// </summary>
         /// <exception cref="IOException">The file exists, or the storage failed.</exception>
         public static async Task WriteNewAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default)
@@ -65,7 +66,7 @@ namespace UvfLib.Master.Common
             string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
             try
             {
-                await WriteAsync(storage, temporaryPath, content, cancellationToken).ConfigureAwait(false);
+                await WriteToDiskAsync(storage, temporaryPath, content, cancellationToken).ConfigureAwait(false);
                 await storage.MoveAsync(temporaryPath, path, overwrite: false, cancellationToken).ConfigureAwait(false);
             }
             catch

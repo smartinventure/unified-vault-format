@@ -20,6 +20,9 @@ namespace UvfLib.Master.Decorators
         /// <summary>Whether a stored name is one of <see cref="NewTemporaryName"/>.</summary>
         public static bool IsTemporary(string storedName) => IsTemporaryOf(storedName, Directory) || IsTemporaryOf(storedName, Symlink);
 
+        /// <summary>Whether a file in the folder of a directory or symlink has a name that this library uses there.</summary>
+        public static bool IsOwn(string storedName) => storedName is Directory or Symlink || IsTemporary(storedName);
+
         public static bool IsTemporaryOf(string storedName, string fileName)
             => storedName.Length == fileName.Length + 1 + IdLength + TemporaryExtension.Length
                 && storedName.StartsWith(fileName + ".", StringComparison.Ordinal)

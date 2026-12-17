@@ -83,6 +83,18 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <inheritdoc/>
+        private protected override async Task<string> GetStoredEntryPathAsync(string virtualPath, CancellationToken cancellationToken)
+        {
+            if (IsRoot(virtualPath))
+            {
+                return _resolver.ContentPath(_vault.GetRootDirectoryMetadata());
+            }
+
+            (UvfNode node, UvfEntry entry) = await FindAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+            return entry.IsFree ? throw new FileNotFoundException($"Not found: {virtualPath}") : node.StoredPath;
+        }
+
+        /// <inheritdoc/>
         private protected override async Task<string> GetStoredPathAsync(string virtualPath, CancellationToken cancellationToken)
         {
             UvfNode node = await _resolver.ResolveAsync(virtualPath, cancellationToken).ConfigureAwait(false);
@@ -111,7 +123,7 @@ namespace UvfLib.Master.Decorators
                 UvfEntry existing = await _inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);
                 if (existing.Kind == UvfEntryKind.Leftover)
                 {
-                    await _remover.DeleteLeftoverAsync(node.StoredPath, passed, cancellationToken).ConfigureAwait(false);
+                    await _leftovers.DeleteLeftoverAsync(node.StoredPath, passed, cancellationToken).ConfigureAwait(false);
                 }
                 else if (existing.Kind is not (UvfEntryKind.None or UvfEntryKind.File))
                 {
@@ -185,9 +197,15 @@ namespace UvfLib.Master.Decorators
                 return;
             }
 
+            if (await _links.IsLinkedFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false))
+            {
+                await _links.DeleteLinkedFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             // Without its symlink.uvf the folder is no entry any more.
             await _underlyingStorage.DeleteAsync(Path.Combine(node.StoredPath, UvfFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
-            await TidyUpAsync(() => StorageDirectory.DeleteTreeAsync(_underlyingStorage, node.StoredPath, CancellationToken.None)).ConfigureAwait(false);
+            await TidyUpAsync(() => _links.DeleteFolderAsync(node.StoredPath, UvfFolderFiles.IsOwn, CancellationToken.None)).ConfigureAwait(false);
         }
 
         private FileObject CreateFileObject(string virtualPath, UvfEntryKind kind, FileObject? stored)

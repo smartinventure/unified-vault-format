@@ -34,9 +34,7 @@ namespace UvfLib.Master.Decorators
                 throw new DirectoryNotFoundException($"The content directory is missing: {contentPath}");
             }
 
-            Dictionary<string, FileObject> sidecars = shortening.IsEnabled
-                ? found.Where(item => NameShortening.IsSidecar(item.Filename)).ToDictionary(item => item.Filename, StringComparer.Ordinal)
-                : new Dictionary<string, FileObject>();
+            Dictionary<string, FileObject> sidecars = FindSidecars(found);
             var entries = new List<UvfListedEntry>(found.Length - sidecars.Count);
             foreach (FileObject item in found)
             {
@@ -55,6 +53,30 @@ namespace UvfLib.Master.Decorators
             entries.RemoveAll(entry => entry.Kind is not (UvfEntryKind.File or UvfEntryKind.Directory or UvfEntryKind.Symlink));
             return entries;
         }
+
+        /// <summary>
+        /// Whether a listing accepts the name of an entry: it is stored in the canonical form and decrypts in this
+        /// directory. Only then the entry belongs to the directory. One that a sync service duplicated or that was copied
+        /// from elsewhere does not, although its dir.uvf may be valid.
+        /// </summary>
+        /// <param name="directory">The directory.</param>
+        /// <param name="item">The entry as found in its content directory.</param>
+        /// <param name="sidecars">See <see cref="FindSidecars"/>.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        public async Task<bool> IsNameAcceptedAsync(
+            DirectoryMetadata directory, FileObject item, Dictionary<string, FileObject> sidecars, CancellationToken cancellationToken)
+        {
+            string? ciphertextName = await FindCiphertextNameAsync(
+                resolver.ContentPath(directory), item, sidecars, cancellationToken).ConfigureAwait(false);
+            return ciphertextName is not null
+                && shortening.StoredName(ciphertextName) == item.Filename
+                && TryDecryptName(directory, ciphertextName, item) is not null;
+        }
+
+        /// <summary>The sidecars in a content directory, by their names.</summary>
+        public Dictionary<string, FileObject> FindSidecars(IEnumerable<FileObject> found) => shortening.IsEnabled
+            ? found.Where(item => NameShortening.IsSidecar(item.Filename)).ToDictionary(item => item.Filename, StringComparer.Ordinal)
+            : new Dictionary<string, FileObject>();
 
         /// <summary>Decrypts the name. What a folder is remains open: its kind is None.</summary>
         private async Task<UvfListedEntry?> TryReadEntryAsync(
@@ -78,10 +100,16 @@ namespace UvfLib.Master.Decorators
                 return null;
             }
 
+            return TryDecryptName(directory, ciphertextName, item) is { } name
+                ? new UvfListedEntry(name, item.IsDirectory ? UvfEntryKind.None : UvfEntryKind.File, item, storedName)
+                : null;
+        }
+
+        private string? TryDecryptName(DirectoryMetadata directory, string ciphertextName, FileObject item)
+        {
             try
             {
-                string name = vault.DecryptFilename(ciphertextName, directory);
-                return new UvfListedEntry(name, item.IsDirectory ? UvfEntryKind.None : UvfEntryKind.File, item, storedName);
+                return vault.DecryptFilename(ciphertextName, directory);
             }
             catch (Exception ex) when (ex is CryptoException or ArgumentException)
             {

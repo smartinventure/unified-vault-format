@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using StorageLib.Abstractions;
 using UvfLib.Core.Jwe;
 using UvfLib.Master;
@@ -30,23 +31,31 @@ namespace UvfLib.Tests.integration
 
         public RecordingStorageProxy Recorder { get; }
 
+        /// <summary>The folder with the vault.</summary>
+        public string DirectoryPath => _directory;
+
         /// <summary>The encrypted files below the vault.</summary>
         public string[] PhysicalFiles() => Directory.GetFiles(_directory, "*", SearchOption.AllDirectories);
 
         /// <summary>The folders below the vault, also empty ones.</summary>
         public string[] PhysicalFolders() => Directory.GetDirectories(_directory, "*", SearchOption.AllDirectories);
 
-        public static async Task<RecordedVault> CreateAsync(TestVaultFormat format, UvfVaultOptions? options = null)
+        /// <param name="format">The format of the vault.</param>
+        /// <param name="options">Options for a UVF vault.</param>
+        /// <param name="wrap">Puts something between the recorder and the LocalStorage, which can act like another storage.</param>
+        /// <param name="logger">Gets the log of a UVF vault.</param>
+        public static async Task<RecordedVault> CreateAsync(
+            TestVaultFormat format, UvfVaultOptions? options = null, Func<IStorage, IStorage>? wrap = null, ILogger? logger = null)
         {
             string directory = Path.Combine(Path.GetTempPath(), $"uvf-recorded-{format}-{Guid.NewGuid():N}");
             Directory.CreateDirectory(directory);
             IStorage localStorage = await UvfLib.Master.StorageFactory.CreateInitializedLocalStorageAsync(directory);
-            IStorage recordedStorage = RecordingStorageProxy.Wrap(localStorage, out var recorder);
+            IStorage recordedStorage = RecordingStorageProxy.Wrap(wrap?.Invoke(localStorage) ?? localStorage, out var recorder);
             char[] password = Password.ToCharArray();
 
             VaultManager manager = format == TestVaultFormat.Cryptomator
                 ? await VaultManager.CreateCryptomatorVaultAsync(recordedStorage, password, VaultManager.StorageRoot, ownsStorage: true)
-                : await VaultManager.CreateUvfVaultAsync(recordedStorage, password, VaultManager.StorageRoot, options, ownsStorage: true);
+                : await VaultManager.CreateUvfVaultAsync(recordedStorage, password, VaultManager.StorageRoot, options, ownsStorage: true, logger);
 
             return new RecordedVault(directory, manager, recorder);
         }

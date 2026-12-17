@@ -51,8 +51,10 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// Deletes a directory with everything below it, also entries that a listing leaves out. If that fails, the
-        /// directory either still exists with fewer entries, or only unused files are left; the call can be repeated.
+        /// Deletes a directory with everything below it. Of an entry that a listing leaves out, only the file or folder is
+        /// deleted: the content of a directory stays if nothing proves that it belonged to this one. The target of a link of
+        /// the file system stays, too. If the deletion fails, the directory either still exists with fewer entries, or only
+        /// unused files are left; the call can be repeated.
         /// </summary>
         public override async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default)
         {
@@ -65,12 +67,14 @@ namespace UvfLib.Master.Decorators
 
                 var passed = new HashSet<string>(StringComparer.Ordinal);
                 (UvfNode node, UvfEntry entry) = await FindAsync(path, cancellationToken, passed).ConfigureAwait(false);
+                bool isLink = entry.Stored is { IsDirectory: true }
+                    && await _links.IsLinkedFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false);
                 switch (entry.Kind)
                 {
-                    case UvfEntryKind.Directory:
+                    case UvfEntryKind.Directory when !isLink:
                         await _remover.DeleteAsync(node.StoredPath, entry.Metadata!, passed, cancellationToken).ConfigureAwait(false);
                         break;
-                    case UvfEntryKind.Leftover or UvfEntryKind.DamagedDirectory or UvfEntryKind.Ambiguous:
+                    case UvfEntryKind.Directory or UvfEntryKind.Leftover or UvfEntryKind.DamagedDirectory or UvfEntryKind.Ambiguous:
                         using (await _changes.EnterAsync(cancellationToken).ConfigureAwait(false))
                         {
                             await _remover.DeleteFolderWithoutContentAsync(node.StoredPath, entry.Kind, passed, cancellationToken).ConfigureAwait(false);
@@ -145,7 +149,8 @@ namespace UvfLib.Master.Decorators
 
             if (existing.Kind == UvfEntryKind.Leftover)
             {
-                await _remover.DeleteTemporaryFilesAsync(node.StoredPath, passed, cancellationToken).ConfigureAwait(false);
+                await _links.EnsureNoLinkedFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false);
+                await _leftovers.DeleteTemporaryFilesAsync(node.StoredPath, passed, cancellationToken).ConfigureAwait(false);
             }
         }
 

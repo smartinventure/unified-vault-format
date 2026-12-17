@@ -271,14 +271,16 @@ namespace UvfLib.Master.Decorators
             // Note: Don't mark as disposed - storage still usable for new opens
         }
 
-        public Task ChownAsync(string path, int uid, int gid, CancellationToken cancellationToken = default)
+        public async Task ChownAsync(string path, int uid, int gid, CancellationToken cancellationToken = default)
         {
-            return _underlyingStorage.ChownAsync(path, uid, gid, cancellationToken);
+            string storedPath = await GetStoredEntryPathAsync(path, cancellationToken).ConfigureAwait(false);
+            await _underlyingStorage.ChownAsync(storedPath, uid, gid, cancellationToken).ConfigureAwait(false);
         }
 
-        public Task SetTimesAsync(string path, DateTime accessTime, DateTime modifiedTime, CancellationToken cancellationToken = default)
+        public async Task SetTimesAsync(string path, DateTime accessTime, DateTime modifiedTime, CancellationToken cancellationToken = default)
         {
-            return _underlyingStorage.SetTimesAsync(path, accessTime, modifiedTime, cancellationToken);
+            string storedPath = await GetStoredEntryPathAsync(path, cancellationToken).ConfigureAwait(false);
+            await _underlyingStorage.SetTimesAsync(storedPath, accessTime, modifiedTime, cancellationToken).ConfigureAwait(false);
         }
 
         public virtual async Task FlushAsync(string path, IntPtr fileHandle, CancellationToken cancellationToken = default)
@@ -368,6 +370,14 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>Where the storage holds the content of a file, whether or not it exists.</summary>
         private protected abstract Task<string> GetStoredPathAsync(string virtualPath, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// The file or folder in the storage that has the times and the owner of an entry of any kind. The default, the
+        /// unchanged path, is what Cryptomator vaults have always used.
+        /// </summary>
+        /// <exception cref="FileNotFoundException">There is no such entry.</exception>
+        private protected virtual Task<string> GetStoredEntryPathAsync(string virtualPath, CancellationToken cancellationToken)
+            => Task.FromResult(virtualPath);
 
         /// <summary>
         /// Like <see cref="GetStoredPathAsync"/>, for a file that is created there if it does not exist. The result is
