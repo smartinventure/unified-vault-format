@@ -62,6 +62,7 @@ namespace UvfLib.Master.Exports
             try
             {
                 string vaultPath = Text(vaultPathBytes, vaultPathLength, "vault path");
+                // A string, not characters to clear: RecoverUvfVaultAsync takes the words as a string and parses them.
                 string recoveryKey = Text(recoveryKeyBytes, recoveryKeyLength, "recovery key");
                 newPassword = Password(newPasswordBytes, newPasswordLength, "new password");
                 SeedPins pins = ReadPins(seedPins, seedPinCount);

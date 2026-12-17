@@ -7,8 +7,9 @@ namespace UvfLib.Master.Decorators
     public partial class UvfStorageDecorator
     {
         /// <summary>
-        /// Deletes a directory only if its content directory holds nothing but its own files: entries that a listing leaves
-        /// out (sidecars without their node, conflict copies, rejected names) count as content. The check and the deletion
+        /// Deletes a directory only if its content directory holds nothing but its dir.uvf and that file's temporary files:
+        /// entries that a listing leaves out (name-shortening sidecars with or without their node, conflict copies of them,
+        /// rejected names, folders of any kind) count as content. The check and the deletion
         /// happen under the change lock with the directory closed to new files, so a file that is being created in it at
         /// the same moment either stops the deletion or is not created.
         /// </summary>
@@ -36,7 +37,7 @@ namespace UvfLib.Master.Decorators
                 string content = _resolver.ContentPath(entry.Metadata!);
                 _structure.Claims.EnsureFree(content);
                 using IDisposable closed = _structure.Gates.CloseToRemoveEmpty(content);
-                if (!await _leftovers.IsOwnAndEmptyAsync(entry.Metadata!, cancellationToken).ConfigureAwait(false))
+                if (!await _leftovers.HoldsOnlyDirectoryFileAsync(entry.Metadata!, cancellationToken).ConfigureAwait(false))
                 {
                     throw new DirectoryNotEmptyException("The directory is not empty, also counting entries that a listing leaves out.");
                 }

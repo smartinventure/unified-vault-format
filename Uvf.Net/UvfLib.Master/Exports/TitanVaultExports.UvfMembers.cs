@@ -12,7 +12,9 @@ namespace UvfLib.Master.Exports
         /// <summary>
         /// Lists who can open the vault: "admin" first, then every other recipient by user ID, or by key ID for one that
         /// another application added. <paramref name="fingerprintsBuffer"/> (may be NULL) gets, at the same index, the
-        /// fingerprint of a public key, or NULL for the admin and password users. Returns the number written, or a code.
+        /// fingerprint of a public key, or NULL for the admin and password users. <paramref name="maxUsers"/> is in/out:
+        /// the capacity, then the number of users. A users buffer that is NULL or too small gives INSUFFICIENT_BUFFER with
+        /// the number needed, and nothing is allocated. Returns the number written, or a code.
         /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_get_vault_users")]
         public static unsafe int GetVaultUsers(
@@ -27,9 +29,9 @@ namespace UvfLib.Master.Exports
                 string vaultPath = Text(vaultPathBytes, vaultPathLength, "vault path");
                 password = Password(passwordBytes, passwordLength, "password");
                 SeedPins pins = ReadPins(seedPins, seedPinCount);
-                if (usersBuffer == null || maxUsers == null || *maxUsers < 0)
+                if (maxUsers == null || *maxUsers < 0)
                 {
-                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "The users buffer is missing");
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "The capacity is missing");
                 }
 
                 IReadOnlyList<VaultRecipient> recipients = VaultManager.GetVaultUsersAsync(vaultPath, password, pins).GetAwaiter().GetResult();
@@ -37,8 +39,14 @@ namespace UvfLib.Master.Exports
                     .Select(user => (user.UserId ?? user.KeyId, user.Fingerprint))
                     .Prepend((AdminUserId, null))
                     .ToArray();
-                int count = Math.Min(users.Length, *maxUsers);
-                for (int i = 0; i < count; i++)
+                int capacity = *maxUsers;
+                *maxUsers = users.Length;
+                if (usersBuffer == null || capacity < users.Length)
+                {
+                    return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"The buffer is too small: {users.Length} users");
+                }
+
+                for (int i = 0; i < users.Length; i++)
                 {
                     usersBuffer[i] = AllocateUtf8String(users[i].Name);
                     if (fingerprintsBuffer != null)
@@ -47,7 +55,7 @@ namespace UvfLib.Master.Exports
                     }
                 }
 
-                return count;
+                return users.Length;
             }
             catch (Exception ex)
             {

@@ -62,10 +62,12 @@ This Native-AOT-publishes `UvfLib.Master` and writes the library to **`Dist/Nati
   and pass them next time, or a rolled-back `vault.uvf` is not detected. The Python and C++ demos keep pins;
   the others pass none.
 - **In/out size args** (`int*`): pass the buffer capacity; on `INSUFFICIENT_BUFFER` the required size is
-  written back — grow and retry (`read_file`, `generate_user_keypair`).
+  written back — grow and retry (`read_file`, `generate_user_keypair`, `get_seed_digests`,
+  `get_vault_users`).
 - **`list_directory` / `get_vault_users`** fill a caller-allocated `char*[]` (`get_vault_users`
   optionally a second one with public key fingerprints); the count is the return value; **free each
-  returned string** with `titan_vault_free_string`.
+  returned string** with `titan_vault_free_string`. `get_vault_users` follows the in/out size rule:
+  `*max_users` gets the number of users, and a NULL or too small array gives `INSUFFICIENT_BUFFER`.
 - **Heap strings** (`get_version`, `get_last_error`, `read_all_text`) and all the array entries above
   must be released with `titan_vault_free_string`. **Handles** are closed with `close_vault` /
   `close_stream`. **Stream offsets/lengths are 64-bit.**

@@ -48,6 +48,22 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
+        /// Whether the content directory holds only dir.uvf and its temporary files, and is not behind a link that the
+        /// storage does not show. Stricter than <see cref="IsOwnAndEmptyAsync"/>: a sidecar, a conflict copy of one, any
+        /// other file and any folder count as content, so that deleting the directory on request never takes them along.
+        /// </summary>
+        /// <exception cref="IOException">The content directory is a link, or the storage failed.</exception>
+        public async Task<bool> HoldsOnlyDirectoryFileAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
+        {
+            FileObject[] found = await ReadContentAsync(resolver.ContentPath(metadata), cancellationToken).ConfigureAwait(false);
+            return await FindOwnerAsync(metadata, found, cancellationToken).ConfigureAwait(false) != ContentOwner.Other
+                && Array.TrueForAll(found, item => !item.IsDirectory && IsDirectoryFile(item.Filename));
+        }
+
+        private static bool IsDirectoryFile(string storedName) =>
+            storedName == UvfFolderFiles.Directory || UvfFolderFiles.IsTemporaryOf(storedName, UvfFolderFiles.Directory);
+
+        /// <summary>
         /// Checks with the dir.uvf in a content directory that it is the one of this directory, before anything in it is
         /// deleted. A missing or damaged one is accepted only where links are recognized, or if there is nothing to delete.
         /// </summary>

@@ -126,6 +126,42 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
+        public void GetVaultUsers_CapacityTooSmall_ReturnsInsufficientBufferWithTotal()
+        {
+            byte[] pins = PinsWithTwoMoreUsers();
+
+            (int code, int max, bool written) = AbiQueries.GetVaultUsersSize(VaultPath, AdminPassword, pins, 1, nullBuffers: false);
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, code);
+            Assert.AreEqual(3, max);
+            Assert.IsFalse(written);
+        }
+
+        [TestMethod]
+        public void GetVaultUsers_NullBuffers_ReturnsInsufficientBufferWithTotal()
+        {
+            byte[] pins = PinsWithTwoMoreUsers();
+
+            (int code, int max, bool written) = AbiQueries.GetVaultUsersSize(VaultPath, AdminPassword, pins, 0, nullBuffers: true);
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, code);
+            Assert.AreEqual(3, max);
+            Assert.IsFalse(written);
+        }
+
+        [TestMethod]
+        public void GetVaultUsers_ExactCapacity_ReturnsAllUsersAndTotal()
+        {
+            byte[] pins = PinsWithTwoMoreUsers();
+
+            (int code, int max, bool written) = AbiQueries.GetVaultUsersSize(VaultPath, AdminPassword, pins, 3, nullBuffers: false);
+
+            Assert.AreEqual(3, code);
+            Assert.AreEqual(3, max);
+            Assert.IsTrue(written);
+        }
+
+        [TestMethod]
         public void GetVaultUsers_OlderFileWithPins_ReturnsRolledBack()
         {
             byte[] pins = PinsOfNewVault();
@@ -142,6 +178,13 @@ namespace UvfLib.Tests.integration
             Assert.IsNull(AbiQueries.PublicKeyFingerprint(Enumerable.Repeat((byte)7, 40).ToArray()));
 
             Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PARAMETER, AbiCalls.LastErrorCode());
+        }
+
+        private byte[] PinsWithTwoMoreUsers()
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            return AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, "bob", "bob-password").Digests!;
         }
 
         private static unsafe int NoDigests(AbiCalls.EditFunction function, params string[] texts)

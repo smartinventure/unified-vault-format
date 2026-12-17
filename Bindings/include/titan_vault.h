@@ -94,8 +94,8 @@ extern "C" {
  * after it was created). Nothing was written. Use the newer recovery key. */
 #define TITAN_VAULT_ERROR_RECOVERY_KEY_OUTDATED -11
 /* titan_vault_delete_empty_directory: the directory has content, also counting
- * entries that a listing hides, or a file is being created in it. Nothing was
- * deleted. */
+ * entries that a listing hides (sidecars, conflict copies, folders), or a file
+ * is being created in it. Nothing was deleted. */
 #define TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY -12
 /* The recovery key is incomplete, contains a wrong word, has a pre-2.0 format,
  * or belongs to another vault. */
@@ -408,15 +408,20 @@ int titan_vault_rotate_keys(
  * before every change: any user can write vault.uvf and add entries.
  *
  * Fills users_buffer (and, if not NULL, fingerprints_buffer at the same index)
- * with up to (*max_users) heap-allocated strings; free each with
- * titan_vault_free_string(). A fingerprint identifies a user's public key (64
+ * with one heap-allocated string per user; free each with
+ * titan_vault_free_string(). (*max_users) is set to the number of users on
+ * success and on TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER. If users_buffer is NULL
+ * or (*max_users) is smaller than that number, nothing is written or
+ * allocated and the call returns TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER: call
+ * with NULL first to ask for the size, or again with a larger array. A fingerprint identifies a user's public key (64
  * lowercase hex digits, SHA-256 of the DER SubjectPublicKeyInfo; or a 43-char
  * JWK thumbprint for a foreign key); it is NULL for the admin and password
  * users. Compare it with titan_vault_public_key_fingerprint() of the key the
  * user really has.
  * @param password_bytes Password of the admin or of any user.
- * @param max_users      In: array capacity. The number written is returned.
- * @return Number of users written (>= 0), or a negative error code.
+ * @param max_users      In: array capacity (>= 0). Out: the number of users.
+ * @return Number of users written (>= 1), TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER,
+ *         or another negative error code.
  */
 int titan_vault_get_vault_users(
     const unsigned char* vault_path_bytes,
@@ -652,9 +657,12 @@ int titan_vault_delete_directory(
 
 /**
  * Delete a directory only if it is empty (like rmdir), in UVF and Cryptomator
- * vaults. Entries that a listing hides (sidecars, conflict copies, rejected
- * names) count as content, and so does a file that is being created in it at
- * the same moment; don't decide emptiness from titan_vault_list_directory.
+ * vaults. Only the directory's own dir.uvf (dirid.c9r in Cryptomator) and its
+ * temporary files may be left: entries that a listing hides (name-shortening
+ * sidecars, with or without their file, conflict copies of them, rejected
+ * names, folders) count as content, and so does a file that is being created
+ * in it at the same moment; don't decide emptiness from
+ * titan_vault_list_directory.
  * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY (nothing
  *         deleted); TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no such
  *         directory; TITAN_VAULT_ERROR_INVALID_PARAMETER for the root; or

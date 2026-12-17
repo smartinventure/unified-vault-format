@@ -1679,12 +1679,12 @@ namespace UvfLib.Master.Exports
             if (string.IsNullOrEmpty(str))
                 return IntPtr.Zero;
 
-            var bytes = Encoding.UTF8.GetBytes(str + '\0');
-            var ptr = NativeMemory.Alloc((nuint)bytes.Length);
-            fixed (byte* src = bytes)
-            {
-                Buffer.MemoryCopy(src, ptr, bytes.Length, bytes.Length);
-            }
+            // Encoded straight into the native buffer: a recovery key passes through here, and a managed copy of its
+            // bytes would stay in the heap until the collector happens to overwrite it.
+            int length = Encoding.UTF8.GetByteCount(str);
+            byte* ptr = (byte*)NativeMemory.Alloc((nuint)length + 1);
+            Encoding.UTF8.GetBytes(str, new Span<byte>(ptr, length));
+            ptr[length] = 0;
             return new IntPtr(ptr);
         }
 

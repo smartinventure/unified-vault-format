@@ -23,6 +23,26 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        /// <summary>Calls get_vault_users with a buffer of the given capacity, or with NULL buffers.</summary>
+        /// <returns>The return code, the value of max_users after the call, and whether any slot was written.</returns>
+        public static (int Code, int Max, bool Written) GetVaultUsersSize(string path, string password, byte[]? pins, int capacity, bool nullBuffers)
+        {
+            delegate* unmanaged<byte*, int, byte*, int, byte*, int, IntPtr*, IntPtr*, int*, int> function = &TitanVaultExports.GetVaultUsers;
+            byte[] p = AbiCalls.Utf8(path)!, w = AbiCalls.Utf8(password)!;
+            var users = new IntPtr[Math.Max(capacity, 1)];
+            var fingerprints = new IntPtr[Math.Max(capacity, 1)];
+            int max = capacity;
+            fixed (byte* pp = p, pw = w, pins_ = pins)
+            fixed (IntPtr* u = users, f = fingerprints)
+            {
+                int code = function(pp, p.Length, pw, w.Length, pins_, AbiCalls.CountOf(pins), nullBuffers ? null : u, nullBuffers ? null : f, &max);
+                bool written = Array.Exists(users, x => x != IntPtr.Zero) || Array.Exists(fingerprints, x => x != IntPtr.Zero);
+                Take(users, users.Length);
+                Take(fingerprints, fingerprints.Length);
+                return (code, max, written);
+            }
+        }
+
         public static string? PublicKeyFingerprint(byte[] publicKey)
         {
             delegate* unmanaged<byte*, int, IntPtr> function = &TitanVaultExports.GetPublicKeyFingerprint;
