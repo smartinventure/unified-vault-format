@@ -21,6 +21,7 @@ namespace UvfLib.Tests.integration
             new object[] { new InvalidCredentialException("wrong"), TITAN_VAULT_ERROR_INVALID_PASSWORD },
             new object[] { new DirectoryNotEmptyException("full"), TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY },
             new object[] { new InvalidVaultFileException("damaged"), TITAN_VAULT_ERROR_VAULT_CORRUPTED },
+            new object[] { new DamagedFileException("damaged", new AuthenticationFailedException()), TITAN_VAULT_ERROR_VAULT_CORRUPTED },
             new object[] { new FileNotFoundException(), TITAN_VAULT_ERROR_VAULT_NOT_FOUND },
             new object[] { new DirectoryNotFoundException(), TITAN_VAULT_ERROR_VAULT_NOT_FOUND },
             new object[] { new ArgumentException("bad"), TITAN_VAULT_ERROR_INVALID_PARAMETER },

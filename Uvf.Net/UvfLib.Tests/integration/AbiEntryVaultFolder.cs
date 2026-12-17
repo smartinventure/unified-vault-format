@@ -59,6 +59,13 @@ namespace UvfLib.Tests.integration
             stream.WriteByte((byte)~value);
         }
 
+        /// <summary>Cuts a file on the disk.</summary>
+        internal static void Truncate(string file, long length)
+        {
+            using FileStream stream = File.Open(file, FileMode.Open, FileAccess.ReadWrite);
+            stream.SetLength(length);
+        }
+
         private HashSet<string> StoredFiles() => Directory.EnumerateFiles(VaultPath, "*", SearchOption.AllDirectories).ToHashSet();
     }
 }

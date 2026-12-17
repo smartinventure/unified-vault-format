@@ -107,10 +107,11 @@ namespace UvfLib.Tests.integration
 
             await using Stream rs = await vm.OpenReadAsync("/big.bin");
             var buffer = new byte[MiB]; // chunks 0..31 in one bulk read, chunk 10 among them
+            var damaged = Assert.ThrowsException<DamagedFileException>(() => ReadFully(rs, buffer));
             if (cryptomator)
-                Assert.ThrowsException<AuthenticationTagMismatchException>(() => ReadFully(rs, buffer));
+                Assert.IsInstanceOfType<AuthenticationTagMismatchException>(damaged.InnerException);
             else
-                Assert.ThrowsException<AuthenticationFailedException>(() => ReadFully(rs, buffer));
+                Assert.IsInstanceOfType<AuthenticationFailedException>(damaged.InnerException);
         });
 
         // --- helpers ---

@@ -87,6 +87,12 @@ Other ABI behavior:
   the vault-level exports. Before, most reported every failure as `INTERNAL` (`-100`). A missing entry is now
   `VAULT_NOT_FOUND` (`-2`) for `titan_vault_get_file_info`, the open calls without `O_CREAT`, read file, the text read,
   the deletes, `titan_vault_move` (missing source or destination directory) and `titan_vault_list_directory`.
+- A damaged file is `VAULT_CORRUPTED` (`-5`) in both formats: a header or block that fails authentication, a file
+  shorter than its header or ending inside a block, a UVF header without the signature or with an unknown seed. Before,
+  it was `INTERNAL`, or `INVALID_PARAMETER` for a UVF header without the signature. An error of the storage is never
+  `-5`.
+- `titan_vault_read_file` no longer ends the process when reading fails (it rethrew from an inner catch, which a
+  function called from native code cannot do); it returns the code and sets `*buffer_size` to 0.
 - `titan_vault_list_directory` follows the same size rule as `titan_vault_get_vault_users`: `*max_entries` gets the
   number of entries, and a too small array (or NULL while there are entries) gives `INSUFFICIENT_BUFFER` (`-6`) with
   nothing allocated. Before, the list was cut to the capacity without telling the caller.
@@ -115,8 +121,12 @@ Other ABI behavior:
   hidden entries were deleted with it: in UVF sidecar conflict copies and sidecars with other content, in Cryptomator
   every file that the listing does not show. The check and the deletion cannot race with a
   file being created in the directory through the same vault. UVF and Cryptomator.
-- New exceptions: `VaultFileRolledBackException`, `VaultFileChangedException`, `VaultFileMissingException`,
-  `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
+- Opening, reading or changing a damaged file through the vault (streams, handles, `ReadAllBytesAsync` and the like)
+  throws `DamagedFileException`, an `IOException` whose inner exception is the error of the decryption. Before, that
+  error came out as it was: `AuthenticationFailedException`, `InvalidCiphertextException`,
+  `AuthenticationTagMismatchException`, or `ArgumentException` for a UVF header without the signature.
+- New exceptions: `DamagedFileException`, `VaultFileRolledBackException`,
+  `VaultFileChangedException`, `VaultFileMissingException`, `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
 - `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
   and its folder, but left those of the directories below. Delete directories through the vault
   (`VaultManager.DeleteDirectoryAsync` or the decorator).

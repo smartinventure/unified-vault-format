@@ -405,59 +405,31 @@ namespace UvfLib.Master.Exports
                     return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
-                // Get file size first to determine buffer requirements
-                var availableSize = Marshal.ReadInt32(bufferSize);
-                
-                // Try to get file size without reading content
-                long fileSize;
-                try
+                int availableSize = Marshal.ReadInt32(bufferSize);
+                if (!vault.FileExistsAsync(filePath).Result)
                 {
-                    // Use FileExists to check if file exists, then get its size
-                    if (!vault.FileExistsAsync(filePath).Result)
-                    {
-                        return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, $"File not found: {filePath}");
-                    }
-                    
-                    // For the first call (buffer == IntPtr.Zero), we need to determine the file size
-                    // without actually reading the file content
-                    if (buffer == IntPtr.Zero)
-                    {
-                        // Try to read the file to get its size
-                        var fileData = vault.ReadAllBytesAsync(filePath).Result;
-                        fileSize = fileData.Length;
+                    return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, $"File not found: {filePath}");
+                }
 
-                // Write the required size back
-                        Marshal.WriteInt32(bufferSize, (int)fileSize);
-                        
-                        return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"Buffer too small. Required: {fileSize}, Available: {availableSize}");
-                    }
-                    else
-                    {
-                        // Second call - read the actual file content
-                        var fileData = vault.ReadAllBytesAsync(filePath).Result;
-                        fileSize = fileData.Length;
-                        
-                        // Write the actual size back
-                        Marshal.WriteInt32(bufferSize, (int)fileSize);
-                        
-                        if (availableSize < fileSize)
+                // A NULL buffer asks for the size, which only reading the file tells.
+                byte[] fileData = vault.ReadAllBytesAsync(filePath).Result;
+                Marshal.WriteInt32(bufferSize, fileData.Length);
+                if (buffer == IntPtr.Zero || availableSize < fileData.Length)
                 {
-                            return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"Buffer too small. Required: {fileSize}, Available: {availableSize}");
+                    return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"Buffer too small. Required: {fileData.Length}, Available: {availableSize}");
                 }
 
                 Marshal.Copy(fileData, 0, buffer, fileData.Length);
-                    }
-                }
-                catch (Exception readEx)
-                {
-                    // If we can't read the file, we still need to set bufferSize to 0 for consistency
-                    Marshal.WriteInt32(bufferSize, 0);
-                    throw; // Re-throw to be handled by outer catch
-                }
                 return TITAN_VAULT_SUCCESS;
             }
             catch (Exception ex)
             {
+                // No rethrow from an inner catch: in a method called from native code that ends the process.
+                if (bufferSize != IntPtr.Zero)
+                {
+                    Marshal.WriteInt32(bufferSize, 0);
+                }
+
                 return Fail(ex, "Failed to read file");
             }
         }

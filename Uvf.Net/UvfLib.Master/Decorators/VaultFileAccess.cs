@@ -1,3 +1,4 @@
+using UvfLib.Core.Api;
 using UvfLib.Vault;
 using UvfLib.Vault.VaultHelpers;
 
@@ -34,14 +35,23 @@ namespace UvfLib.Master.Decorators
         public bool IsBusy => _calls.IsTaken || _turns.IsTaken;
 
         /// <summary>Gets the handle ready while it is opened. The caller has the turn of the file.</summary>
+        /// <exception cref="DamagedFileException">The header of the file is damaged.</exception>
         public void CompleteOpening(VaultFileUse use, bool isNewFile, CancellationToken cancellationToken)
         {
-            if (isNewFile)
+            try
             {
-                _streams.CompleteNewFile(cancellationToken);
+                if (isNewFile)
+                {
+                    _streams.CompleteNewFile(cancellationToken);
+                }
+
+                _streams.Prepare(use, cancellationToken);
+            }
+            catch (Exception ex) when (DamagedFile.IsDamageWhileOpening(ex))
+            {
+                throw DamagedFile.From(ex);
             }
 
-            _streams.Prepare(use, cancellationToken);
             _file.CompleteOpening();
         }
 
@@ -49,6 +59,7 @@ namespace UvfLib.Master.Decorators
         public void CancelOpening() => _streams.Discard();
 
         /// <summary>Reads on the thread of the caller. Like <see cref="Write"/> without any allocation, as small calls are many.</summary>
+        /// <exception cref="DamagedFileException">A block of the file is damaged.</exception>
         public int Read(long offset, Span<byte> destination)
         {
             BlockRange range = BlockRange.OfBytes(offset, destination.Length, _blockSize);
@@ -58,6 +69,10 @@ namespace UvfLib.Master.Decorators
                 return _streams.TryReadHeldBlock(offset, destination, range)
                     ?? TryRead(offset, destination, range)
                     ?? PrepareAndRead(offset, destination, range);
+            }
+            catch (Exception ex) when (DamagedFile.IsDamage(ex))
+            {
+                throw DamagedFile.From(ex);
             }
             finally
             {
@@ -90,6 +105,10 @@ namespace UvfLib.Master.Decorators
 
                 return count ?? await PrepareAndReadAsync(offset, destination, range, call).ConfigureAwait(false);
             }
+            catch (Exception ex) when (DamagedFile.IsDamage(ex))
+            {
+                throw DamagedFile.From(ex);
+            }
             finally
             {
                 _calls.Exit();
@@ -113,6 +132,10 @@ namespace UvfLib.Master.Decorators
                 {
                     _turns.Exit();
                 }
+            }
+            catch (Exception ex) when (DamagedFile.IsDamage(ex))
+            {
+                throw DamagedFile.From(ex);
             }
             finally
             {
@@ -310,6 +333,10 @@ namespace UvfLib.Master.Decorators
                 try
                 {
                     await call.RunAsync(change).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (DamagedFile.IsDamage(ex))
+                {
+                    throw DamagedFile.From(ex);
                 }
                 finally
                 {
