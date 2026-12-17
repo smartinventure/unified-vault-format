@@ -192,15 +192,13 @@ namespace UvfLib.Tests.integration
         }
 
         /// <summary>
-        /// Refusing the writes of deleted files does not touch a file that was only moved: writing through the old handle
-        /// does not fail. Where the writes go is left to the storage: a MemoryStorage of StorageLib 2.2.1, below the
-        /// numbered handles, writes them to the old path, where they are lost; StorageLib 2.3.1 lets its handles follow the
-        /// file, and then this test can check the moved file's content.
+        /// Refusing the writes of deleted files does not touch a file that was only moved: what the old handle writes
+        /// reaches the moved file (the MemoryStorage below the numbered handles lets them follow it since StorageLib 2.3.1).
         /// </summary>
         [TestMethod]
         [DataRow(TestVaultFormat.Uvf)]
         [DataRow(TestVaultFormat.Cryptomator)]
-        public async Task Move_WhileOpenOnNumberedHandles_WritesDoNotFail(TestVaultFormat format)
+        public async Task Move_WhileOpenOnNumberedHandles_WritesReachTheMovedFile(TestVaultFormat format)
         {
             await using Vault vault = await Vault.CreateAsync(format, "Numbered");
             IntPtr handle = await vault.Storage.OpenAsync(FilePath, OpenFlags.Create | OpenFlags.ReadWrite);
@@ -212,7 +210,8 @@ namespace UvfLib.Tests.integration
             await WriteAsync(vault, handle, New);
             await vault.Storage.FlushToDiskAsync(FilePath, handle);
             await vault.Storage.CloseAsync(FilePath, handle);
-            Assert.IsTrue(await vault.Manager.FileExistsAsync(OtherPath));
+            CollectionAssert.AreEqual(New.Concat(Old.Skip(New.Length)).ToArray(), await vault.Manager.ReadAllBytesAsync(OtherPath));
+            Assert.IsFalse(await vault.Manager.FileExistsAsync(FilePath));
         }
 
         private static async Task WriteAsync(Vault vault, IntPtr handle, byte[] data, string path = FilePath)

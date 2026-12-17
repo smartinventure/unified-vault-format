@@ -69,9 +69,8 @@ namespace UvfLib.Tests.integration
         }
 
         /// <summary>
-        /// A handle that is open while its file moves to a long name or back writes into the moved file. On a MemoryStorage
-        /// every handle has a copy of its own that reaches the file only at its path when it is closed, so only Local is
-        /// checked for that.
+        /// A handle that is open while its file moves to a long name or back writes into the moved file (on a MemoryStorage
+        /// since StorageLib 2.3.1, whose handles follow their file).
         /// </summary>
         [TestMethod]
         [DynamicData(nameof(Moves))]
@@ -94,8 +93,7 @@ namespace UvfLib.Tests.integration
                 await vault.Storage.CloseAsync(from, handle);
             }
 
-            string expected = type == EnumStorageType.Local ? "=0606030405" : "=0102030405";
-            CollectionAssert.AreEqual(new[] { to + expected }, await vault.TreeAsync());
+            CollectionAssert.AreEqual(new[] { to + "=0606030405" }, await vault.TreeAsync());
             await CryptomatorLayout.AssertAsCryptomatorWritesAsync(vault);
         }
 

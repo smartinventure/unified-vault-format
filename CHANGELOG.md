@@ -202,11 +202,10 @@ Other ABI behavior:
   deletion, a move from or to it, a new file there, or any other open), or deletes or moves a folder above it; from then
   on it is taken for gone. A move that may not replace its destination and fails leaves a handle open on the
   destination as it is: the destination was never replaced, even if it came into being just before the move.
-  On a `MemoryStorage` its writes stay in its own copy; as such a handle copies its content to whatever file has the
-  path it was opened with when it is closed, the vault closes a handle whose file was deleted, replaced or moved only
-  while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle
-  overwrote the new file on `MemoryStorage` and numbered-handle storages. A handle open on a file that is moved keeps
-  working as before.
+  On a `MemoryStorage` (StorageLib 2.3.1) a handle refers to the file it opened: its writes stay with that file, and
+  the vault closes it as any other. Before, such a handle overwrote the new file on `MemoryStorage` and numbered-handle
+  storages. A handle open on a file that is moved keeps working, and what it writes after the move reaches the moved
+  file, also on `MemoryStorage`, where it was lost before.
 - Cryptomator: one rule reads a `dir.c9r` everywhere (listing, exists checks, path resolution, deletion), with the size
   limits of cryptofs: a `dir.c9r` that is empty or larger than 1000 bytes is damaged. Unlike cryptofs, which takes the
   bytes as they are, white space around the ID is trimmed (as before), so a `dir.c9r` of only white space is damaged
@@ -231,6 +230,9 @@ Other ABI behavior:
 
 ### Build
 
+- `UvfLib.Master` depends on `SmartInVenture.StorageLib` 2.3.1 (was 2.2.1). Its `MemoryStorage` handles refer to the
+  file they opened and follow moves, so the vault no longer keeps a `MemoryStorage` handle open after its file was
+  deleted, replaced or moved while something else is at that path.
 - A Release build of `UvfLib.Master` without `-r` targets the machine that builds it instead of always `win-x64`, so
   `dotnet test -c Release` works on Linux x64/arm64 and Windows. A publish with `-r` is unchanged.
 - CI (`.github/workflows/tests.yml`) runs the tests on Linux and Windows.
