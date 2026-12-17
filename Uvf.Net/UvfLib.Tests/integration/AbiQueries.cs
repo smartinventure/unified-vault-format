@@ -43,6 +43,23 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        /// <summary>Calls list_directory with an array of the given capacity, or with NULL.</summary>
+        /// <returns>The return code, the value of max_entries after the call, and the names written.</returns>
+        public static (int Code, int Max, string?[] Names) ListDirectory(IntPtr vault, string path, int capacity, bool nullBuffer = false)
+        {
+            delegate* unmanaged<IntPtr, IntPtr, int, IntPtr, IntPtr, int> function = &TitanVaultExports.ListDirectory;
+            byte[] p = AbiCalls.Utf8(path)!;
+            var entries = new IntPtr[Math.Max(capacity, 1)];
+            int max = capacity;
+            fixed (byte* pp = p)
+            fixed (IntPtr* e = entries)
+            {
+                int code = function(vault, (IntPtr)pp, p.Length, nullBuffer ? IntPtr.Zero : (IntPtr)e, (IntPtr)(&max));
+                string?[] names = Take(entries, entries.Length);
+                return (code, max, Array.FindAll(names, name => name is not null));
+            }
+        }
+
         public static string? PublicKeyFingerprint(byte[] publicKey)
         {
             delegate* unmanaged<byte*, int, IntPtr> function = &TitanVaultExports.GetPublicKeyFingerprint;

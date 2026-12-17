@@ -36,6 +36,7 @@ const TITAN_VAULT_SUCCESS: i32 = 0;
 const TITAN_VAULT_FORMAT_CRYPTOMATOR: i32 = 0;
 const TITAN_VAULT_FORMAT_UVF: i32 = 1;
 const TITAN_VAULT_NAME_SHORTENING_RECOMMENDED: i32 = 0;
+const TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER: i32 = -6;
 const TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY: i32 = -12;
 const TITAN_VAULT_SEEK_BEGIN: i32 = 0;
 const MAX_LIST: usize = 256;
@@ -308,17 +309,25 @@ impl Api {
         out
     }
 
+    // On INSUFFICIENT_BUFFER, maxn holds the number of entries: ask again with that size (the directory can grow meanwhile).
     fn list_dir(&self, handle: Handle, path: &str) -> Result<Vec<String>, String> {
         let pb = path.as_bytes();
-        let mut entries: [*mut c_char; MAX_LIST] = [std::ptr::null_mut(); MAX_LIST];
-        let mut maxn: i32 = MAX_LIST as i32;
-        let n = unsafe {
-            (self.list_directory)(handle, pb.as_ptr(), pb.len() as i32, entries.as_mut_ptr(), &mut maxn)
-        };
-        if n < 0 {
-            return Err(format!("list_directory {path} rc={n}: {}", self.last_error()));
+        let mut capacity: i32 = MAX_LIST as i32;
+        for _ in 0..5 {
+            let mut entries: Vec<*mut c_char> = vec![std::ptr::null_mut(); capacity.max(1) as usize];
+            let mut maxn: i32 = capacity;
+            let n = unsafe {
+                (self.list_directory)(handle, pb.as_ptr(), pb.len() as i32, entries.as_mut_ptr(), &mut maxn)
+            };
+            if n >= 0 {
+                return Ok(self.read_string_array(&entries, n as usize));
+            }
+            if n != TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER {
+                return Err(format!("list_directory {path} rc={n}: {}", self.last_error()));
+            }
+            capacity = maxn;
         }
-        Ok(self.read_string_array(&entries, n as usize))
+        Err(format!("list_directory {path}: the directory kept growing"))
     }
 
     // Read a whole vault file, growing the buffer to the required size and retrying.

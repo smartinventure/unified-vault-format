@@ -81,6 +81,9 @@ RECOVERY_KEY_OUTDATED, `-12` DIRECTORY_NOT_EMPTY, `-13` INVALID_RECOVERY_KEY. A 
 Other ABI behavior:
 
 - The last error message and code are per thread. Read them on the thread that made the failing call.
+- `titan_vault_list_directory` follows the same size rule as `titan_vault_get_vault_users`: `*max_entries` gets the
+  number of entries, and a too small array (or NULL while there are entries) gives `INSUFFICIENT_BUFFER` (`-6`) with
+  nothing allocated. Before, the list was cut to the capacity without telling the caller.
 - `titan_vault_free_string` overwrites the string before freeing it. Returned strings are encoded straight into
   native memory, so no managed copy of a returned recovery key stays behind.
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
@@ -98,8 +101,13 @@ Other ABI behavior:
 - `GetVaultUsersAsync` returns `VaultRecipient` with a public key fingerprint; `VaultRecipient.FingerprintOf` computes a
   user's own.
 - `DeleteEmptyDirectoryAsync` throws `DirectoryNotEmptyException` if the directory has any content, including entries
-  that listings hide (name-shortening sidecars with or without their file, conflict copies of them, rejected names,
-  folders): in a UVF vault only `dir.uvf` and its temporary files may be left, in Cryptomator only `dirid.c9r`. The check and the deletion cannot race with a
+  that listings hide (sync conflict copies of name-shortening sidecars, sidecars with anything but a complete name,
+  rejected names, other stray files and folders). In a UVF vault only `dir.uvf`, temporary files and what an
+  interrupted creation leaves (a folder with only a temporary `dir.uvf`, an empty or complete sidecar) may be left, in
+  Cryptomator only `dirid.c9r`.
+- A move of a directory onto an existing directory replaces it only under the same rule. Before, the destination's
+  hidden entries were deleted with it: in UVF sidecar conflict copies and sidecars with other content, in Cryptomator
+  every file that the listing does not show. The check and the deletion cannot race with a
   file being created in the directory through the same vault. UVF and Cryptomator.
 - New exceptions: `VaultFileRolledBackException`, `VaultFileChangedException`, `VaultFileMissingException`,
   `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.

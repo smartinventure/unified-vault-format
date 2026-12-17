@@ -251,6 +251,7 @@ function runDemo(lib, format, vaultDir, password, state) {
       const note = '/docs/note.txt', body = Buffer.from('inside a subdirectory', 'utf8');
       check(lib, lib.writeFile(handle, note, u8(note), body, body.length), 'write into dir');
 
+      // See listDir: MAX_LIST slots are enough here.
       const entriesBuf = koffi.alloc('void *', MAX_LIST);
       const maxBuf = koffi.alloc('int', 1); koffi.encode(maxBuf, 'int', MAX_LIST);
       let n = lib.listDirectory(handle, '/docs', u8('/docs'), entriesBuf, maxBuf);
@@ -483,6 +484,7 @@ function readFileFull(lib, handle, vaultPath) {
   throw new Error(`read_file ${vaultPath}: buffer growth failed`);
 }
 
+// MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
 function listDir(lib, handle, dirPath) {
   const entriesBuf = koffi.alloc('void *', MAX_LIST);
   const maxBuf = koffi.alloc('int', 1); koffi.encode(maxBuf, 'int', MAX_LIST);

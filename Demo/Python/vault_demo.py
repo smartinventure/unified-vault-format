@@ -458,13 +458,7 @@ def run_demo(lib, fmt, vault_dir, password, state):
             check(lib, lib.titan_vault_write_file(handle, b8(note), notelen, body, len(body)),
                   "write into dir")
 
-            entries_buf = (ctypes.c_void_p * MAX_LIST)()
-            max_buf = ctypes.c_int(MAX_LIST)
-            n = lib.titan_vault_list_directory(handle, b"/docs", u8("/docs"), entries_buf,
-                                               ctypes.byref(max_buf))
-            if n < 0:
-                raise RuntimeError(f"list_directory rc={n}: {lib.get_last_error()}")
-            names = read_string_array(lib, entries_buf, n)
+            names = list_dir(lib, handle, "/docs")
             if "note.txt" not in names:
                 raise RuntimeError(f"listing missing note.txt (got {names})")
 
@@ -480,10 +474,7 @@ def run_demo(lib, fmt, vault_dir, password, state):
             renamed, renamedlen = "/docs/renamed.txt", u8("/docs/renamed.txt")
             check(lib, lib.titan_vault_move(handle, b8(note), notelen, b8(renamed), renamedlen),
                   "move")
-            max_buf = ctypes.c_int(MAX_LIST)
-            n = lib.titan_vault_list_directory(handle, b"/docs", u8("/docs"), entries_buf,
-                                               ctypes.byref(max_buf))
-            names = read_string_array(lib, entries_buf, n)
+            names = list_dir(lib, handle, "/docs")
             if "renamed.txt" not in names:
                 raise RuntimeError(f"rename not reflected (got {names})")
             print(f"    /docs now contains: {json_list(names)} (size of note was {sz} bytes)")
@@ -818,13 +809,19 @@ def read_file_full(lib, handle, vault_path):
 
 
 def list_dir(lib, handle, dir_path):
-    entries_buf = (ctypes.c_void_p * MAX_LIST)()
-    max_buf = ctypes.c_int(MAX_LIST)
-    n = lib.titan_vault_list_directory(handle, b8(dir_path), u8(dir_path), entries_buf,
-                                       ctypes.byref(max_buf))
-    if n < 0:
-        raise RuntimeError(f"list_directory {dir_path} rc={n}: {lib.get_last_error()}")
-    return read_string_array(lib, entries_buf, n)
+    """List a directory. On INSUFFICIENT_BUFFER, max_entries holds the number of entries: ask again with that size."""
+    capacity = MAX_LIST
+    for _ in range(5):  # the directory can grow between the calls
+        entries_buf = (ctypes.c_void_p * max(capacity, 1))()
+        max_buf = ctypes.c_int(capacity)
+        n = lib.titan_vault_list_directory(handle, b8(dir_path), u8(dir_path), entries_buf,
+                                           ctypes.byref(max_buf))
+        if n >= 0:
+            return read_string_array(lib, entries_buf, n)
+        if n != TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER:
+            raise RuntimeError(f"list_directory {dir_path} rc={n}: {lib.get_last_error()}")
+        capacity = max_buf.value
+    raise RuntimeError(f"list_directory {dir_path}: the directory kept growing")
 
 
 def json_list(items):

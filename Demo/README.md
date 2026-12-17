@@ -63,11 +63,13 @@ This Native-AOT-publishes `UvfLib.Master` and writes the library to **`Dist/Nati
   the others pass none.
 - **In/out size args** (`int*`): pass the buffer capacity; on `INSUFFICIENT_BUFFER` the required size is
   written back — grow and retry (`read_file`, `generate_user_keypair`, `get_seed_digests`,
-  `get_vault_users`).
+  `get_vault_users`, `list_directory`).
 - **`list_directory` / `get_vault_users`** fill a caller-allocated `char*[]` (`get_vault_users`
   optionally a second one with public key fingerprints); the count is the return value; **free each
-  returned string** with `titan_vault_free_string`. `get_vault_users` follows the in/out size rule:
-  `*max_users` gets the number of users, and a NULL or too small array gives `INSUFFICIENT_BUFFER`.
+  returned string** with `titan_vault_free_string`. Both follow the in/out size rule: the count
+  argument gets the number of entries, and a too small array (or NULL) gives `INSUFFICIENT_BUFFER`.
+  The Python, C++ and Rust demos list directories with a retry at the reported size; the others use
+  a fixed 256 slots, enough for the few entries they list, and stop with the error otherwise.
 - **Heap strings** (`get_version`, `get_last_error`, `read_all_text`) and all the array entries above
   must be released with `titan_vault_free_string`. **Handles** are closed with `close_vault` /
   `close_stream`. **Stream offsets/lengths are 64-bit.**

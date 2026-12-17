@@ -186,16 +186,23 @@ static void uvfEdit(const Api& api, const std::string& vaultDir, const std::stri
     api.free_buffer(digests);
 }
 
-static std::vector<std::string> readStringArray(const Api& api, std::array<char*, 256>& entries, int n) {
+static std::vector<std::string> readStringArray(const Api& api, char** entries, int n) {
     std::vector<std::string> out;
     for (int i = 0; i < n; i++) { out.emplace_back(entries[i] ? entries[i] : ""); if (entries[i]) api.free_string(entries[i]); }
     return out;
 }
+// On INSUFFICIENT_BUFFER, maxn holds the number of entries: ask again with that size (the directory can grow meanwhile).
 static std::vector<std::string> listDir(const Api& api, TitanVaultHandle h, const std::string& path) {
-    std::array<char*, 256> entries{}; int maxn = (int)entries.size();
-    int n = api.list_directory(h, b(path), len(path), entries.data(), &maxn);
-    if (n < 0) throw std::runtime_error("list_directory " + path + " rc=" + std::to_string(n) + ": " + lastError(api));
-    return readStringArray(api, entries, n);
+    int capacity = 256;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        std::vector<char*> entries(capacity > 0 ? capacity : 1, nullptr); int maxn = capacity;
+        int n = api.list_directory(h, b(path), len(path), entries.data(), &maxn);
+        if (n >= 0) return readStringArray(api, entries.data(), n);
+        if (n != TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER)
+            throw std::runtime_error("list_directory " + path + " rc=" + std::to_string(n) + ": " + lastError(api));
+        capacity = maxn;
+    }
+    throw std::runtime_error("list_directory " + path + ": the directory kept growing");
 }
 static std::vector<unsigned char> readFileFull(const Api& api, TitanVaultHandle h, const std::string& path) {
     int cap = 1 << 20;
@@ -431,8 +438,8 @@ static void runDemo(const Api& api, const std::string& format, const std::string
             int n = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password),
                                         pinsOf(vaultDir), pinCountOf(vaultDir), ub.data(), fb.data(), &um);
             if (n < 0) throw std::runtime_error("get_vault_users rc=" + std::to_string(n) + ": " + lastError(api));
-            auto users = readStringArray(api, ub, n);
-            auto fingerprints = readStringArray(api, fb, n);
+            auto users = readStringArray(api, ub.data(), n);
+            auto fingerprints = readStringArray(api, fb.data(), n);
             auto bobAt = std::find(users.begin(), users.end(), bob);
             if (bobAt == users.end() || fingerprints[bobAt - users.begin()] != bobsFingerprint)
                 throw std::runtime_error("bob's key in the vault is not the one bob has");
@@ -460,7 +467,7 @@ static void runDemo(const Api& api, const std::string& format, const std::string
             std::array<char*, 256> ub{}; int um = (int)ub.size();
             int n = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password), pinsOf(vaultDir), pinCountOf(vaultDir), ub.data(), nullptr, &um);
             if (n < 0) throw std::runtime_error("get_vault_users rc=" + std::to_string(n) + ": " + lastError(api));
-            auto users = readStringArray(api, ub, n);
+            auto users = readStringArray(api, ub.data(), n);
             std::cout << "    vault users: " << jsonList(users) << "\n";
             if (std::find(users.begin(), users.end(), alice) == users.end()) throw std::runtime_error("added user not listed (got " + jsonList(users) + ")");
 
@@ -480,7 +487,7 @@ static void runDemo(const Api& api, const std::string& format, const std::string
                 return api.remove_user(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice), p, c, o, oc); });
             std::array<char*, 256> ub2{}; int um2 = (int)ub2.size();
             int n2 = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password), pinsOf(vaultDir), pinCountOf(vaultDir), ub2.data(), nullptr, &um2);
-            auto users2 = readStringArray(api, ub2, n2 < 0 ? 0 : n2);
+            auto users2 = readStringArray(api, ub2.data(), n2 < 0 ? 0 : n2);
             if (std::find(users2.begin(), users2.end(), alice) != users2.end()) throw std::runtime_error("removed user still listed (got " + jsonList(users2) + ")");
             std::cout << "    changed alice's password, then removed alice; users now: " << jsonList(users2) << "\n";
         });

@@ -290,6 +290,7 @@ function readFileFull(\FFI $ffi, $handle, string $vaultPath): string
 /** @return string[] */
 function listDir(\FFI $ffi, $handle, string $dirPath): array
 {
+    // MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
     $entries = $ffi->new('char*[' . MAX_LIST . ']');
     $maxn = $ffi->new('int');
     $maxn->cdata = MAX_LIST;

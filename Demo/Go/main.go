@@ -254,6 +254,7 @@ func (a *api) readStringArray(entries []uintptr, n int) []string {
 	return out
 }
 
+// MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
 func (a *api) listDir(h uintptr, path string) []string {
 	entries := make([]uintptr, maxList)
 	maxN := int32(maxList)

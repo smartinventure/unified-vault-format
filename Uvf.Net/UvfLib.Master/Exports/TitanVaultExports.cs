@@ -1301,8 +1301,9 @@ namespace UvfLib.Master.Exports
         #region Advanced File Operations
 
         /// <summary>
-        /// List directory contents in vault.
-        /// Returns number of entries found, or negative error code.
+        /// Lists a directory. <paramref name="maxEntries"/> is in/out: the capacity, then the number of entries. A buffer
+        /// that is too small, or NULL while there are entries, gives INSUFFICIENT_BUFFER with the number needed, and
+        /// nothing is allocated. Returns the number written, or a negative error code.
         /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_list_directory")]
         public static unsafe int ListDirectory(
@@ -1314,7 +1315,8 @@ namespace UvfLib.Master.Exports
         {
             try
             {
-                if (vaultHandle == IntPtr.Zero || directoryPathBytes == IntPtr.Zero || directoryPathLength <= 0)
+                if (vaultHandle == IntPtr.Zero || directoryPathBytes == IntPtr.Zero || directoryPathLength <= 0
+                    || maxEntries == IntPtr.Zero || Marshal.ReadInt32(maxEntries) < 0)
                 {
                     return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
@@ -1333,17 +1335,21 @@ namespace UvfLib.Master.Exports
 
                 var entries = vault.ListDirectoryAsync(directoryPath).Result;
                 var entryList = entries.ToList();
-                int maxEntriesCount = Marshal.ReadInt32(maxEntries);
-                int actualCount = Math.Min(entryList.Count, maxEntriesCount);
+                int capacity = Marshal.ReadInt32(maxEntries);
+                Marshal.WriteInt32(maxEntries, entryList.Count);
+                if (entryList.Count > capacity || (entriesBuffer == IntPtr.Zero && entryList.Count > 0))
+                {
+                    return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"The buffer is too small: {entryList.Count} entries");
+                }
 
                 // Write entry names to buffer as null-terminated UTF-8 strings
                 IntPtr* entryPtrs = (IntPtr*)entriesBuffer;
-                for (int i = 0; i < actualCount; i++)
+                for (int i = 0; i < entryList.Count; i++)
                 {
                     entryPtrs[i] = AllocateUtf8String(entryList[i].Filename);
                 }
 
-                return actualCount;
+                return entryList.Count;
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {

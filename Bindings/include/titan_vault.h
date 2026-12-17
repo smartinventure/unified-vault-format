@@ -94,8 +94,8 @@ extern "C" {
  * after it was created). Nothing was written. Use the newer recovery key. */
 #define TITAN_VAULT_ERROR_RECOVERY_KEY_OUTDATED -11
 /* titan_vault_delete_empty_directory: the directory has content, also counting
- * entries that a listing hides (sidecars, conflict copies, folders), or a file
- * is being created in it. Nothing was deleted. */
+ * entries that a listing hides (sidecar conflict copies, stray files), or a
+ * file is being created in it. Nothing was deleted. */
 #define TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY -12
 /* The recovery key is incomplete, contains a wrong word, has a pre-2.0 format,
  * or belongs to another vault. */
@@ -657,12 +657,13 @@ int titan_vault_delete_directory(
 
 /**
  * Delete a directory only if it is empty (like rmdir), in UVF and Cryptomator
- * vaults. Only the directory's own dir.uvf (dirid.c9r in Cryptomator) and its
- * temporary files may be left: entries that a listing hides (name-shortening
- * sidecars, with or without their file, conflict copies of them, rejected
- * names, folders) count as content, and so does a file that is being created
- * in it at the same moment; don't decide emptiness from
- * titan_vault_list_directory.
+ * vaults. Entries that a listing hides count as content: sync conflict copies
+ * of name-shortening sidecars, sidecars that hold anything but a complete name,
+ * rejected names, other stray files and folders, and a file that is being
+ * created in it at the same moment. Only the directory's own dir.uvf (dirid.c9r
+ * in Cryptomator), temporary files and what an interrupted creation leaves (a
+ * folder with only a temporary dir.uvf, an empty or complete sidecar) are not.
+ * Don't decide emptiness from titan_vault_list_directory.
  * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY (nothing
  *         deleted); TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no such
  *         directory; TITAN_VAULT_ERROR_INVALID_PARAMETER for the root; or
@@ -676,15 +677,19 @@ int titan_vault_delete_empty_directory(
 /**
  * List the contents of a directory in the vault.
  *
- * On success, fills entries_buffer with up to (*max_entries) heap-allocated,
- * NUL-terminated UTF-8 strings (one per entry). The caller allocates
- * entries_buffer as an array of at least (*max_entries) char* slots and must
- * free each returned element with titan_vault_free_string().
+ * On success, fills entries_buffer with one heap-allocated, NUL-terminated
+ * UTF-8 string per entry; free each with titan_vault_free_string().
+ * (*max_entries) is set to the number of entries on success and on
+ * TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER. If (*max_entries) is smaller than that
+ * number, or entries_buffer is NULL while there are entries, nothing is written
+ * or allocated and the call returns TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER: call
+ * with NULL first to ask for the size, or again with a larger array. The
+ * directory can change between the calls, so repeat until it fits.
  *
- * @param entries_buffer Caller-allocated array of char* (output).
- * @param max_entries    In/out pointer: input is the array capacity; the number
- *                        of entries actually written is the function's return value.
- * @return Number of entries written (>= 0), or a negative error code.
+ * @param entries_buffer Caller-allocated array of char* (output), or NULL.
+ * @param max_entries    In: array capacity (>= 0). Out: the number of entries.
+ * @return Number of entries written (>= 0), TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER,
+ *         or another negative error code.
  */
 int titan_vault_list_directory(
     TitanVaultHandle vault_handle,
@@ -709,6 +714,9 @@ int titan_vault_get_file_info(
 
 /**
  * Move or rename a file or directory in the vault (overwrites the destination).
+ * A directory replaces an existing directory only if that one is empty, also
+ * counting entries that a listing hides (as titan_vault_delete_empty_directory
+ * does); otherwise nothing is changed and an error code is returned.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_move(

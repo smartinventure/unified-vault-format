@@ -301,6 +301,7 @@ func jsonList(_ v: [String]) -> String {
 func upper(_ s: String) -> String { s.uppercased() }
 
 // List a vault directory into Swift strings (entries freed).
+// MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
 func listDir(_ api: Api, _ handle: OpaquePointer?, _ path: String) throws -> [String] {
     var entries = [UnsafeMutablePointer<CChar>?](repeating: nil, count: MAX_LIST)
     var maxn = Int32(MAX_LIST)
