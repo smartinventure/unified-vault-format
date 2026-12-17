@@ -54,6 +54,23 @@ namespace UvfLib.Master.Decorators
             return new Entered(() => Open(contentPath));
         }
 
+        /// <summary>
+        /// Like <see cref="CloseToRemove"/>, for a directory that is deleted only if it is empty: a file that is being
+        /// created in it counts as content.
+        /// </summary>
+        /// <exception cref="UvfLib.Core.Api.DirectoryNotEmptyException">Somebody is creating a file in it.</exception>
+        public IDisposable CloseToRemoveEmpty(string contentPath)
+        {
+            try
+            {
+                return CloseToRemove(contentPath);
+            }
+            catch (IOException ex)
+            {
+                throw new UvfLib.Core.Api.DirectoryNotEmptyException(ex.Message);
+            }
+        }
+
         private static string Normalize(string contentPath) => Path.TrimEndingDirectorySeparator(OpenFileRegistry.KeyOf(contentPath));
 
         private void Leave(string contentPath)

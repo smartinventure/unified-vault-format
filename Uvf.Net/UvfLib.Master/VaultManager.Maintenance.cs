@@ -129,8 +129,21 @@ namespace UvfLib.Master
                 return VaultFormat.CryptomatorV8;
             }
 
+            // A save of vault.uvf was interrupted: loading completes it, or names the files to choose from.
+            if (FindUvfSaveLeftovers(vaultPath).Length > 0)
+            {
+                return VaultFormat.UvfV3;
+            }
+
             throw new InvalidOperationException($"No recognizable vault files found in directory: {vaultPath}");
         }
+
+        /// <summary>The files <c>vault.uvf.&lt;32 hex digits&gt;.tmp</c> that interrupted saves of vault.uvf have left.</summary>
+        private static string[] FindUvfSaveLeftovers(string vaultPath)
+            => Directory.EnumerateFiles(vaultPath)
+                .Where(file => Common.VaultTemporaryFile.IsNameFor(UvfVaultFileName, Path.GetFileName(file)))
+                .Order(StringComparer.Ordinal)
+                .ToArray();
 
         /// <summary>
         /// Backs up Cryptomator vault files (masterkey.cryptomator and vault.cryptomator if exists)
@@ -163,22 +176,26 @@ namespace UvfLib.Master
         }
 
         /// <summary>
-        /// Backs up UVF vault files (vault.uvf)
+        /// Backs up vault.uvf and the files that interrupted saves of it have left: one of them can be the latest version.
         /// </summary>
         private static async Task<string[]> BackupUvfFilesAsync(string vaultPath, string backupPath, bool overwriteExisting)
         {
-            var backedUpFiles = new List<string>();
-
-            // Backup vault.uvf (essential file)
-            string uvfVaultPath = Path.Combine(vaultPath, "vault.uvf");
-            if (!File.Exists(uvfVaultPath))
+            string uvfVaultPath = Path.Combine(vaultPath, UvfVaultFileName);
+            string[] sources = (File.Exists(uvfVaultPath) ? new[] { uvfVaultPath } : Array.Empty<string>())
+                .Concat(FindUvfSaveLeftovers(vaultPath))
+                .ToArray();
+            if (sources.Length == 0)
             {
                 throw new FileNotFoundException($"Essential UVF vault file not found: {uvfVaultPath}");
             }
 
-            string uvfBackupPath = Path.Combine(backupPath, "vault.uvf");
-            await CopyFileWithOverwriteCheckAsync(uvfVaultPath, uvfBackupPath, overwriteExisting);
-            backedUpFiles.Add(uvfBackupPath);
+            var backedUpFiles = new List<string>();
+            foreach (string source in sources)
+            {
+                string destination = Path.Combine(backupPath, Path.GetFileName(source));
+                await CopyFileWithOverwriteCheckAsync(source, destination, overwriteExisting).ConfigureAwait(false);
+                backedUpFiles.Add(destination);
+            }
 
             return backedUpFiles.ToArray();
         }

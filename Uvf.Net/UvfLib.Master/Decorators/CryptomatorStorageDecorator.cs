@@ -106,7 +106,7 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <inheritdoc/>
-        private protected override async Task DeleteEmptyDirectoryAsync(string directoryPath, CancellationToken cancellationToken)
+        private protected override async Task DeleteEmptyMoveDestinationAsync(string directoryPath, CancellationToken cancellationToken)
         {
             (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             using IDisposable closed = _structure.Gates.CloseToRemove(content);

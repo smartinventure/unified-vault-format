@@ -238,12 +238,6 @@ namespace UvfLib.Tests.V3
                 _fileContentCryptor.DecryptChunk(tamperedCiphertext, cleartextBuffer, 0, _header, true));
         }
 
-        // ----- Stream/Channel Tests (Skipped) -----
-        // TODO: Implement if/when C# equivalents for EncryptingWritableByteChannel / DecryptingReadableByteChannel are available.
-        // Java's testFileEncryption, testFileDecryption, testDecryptionWithTooShortHeader, testDecryptionWithUnauthenticFirstChunk
-        // would go here.
-
-
         // ----- Removed Old/Redundant Tests -----
         // Removed TestDecryptedEncryptedEqualsPlaintext (replaced by vector tests)
         // Removed nested classes EncryptionTests/DecryptionTests (integrated tests above)

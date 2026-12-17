@@ -24,7 +24,7 @@ namespace UvfLib.Master.Exports
     /// All functions use explicit UTF-8 byte buffers to avoid encoding ambiguity.
     /// Memory management is handled through dedicated cleanup functions.
     /// </summary>
-    public static class TitanVaultExports
+    public static partial class TitanVaultExports
     {
         #region Constants and Error Codes
 
@@ -42,11 +42,21 @@ namespace UvfLib.Master.Exports
         public const int TITAN_VAULT_ERROR_VAULT_CORRUPTED = -5;
         public const int TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER = -6;
         public const int TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT = -7;
+        public const int TITAN_VAULT_ERROR_VAULT_ROLLED_BACK = -8;      // VaultFileRolledBackException
+        public const int TITAN_VAULT_ERROR_VAULT_FILE_CHANGED = -9;     // VaultFileChangedException
+        public const int TITAN_VAULT_ERROR_VAULT_FILE_MISSING = -10;    // VaultFileMissingException
+        public const int TITAN_VAULT_ERROR_RECOVERY_KEY_OUTDATED = -11; // RecoveryKeyOutdatedException
+        public const int TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY = -12;   // DirectoryNotEmptyException
+        public const int TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY = -13;  // mistyped, old format, or of another vault
         public const int TITAN_VAULT_ERROR_INTERNAL = -100;
 
         // Vault format constants
         public const int TITAN_VAULT_FORMAT_CRYPTOMATOR = 0;
         public const int TITAN_VAULT_FORMAT_UVF = 1;
+
+        // Name shortening threshold arguments of titan_vault_create_uvf_vault (other allowed values: 46 and above)
+        public const int TITAN_VAULT_NAME_SHORTENING_RECOMMENDED = 0;
+        public const int TITAN_VAULT_NAME_SHORTENING_OFF = -1;
 
         // KDF method constants
         public const int TITAN_VAULT_KDF_PBKDF2 = 0;
@@ -64,13 +74,23 @@ namespace UvfLib.Master.Exports
         public const int TITAN_VAULT_O_TRUNC = 0x0200;       // Truncate file to zero length if it exists
         public const int TITAN_VAULT_O_APPEND = 0x0400;      // Open the file in append mode
 
+        // Seek origins (origin argument of titan_vault_stream_seek)
+        public const int TITAN_VAULT_SEEK_BEGIN = 0;
+        public const int TITAN_VAULT_SEEK_CURRENT = 1;
+        public const int TITAN_VAULT_SEEK_END = 2;
+
         #endregion
 
         #region Handle Management
 
         private static readonly ConcurrentDictionary<IntPtr, VaultManager> _vaultHandles = new();
         private static long _nextHandle = 1;
+        // Like errno: per calling thread, so that concurrent calls from several threads don't see each other's errors.
+        [ThreadStatic]
         private static string? _lastError;
+
+        [ThreadStatic]
+        private static int _lastErrorCode;
 
         private static IntPtr CreateHandle(VaultManager vault)
         {
@@ -89,10 +109,6 @@ namespace UvfLib.Master.Exports
             return _vaultHandles.TryRemove(handle, out _);
         }
 
-        private static void SetLastError(string error)
-        {
-            _lastError = error;
-        }
 
         #endregion
 
@@ -114,7 +130,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to get version: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get version: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -150,15 +166,13 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultPathBytes == null || vaultPathLength <= 0)
                 {
-                    SetLastError("Invalid vault path parameter");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault path parameter");
                 }
 
                 var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
                 if (string.IsNullOrEmpty(vaultPath))
                 {
-                    SetLastError("Failed to decode vault path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode vault path");
                 }
 
                 var format = VaultManager.DetectVaultFormat(vaultPath);
@@ -166,10 +180,13 @@ namespace UvfLib.Master.Exports
                     ? TITAN_VAULT_FORMAT_CRYPTOMATOR 
                     : TITAN_VAULT_FORMAT_UVF;
             }
+            catch (InvalidOperationException ex)
+            {
+                return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, $"Failed to detect vault format: {ex.Message}");
+            }
             catch (Exception ex)
             {
-                SetLastError($"Failed to detect vault format: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(ex, "Failed to detect vault format");
             }
         }
 
@@ -192,8 +209,7 @@ namespace UvfLib.Master.Exports
                 if (vaultPathBytes == null || vaultPathLength <= 0 ||
                     passwordBytes == null || passwordLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
@@ -201,8 +217,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(vaultPath) || passwordChars == null)
                 {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                 }
 
                 try
@@ -220,13 +235,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to create Cryptomator vault: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create Cryptomator vault: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to create Cryptomator vault: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create Cryptomator vault: {ex.Message}");
             }
         }
 
@@ -246,7 +259,7 @@ namespace UvfLib.Master.Exports
                 if (vaultPathBytes == null || vaultPathLength <= 0 ||
                     passwordBytes == null || passwordLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                     return IntPtr.Zero;
                 }
 
@@ -255,7 +268,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(vaultPath) || passwordChars == null)
                 {
-                    SetLastError("Failed to decode parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                     return IntPtr.Zero;
                 }
 
@@ -272,22 +285,22 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
             {
-                SetLastError("Invalid password");
+                Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid password");
                 return IntPtr.Zero;
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to load Cryptomator vault: {ex.InnerException.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to load Cryptomator vault: {ex.InnerException.Message}");
                 return IntPtr.Zero;
             }
             catch (UnauthorizedAccessException)
             {
-                SetLastError("Invalid password");
+                Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid password");
                 return IntPtr.Zero;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to load Cryptomator vault: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to load Cryptomator vault: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -310,8 +323,7 @@ namespace UvfLib.Master.Exports
                     oldPasswordBytes == null || oldPasswordLength <= 0 ||
                     newPasswordBytes == null || newPasswordLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
@@ -320,8 +332,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(vaultPath) || oldPasswordChars == null || newPasswordChars == null)
                 {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                 }
 
                 try
@@ -339,558 +350,25 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
             {
-                SetLastError("Invalid old password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
+                return Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid old password");
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to change password: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to change password: {ex.InnerException.Message}");
             }
             catch (UnauthorizedAccessException)
             {
-                SetLastError("Invalid old password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
+                return Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid old password");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to change password: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to change password: {ex.Message}");
             }
         }
 
         #endregion
 
         #region UVF Vault Operations
-
-        /// <summary>
-        /// Create new UVF vault. <paramref name="encryptFilenames"/> must not be 0: the format has no plain names.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_create_uvf_vault")]
-        public static unsafe int CreateUvfVault(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* adminPasswordBytes,
-            int adminPasswordLength,
-            int encryptFilenames,
-            int kdfMethod,
-            int kdfIterations)
-        {
-            DebugLog("=== CreateUvfVault START ===");
-            
-            try
-            {
-                DebugLog($"Parameters: vaultPathLength={vaultPathLength}, adminPasswordLength={adminPasswordLength}, encryptFilenames={encryptFilenames}, kdfMethod={kdfMethod}, kdfIterations={kdfIterations}");
-                
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    adminPasswordBytes == null || adminPasswordLength <= 0)
-                {
-                    DebugLog("ERROR: Invalid parameters - null pointers or invalid lengths");
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var adminPassword = GetUtf8String((IntPtr)adminPasswordBytes, adminPasswordLength);
-                
-                DebugLog($"Parsed vaultPath: '{vaultPath}'");
-                DebugLog($"Parsed adminPassword length: {adminPassword?.Length ?? 0}");
-
-                if (string.IsNullOrEmpty(vaultPath) || string.IsNullOrEmpty(adminPassword))
-                {
-                    DebugLog("ERROR: Failed to parse vault path or admin password");
-                    SetLastError("Failed to parse parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                if (encryptFilenames == 0)
-                {
-                    SetLastError("UVF vaults always encrypt file names");
-                    return TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT;
-                }
-
-                // Convert parameters
-                var adminPasswordChars = adminPassword.ToCharArray();
-                var kdfParams = ConvertKdfParameters(kdfMethod, kdfIterations);
-                
-                DebugLog($"KDF Parameters: Method={kdfParams.Method}, Iterations={kdfParams.Pbkdf2Iterations}");
-                DebugLog($"About to call VaultManager.CreateUvfVaultAsync...");
-
-                try
-                {
-                    VaultManager.CreateUvfVaultAsync(vaultPath, adminPasswordChars, UvfVaultOptions.Default with { Kdf = kdfParams }).Wait();
-                    DebugLog("VaultManager.CreateUvfVaultAsync completed successfully");
-                    
-                    DebugLog("=== CreateUvfVault SUCCESS ===");
-                    return TITAN_VAULT_SUCCESS;
-                }
-                catch (Exception ex)
-                {
-                    DebugLog($"ERROR in VaultManager.CreateUvfVaultAsync: {ex.GetType().Name}: {ex.Message}");
-                    if (ex.InnerException != null)
-                    {
-                        DebugLog($"Inner exception: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}");
-                    }
-                    DebugLog($"Stack trace: {ex.StackTrace}");
-                    
-                    SetLastError($"Failed to create UVF vault: {ex.Message}");
-                    return TITAN_VAULT_ERROR_INTERNAL;
-                }
-                finally
-                {
-                    Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
-                }
-            }
-            catch (Exception ex)
-            {
-                DebugLog($"ERROR in CreateUvfVault outer catch: {ex.GetType().Name}: {ex.Message}");
-                DebugLog($"Stack trace: {ex.StackTrace}");
-                
-                SetLastError($"Internal error: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Load existing UVF vault.
-        /// Returns vault handle or zero on error.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_load_uvf_vault")]
-        public static unsafe IntPtr LoadUvfVault(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* userPasswordBytes,
-            int userPasswordLength,
-            byte* userIdBytes,
-            int userIdLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    userPasswordBytes == null || userPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return IntPtr.Zero;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var userPasswordChars = GetPasswordChars((IntPtr)userPasswordBytes, userPasswordLength);
-                var userId = userIdBytes != null && userIdLength > 0 
-                    ? GetUtf8String((IntPtr)userIdBytes, userIdLength) 
-                    : null;
-
-                if (string.IsNullOrEmpty(vaultPath) || userPasswordChars == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return IntPtr.Zero;
-                }
-
-                try
-                {
-                    var vault = VaultManager.LoadUvfVaultAsync(vaultPath, userPasswordChars, userId).Result;
-                    return CreateHandle(vault);
-                }
-                finally
-                {
-                    if (userPasswordChars != null)
-                        Array.Clear(userPasswordChars, 0, userPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid password");
-                return IntPtr.Zero;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to load UVF vault: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid password");
-                return IntPtr.Zero;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to load UVF vault: {ex.Message}");
-                return IntPtr.Zero;
-            }
-        }
-
-        /// <summary>
-        /// Add user to UVF vault.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_add_user")]
-        public static unsafe int AddUserToVault(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* adminPasswordBytes,
-            int adminPasswordLength,
-            byte* newUserIdBytes,
-            int newUserIdLength,
-            byte* newUserPasswordBytes,
-            int newUserPasswordLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    adminPasswordBytes == null || adminPasswordLength <= 0 ||
-                    newUserIdBytes == null || newUserIdLength <= 0 ||
-                    newUserPasswordBytes == null || newUserPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var adminPasswordChars = GetPasswordChars((IntPtr)adminPasswordBytes, adminPasswordLength);
-                var newUserId = GetUtf8String((IntPtr)newUserIdBytes, newUserIdLength);
-                var newUserPasswordChars = GetPasswordChars((IntPtr)newUserPasswordBytes, newUserPasswordLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || adminPasswordChars == null ||
-                    string.IsNullOrEmpty(newUserId) || newUserPasswordChars == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.AddUserToVaultAsync(vaultPath, adminPasswordChars, newUserId, newUserPasswordChars).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    if (adminPasswordChars != null)
-                        Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
-                    if (newUserPasswordChars != null)
-                        Array.Clear(newUserPasswordChars, 0, newUserPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to add user: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to add user: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Remove user from UVF vault.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_remove_user")]
-        public static unsafe int RemoveUserFromVault(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* adminPasswordBytes,
-            int adminPasswordLength,
-            byte* userIdToRemoveBytes,
-            int userIdToRemoveLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    adminPasswordBytes == null || adminPasswordLength <= 0 ||
-                    userIdToRemoveBytes == null || userIdToRemoveLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var adminPasswordChars = GetPasswordChars((IntPtr)adminPasswordBytes, adminPasswordLength);
-                var userIdToRemove = GetUtf8String((IntPtr)userIdToRemoveBytes, userIdToRemoveLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || adminPasswordChars == null || string.IsNullOrEmpty(userIdToRemove))
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.RemoveUserFromVaultAsync(vaultPath, adminPasswordChars, userIdToRemove).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    if (adminPasswordChars != null)
-                        Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to remove user: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to remove user: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Generates a user key pair (P-384) for public-key vault membership. Writes the public key
-        /// (SubjectPublicKeyInfo) and the password-encrypted PKCS#8 private key into the caller's buffers;
-        /// the *BufferSize args are in/out (set to the required length). Pass null buffers to query sizes.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_generate_user_keypair")]
-        public static unsafe int GenerateUserKeyPair(
-            byte* passwordBytes,
-            int passwordLength,
-            IntPtr publicKeyBuffer,
-            IntPtr publicKeyBufferSize,
-            IntPtr privateKeyBuffer,
-            IntPtr privateKeyBufferSize)
-        {
-            try
-            {
-                if (passwordBytes == null || passwordLength <= 0 ||
-                    publicKeyBufferSize == IntPtr.Zero || privateKeyBufferSize == IntPtr.Zero)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var password = GetPasswordChars((IntPtr)passwordBytes, passwordLength);
-                if (password == null)
-                {
-                    SetLastError("Failed to decode password");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    var (publicKey, encryptedPrivateKey) = VaultManager.GenerateUserKeyPair(password);
-
-                    int publicCapacity = Marshal.ReadInt32(publicKeyBufferSize);
-                    int privateCapacity = Marshal.ReadInt32(privateKeyBufferSize);
-                    Marshal.WriteInt32(publicKeyBufferSize, publicKey.Length);
-                    Marshal.WriteInt32(privateKeyBufferSize, encryptedPrivateKey.Length);
-
-                    if (publicKeyBuffer == IntPtr.Zero || privateKeyBuffer == IntPtr.Zero ||
-                        publicCapacity < publicKey.Length || privateCapacity < encryptedPrivateKey.Length)
-                    {
-                        SetLastError($"Buffer too small (public={publicKey.Length}, private={encryptedPrivateKey.Length})");
-                        return TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER;
-                    }
-
-                    Marshal.Copy(publicKey, 0, publicKeyBuffer, publicKey.Length);
-                    Marshal.Copy(encryptedPrivateKey, 0, privateKeyBuffer, encryptedPrivateKey.Length);
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    Array.Clear(password, 0, password.Length);
-                }
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to generate user key pair: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Grants a user access to a UVF vault by their public key (SubjectPublicKeyInfo). The admin
-        /// password unwraps and re-wraps the vault key — the user's password is not required.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_add_user_by_public_key")]
-        public static unsafe int AddUserByPublicKey(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* adminPasswordBytes,
-            int adminPasswordLength,
-            byte* userIdBytes,
-            int userIdLength,
-            byte* publicKeyBytes,
-            int publicKeyLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    adminPasswordBytes == null || adminPasswordLength <= 0 ||
-                    userIdBytes == null || userIdLength <= 0 ||
-                    publicKeyBytes == null || publicKeyLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var adminPassword = GetPasswordChars((IntPtr)adminPasswordBytes, adminPasswordLength);
-                var userId = GetUtf8String((IntPtr)userIdBytes, userIdLength);
-                var publicKey = new byte[publicKeyLength];
-                Marshal.Copy((IntPtr)publicKeyBytes, publicKey, 0, publicKeyLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || adminPassword == null || string.IsNullOrEmpty(userId))
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.AddPublicKeyUserAsync(vaultPath, adminPassword, userId, publicKey).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    Array.Clear(adminPassword, 0, adminPassword.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to add user by public key: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Loads a UVF vault using a user's password-encrypted (PKCS#8) private key. Returns a vault
-        /// handle or zero on error.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_load_uvf_vault_with_key")]
-        public static unsafe IntPtr LoadUvfVaultWithKey(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* encryptedPrivateKeyBytes,
-            int encryptedPrivateKeyLength,
-            byte* keyPasswordBytes,
-            int keyPasswordLength,
-            byte* userIdBytes,
-            int userIdLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    encryptedPrivateKeyBytes == null || encryptedPrivateKeyLength <= 0 ||
-                    keyPasswordBytes == null || keyPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return IntPtr.Zero;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var encryptedPrivateKey = new byte[encryptedPrivateKeyLength];
-                Marshal.Copy((IntPtr)encryptedPrivateKeyBytes, encryptedPrivateKey, 0, encryptedPrivateKeyLength);
-                var keyPassword = GetPasswordChars((IntPtr)keyPasswordBytes, keyPasswordLength);
-                var userId = userIdBytes != null && userIdLength > 0
-                    ? GetUtf8String((IntPtr)userIdBytes, userIdLength)
-                    : null;
-
-                if (string.IsNullOrEmpty(vaultPath) || keyPassword == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return IntPtr.Zero;
-                }
-
-                try
-                {
-                    var vault = VaultManager.LoadUvfVaultWithEncryptedKeyAsync(vaultPath, encryptedPrivateKey, keyPassword, userId).Result;
-                    return CreateHandle(vault);
-                }
-                finally
-                {
-                    Array.Clear(keyPassword, 0, keyPassword.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid key or password");
-                return IntPtr.Zero;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to load vault with key: {ex.Message}");
-                return IntPtr.Zero;
-            }
-        }
-
-        /// <summary>
-        /// Adds a new seed and re-wraps the fresh key for everybody. The same as titan_vault_rotate_keys.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_rotate_keys_pubkey")]
-        public static unsafe int RotateKeysForPublicKeyMembers(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* adminPasswordBytes,
-            int adminPasswordLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    adminPasswordBytes == null || adminPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var adminPassword = GetPasswordChars((IntPtr)adminPasswordBytes, adminPasswordLength);
-                if (string.IsNullOrEmpty(vaultPath) || adminPassword == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.RotateVaultKeysAsync(vaultPath, adminPassword).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    Array.Clear(adminPassword, 0, adminPassword.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to rotate keys: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to rotate keys: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
 
         #endregion
 
@@ -912,22 +390,19 @@ namespace UvfLib.Master.Exports
                 if (vaultHandle == IntPtr.Zero || filePathBytes == null || 
                     filePathLength <= 0 || bufferSize == IntPtr.Zero)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String((IntPtr)filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
                 // Get file size first to determine buffer requirements
@@ -940,8 +415,7 @@ namespace UvfLib.Master.Exports
                     // Use FileExists to check if file exists, then get its size
                     if (!vault.FileExistsAsync(filePath).Result)
                     {
-                        SetLastError($"File not found: {filePath}");
-                        return TITAN_VAULT_ERROR_VAULT_NOT_FOUND;
+                        return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, $"File not found: {filePath}");
                     }
                     
                     // For the first call (buffer == IntPtr.Zero), we need to determine the file size
@@ -955,8 +429,7 @@ namespace UvfLib.Master.Exports
                 // Write the required size back
                         Marshal.WriteInt32(bufferSize, (int)fileSize);
                         
-                        SetLastError($"Buffer too small. Required: {fileSize}, Available: {availableSize}");
-                        return TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER;
+                        return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"Buffer too small. Required: {fileSize}, Available: {availableSize}");
                     }
                     else
                     {
@@ -969,8 +442,7 @@ namespace UvfLib.Master.Exports
                         
                         if (availableSize < fileSize)
                 {
-                            SetLastError($"Buffer too small. Required: {fileSize}, Available: {availableSize}");
-                    return TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER;
+                            return Fail(TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, $"Buffer too small. Required: {fileSize}, Available: {availableSize}");
                 }
 
                 Marshal.Copy(fileData, 0, buffer, fileData.Length);
@@ -986,13 +458,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to read file: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read file: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to read file: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read file: {ex.Message}");
             }
         }
 
@@ -1012,22 +482,19 @@ namespace UvfLib.Master.Exports
                 if (vaultHandle == IntPtr.Zero || filePathBytes == null || 
                     filePathLength <= 0 || buffer == IntPtr.Zero || bufferSize <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String((IntPtr)filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
                 byte[] data = new byte[bufferSize];
@@ -1038,13 +505,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to write file: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write file: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to write file: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write file: {ex.Message}");
             }
         }
 
@@ -1061,22 +526,19 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == null || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String((IntPtr)filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
                 bool exists = vault.FileExistsAsync(filePath).Result;
@@ -1084,13 +546,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to check file existence: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check file existence: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to check file existence: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check file existence: {ex.Message}");
             }
         }
 
@@ -1108,15 +568,13 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Vault handle not found");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Vault handle not found");
                 }
 
                 RemoveHandle(vaultHandle);
@@ -1127,13 +585,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to close vault: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to close vault: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to close vault: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to close vault: {ex.Message}");
             }
         }
 
@@ -1151,6 +607,9 @@ namespace UvfLib.Master.Exports
             {
                 if (stringPtr != IntPtr.Zero)
                 {
+                    // Overwritten first: some strings, such as recovery keys, are secrets.
+                    var text = new Span<byte>(stringPtr.ToPointer(), MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)stringPtr).Length);
+                    CryptographicOperations.ZeroMemory(text);
                     NativeMemory.Free(stringPtr.ToPointer());
                 }
             }
@@ -1197,22 +656,19 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || directoryPathBytes == null || directoryPathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var directoryPath = GetUtf8String((IntPtr)directoryPathBytes, directoryPathLength);
                 if (string.IsNullOrEmpty(directoryPath))
                 {
-                    SetLastError("Failed to decode directory path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode directory path");
                 }
 
                 vault.CreateDirectoryAsync(directoryPath).Wait();
@@ -1220,13 +676,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to create directory: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create directory: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to create directory: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create directory: {ex.Message}");
             }
         }
 
@@ -1244,22 +698,19 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || directoryPathBytes == IntPtr.Zero || directoryPathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var directoryPath = GetUtf8String(directoryPathBytes, directoryPathLength);
                 if (string.IsNullOrEmpty(directoryPath))
                 {
-                    SetLastError("Failed to decode directory path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode directory path");
                 }
 
                 var exists = vault.DirectoryExistsAsync(directoryPath).Result;
@@ -1267,13 +718,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to check directory existence: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check directory existence: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to check directory existence: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check directory existence: {ex.Message}");
             }
         }
 
@@ -1290,22 +739,19 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || directoryPathBytes == IntPtr.Zero || directoryPathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var directoryPath = GetUtf8String(directoryPathBytes, directoryPathLength);
                 if (string.IsNullOrEmpty(directoryPath))
                 {
-                    SetLastError("Failed to decode directory path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode directory path");
                 }
 
                 vault.DeleteDirectoryAsync(directoryPath).Wait();
@@ -1313,13 +759,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to delete directory: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete directory: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to delete directory: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete directory: {ex.Message}");
             }
         }
 
@@ -1336,22 +780,19 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
                 vault.DeleteFileAsync(filePath).Wait();
@@ -1359,13 +800,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to delete file: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete file: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to delete file: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete file: {ex.Message}");
             }
         }
 
@@ -1407,21 +846,21 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                     return IntPtr.Zero;
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                     return IntPtr.Zero;
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                     return IntPtr.Zero;
                 }
 
@@ -1430,22 +869,22 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException is FileNotFoundException)
             {
-                SetLastError("File not found");
+                Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "File not found");
                 return IntPtr.Zero;
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to open read stream: {ex.InnerException.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open read stream: {ex.InnerException.Message}");
                 return IntPtr.Zero;
             }
             catch (FileNotFoundException)
             {
-                SetLastError("File not found");
+                Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "File not found");
                 return IntPtr.Zero;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to open read stream: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open read stream: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -1464,21 +903,21 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                     return IntPtr.Zero;
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                     return IntPtr.Zero;
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                     return IntPtr.Zero;
                 }
 
@@ -1487,12 +926,12 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to open write stream: {ex.InnerException.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open write stream: {ex.InnerException.Message}");
                 return IntPtr.Zero;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to open write stream: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open write stream: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -1514,21 +953,21 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                     return IntPtr.Zero;
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                     return IntPtr.Zero;
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                     return IntPtr.Zero;
                 }
 
@@ -1537,12 +976,12 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to open random-write stream: {ex.InnerException.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open random-write stream: {ex.InnerException.Message}");
                 return IntPtr.Zero;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to open random-write stream: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open random-write stream: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -1562,21 +1001,21 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                     return IntPtr.Zero;
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                     return IntPtr.Zero;
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                     return IntPtr.Zero;
                 }
 
@@ -1588,12 +1027,12 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to open stream with flags: {ex.InnerException.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open stream with flags: {ex.InnerException.Message}");
                 return IntPtr.Zero;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to open stream with flags: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open stream with flags: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -1612,15 +1051,13 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero || buffer == IntPtr.Zero || count <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 // Decrypt straight into the caller's buffer: no managed copy per call.
@@ -1628,8 +1065,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to read from stream: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read from stream: {ex.Message}");
             }
         }
 
@@ -1647,15 +1083,13 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero || buffer == IntPtr.Zero || count <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 // Encrypt straight from the caller's buffer: no managed copy per call.
@@ -1664,8 +1098,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to write to stream: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write to stream: {ex.Message}");
             }
         }
 
@@ -1683,21 +1116,18 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 if (!stream.CanSeek)
                 {
-                    SetLastError("Stream does not support seeking");
-                    return TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT;
+                    return Fail(TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT, "Stream does not support seeking");
                 }
 
                 SeekOrigin seekOrigin = origin switch
@@ -1712,8 +1142,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to seek stream: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to seek stream: {ex.Message}");
             }
         }
 
@@ -1728,23 +1157,20 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 return stream.Position;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to get stream position: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get stream position: {ex.Message}");
             }
         }
 
@@ -1759,23 +1185,20 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 return stream.Length;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to get stream length: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get stream length: {ex.Message}");
             }
         }
 
@@ -1791,21 +1214,18 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero || length < 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 if (!stream.CanWrite)
                 {
-                    SetLastError("Stream is not writable");
-                    return TITAN_VAULT_ERROR_ACCESS_DENIED;
+                    return Fail(TITAN_VAULT_ERROR_ACCESS_DENIED, "Stream is not writable");
                 }
 
                 stream.SetLength(length);
@@ -1813,8 +1233,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to set stream length: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to set stream length: {ex.Message}");
             }
         }
 
@@ -1828,15 +1247,13 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 stream.Flush();
@@ -1844,8 +1261,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to flush stream: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to flush stream: {ex.Message}");
             }
         }
 
@@ -1860,15 +1276,13 @@ namespace UvfLib.Master.Exports
             {
                 if (streamHandle == IntPtr.Zero)
                 {
-                    SetLastError("Invalid stream handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid stream handle");
                 }
 
                 var stream = GetStream(streamHandle);
                 if (stream == null)
                 {
-                    SetLastError("Stream handle not found");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Stream handle not found");
                 }
 
                 RemoveStreamHandle(streamHandle);
@@ -1878,8 +1292,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to close stream: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to close stream: {ex.Message}");
             }
         }
 
@@ -1903,22 +1316,19 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || directoryPathBytes == IntPtr.Zero || directoryPathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var directoryPath = GetUtf8String(directoryPathBytes, directoryPathLength);
                 if (string.IsNullOrEmpty(directoryPath))
                 {
-                    SetLastError("Failed to decode directory path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode directory path");
                 }
 
                 var entries = vault.ListDirectoryAsync(directoryPath).Result;
@@ -1937,13 +1347,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to list directory: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to list directory: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to list directory: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to list directory: {ex.Message}");
             }
         }
 
@@ -1962,29 +1370,25 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
                 var fileInfo = vault.GetFileInfoAsync(filePath).Result;
                 if (fileInfo == null)
                 {
-                    SetLastError("File not found");
-                    return TITAN_VAULT_ERROR_VAULT_NOT_FOUND;
+                    return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "File not found");
                 }
 
                 if (fileSizePtr != IntPtr.Zero)
@@ -2003,13 +1407,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to get file info: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get file info: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to get file info: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get file info: {ex.Message}");
             }
         }
 
@@ -2029,15 +1431,13 @@ namespace UvfLib.Master.Exports
                 if (vaultHandle == IntPtr.Zero || sourcePathBytes == IntPtr.Zero || sourcePathLength <= 0 ||
                     destinationPathBytes == IntPtr.Zero || destinationPathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var sourcePath = GetUtf8String(sourcePathBytes, sourcePathLength);
@@ -2045,8 +1445,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(sourcePath) || string.IsNullOrEmpty(destinationPath))
                 {
-                    SetLastError("Failed to decode paths");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode paths");
                 }
 
                 vault.MoveAsync(sourcePath, destinationPath, true).Wait(); // overwrite = true
@@ -2054,90 +1453,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to move entry: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to move entry: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to move entry: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Get list of users in UVF vault.
-        /// Returns number of users found, or negative error code.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_get_vault_users")]
-        public static unsafe int GetVaultUsers(
-            IntPtr vaultPathBytes,
-            int vaultPathLength,
-            IntPtr adminPasswordBytes,
-            int adminPasswordLength,
-            IntPtr usersBuffer,
-            IntPtr maxUsers)
-        {
-            try
-            {
-                if (vaultPathBytes == IntPtr.Zero || vaultPathLength <= 0 ||
-                    adminPasswordBytes == IntPtr.Zero || adminPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String(vaultPathBytes, vaultPathLength);
-                var adminPasswordChars = GetPasswordChars(adminPasswordBytes, adminPasswordLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || adminPasswordChars == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    var users = VaultManager.GetVaultUsersAsync(vaultPath, adminPasswordChars).Result
-                        .Select(user => user.UserId ?? user.KeyId)
-                        .Prepend(AdminUserId)
-                        .ToArray();
-                    int maxUsersCount = Marshal.ReadInt32(maxUsers);
-                    int actualCount = Math.Min(users.Length, maxUsersCount);
-
-                    // Write user IDs to buffer as null-terminated UTF-8 strings
-                    IntPtr* userPtrs = (IntPtr*)usersBuffer;
-                    for (int i = 0; i < actualCount; i++)
-                    {
-                        userPtrs[i] = AllocateUtf8String(users[i]);
-                    }
-
-                    return actualCount;
-                }
-                finally
-                {
-                    if (adminPasswordChars != null)
-                        Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to get vault users: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to get vault users: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to move entry: {ex.Message}");
             }
         }
 
@@ -2154,21 +1474,21 @@ namespace UvfLib.Master.Exports
             {
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                     return IntPtr.Zero;
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                     return IntPtr.Zero;
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
                 if (string.IsNullOrEmpty(filePath))
                 {
-                    SetLastError("Failed to decode file path");
+                    Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                     return IntPtr.Zero;
                 }
 
@@ -2177,12 +1497,12 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to read text file: {ex.InnerException.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read text file: {ex.InnerException.Message}");
                 return IntPtr.Zero;
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to read text file: {ex.Message}");
+                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read text file: {ex.Message}");
                 return IntPtr.Zero;
             }
         }
@@ -2203,15 +1523,13 @@ namespace UvfLib.Master.Exports
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0 ||
                     textBytes == IntPtr.Zero || textLength < 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
@@ -2219,8 +1537,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(filePath) || text == null)
                 {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                 }
 
                 vault.WriteAllTextAsync(filePath, text).Wait();
@@ -2228,13 +1545,11 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to write text file: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write text file: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to write text file: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write text file: {ex.Message}");
             }
         }
 
@@ -2254,15 +1569,13 @@ namespace UvfLib.Master.Exports
                 if (vaultHandle == IntPtr.Zero || filePathBytes == IntPtr.Zero || filePathLength <= 0 ||
                     textBytes == IntPtr.Zero || textLength < 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vault = GetVault(vaultHandle);
                 if (vault == null)
                 {
-                    SetLastError("Invalid vault handle");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid vault handle");
                 }
 
                 var filePath = GetUtf8String(filePathBytes, filePathLength);
@@ -2270,8 +1583,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(filePath) || text == null)
                 {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                 }
 
                 vault.AppendAllTextAsync(filePath, text).Wait();
@@ -2279,230 +1591,17 @@ namespace UvfLib.Master.Exports
             }
             catch (AggregateException ex) when (ex.InnerException != null)
             {
-                SetLastError($"Failed to append text file: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to append text file: {ex.InnerException.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to append text file: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to append text file: {ex.Message}");
             }
         }
 
         #endregion
 
         #region Advanced Vault Operations
-
-        /// <summary>
-        /// Change UVF admin password.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_change_uvf_admin_password")]
-        public static unsafe int ChangeUvfAdminPassword(
-            byte* vaultPathBytes,
-            int vaultPathLength,
-            byte* oldPasswordBytes,
-            int oldPasswordLength,
-            byte* newPasswordBytes,
-            int newPasswordLength)
-        {
-            try
-            {
-                if (vaultPathBytes == null || vaultPathLength <= 0 ||
-                    oldPasswordBytes == null || oldPasswordLength <= 0 ||
-                    newPasswordBytes == null || newPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String((IntPtr)vaultPathBytes, vaultPathLength);
-                var oldPasswordChars = GetPasswordChars((IntPtr)oldPasswordBytes, oldPasswordLength);
-                var newPasswordChars = GetPasswordChars((IntPtr)newPasswordBytes, newPasswordLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || oldPasswordChars == null || newPasswordChars == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.ChangeUvfAdminPasswordAsync(vaultPath, oldPasswordChars, newPasswordChars).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    if (oldPasswordChars != null)
-                        Array.Clear(oldPasswordChars, 0, oldPasswordChars.Length);
-                    if (newPasswordChars != null)
-                        Array.Clear(newPasswordChars, 0, newPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid old password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to change admin password: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid old password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to change admin password: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Change UVF user password.
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_change_uvf_user_password")]
-        public static unsafe int ChangeUvfUserPassword(
-            IntPtr vaultPathBytes,
-            int vaultPathLength,
-            IntPtr adminPasswordBytes,
-            int adminPasswordLength,
-            IntPtr userIdBytes,
-            int userIdLength,
-            IntPtr newUserPasswordBytes,
-            int newUserPasswordLength)
-        {
-            try
-            {
-                if (vaultPathBytes == IntPtr.Zero || vaultPathLength <= 0 ||
-                    adminPasswordBytes == IntPtr.Zero || adminPasswordLength <= 0 ||
-                    userIdBytes == IntPtr.Zero || userIdLength <= 0 ||
-                    newUserPasswordBytes == IntPtr.Zero || newUserPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String(vaultPathBytes, vaultPathLength);
-                var adminPasswordChars = GetPasswordChars(adminPasswordBytes, adminPasswordLength);
-                var userId = GetUtf8String(userIdBytes, userIdLength);
-                var newUserPasswordChars = GetPasswordChars(newUserPasswordBytes, newUserPasswordLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || adminPasswordChars == null ||
-                    string.IsNullOrEmpty(userId) || newUserPasswordChars == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.ChangeUvfUserPasswordAsync(vaultPath, adminPasswordChars, userId, newUserPasswordChars).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    if (adminPasswordChars != null)
-                        Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
-                    if (newUserPasswordChars != null)
-                        Array.Clear(newUserPasswordChars, 0, newUserPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to change user password: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to change user password: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
-
-        /// <summary>
-        /// Rotate vault keys (regenerate encryption keys).
-        /// </summary>
-        [UnmanagedCallersOnly(EntryPoint = "titan_vault_rotate_keys")]
-        public static unsafe int RotateVaultKeys(
-            IntPtr vaultPathBytes,
-            int vaultPathLength,
-            IntPtr adminPasswordBytes,
-            int adminPasswordLength,
-            int vaultFormat)
-        {
-            try
-            {
-                if (vaultPathBytes == IntPtr.Zero || vaultPathLength <= 0 ||
-                    adminPasswordBytes == IntPtr.Zero || adminPasswordLength <= 0)
-                {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                var vaultPath = GetUtf8String(vaultPathBytes, vaultPathLength);
-                var adminPasswordChars = GetPasswordChars(adminPasswordBytes, adminPasswordLength);
-
-                if (string.IsNullOrEmpty(vaultPath) || adminPasswordChars == null)
-                {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
-                }
-
-                try
-                {
-                    VaultManager.RotateVaultKeysAsync(vaultPath, adminPasswordChars).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                finally
-                {
-                    if (adminPasswordChars != null)
-                        Array.Clear(adminPasswordChars, 0, adminPasswordChars.Length);
-                }
-            }
-            catch (AggregateException ex) when (ex.InnerException is InvalidCredentialException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (AggregateException ex) when (ex.InnerException is NotImplementedException)
-            {
-                SetLastError("Key rotation not implemented for this vault type");
-                return TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                SetLastError($"Failed to rotate keys: {ex.InnerException.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                SetLastError("Invalid admin password");
-                return TITAN_VAULT_ERROR_INVALID_PASSWORD;
-            }
-            catch (NotImplementedException)
-            {
-                SetLastError("Key rotation not implemented for this vault type");
-                return TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT;
-            }
-            catch (Exception ex)
-            {
-                SetLastError($"Failed to rotate keys: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
-            }
-        }
 
         /// <summary>
         /// Backup vault files to specified directory.
@@ -2520,8 +1619,7 @@ namespace UvfLib.Master.Exports
                 if (vaultPathBytes == IntPtr.Zero || vaultPathLength <= 0 ||
                     backupPathBytes == IntPtr.Zero || backupPathLength <= 0)
                 {
-                    SetLastError("Invalid parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
 
                 var vaultPath = GetUtf8String(vaultPathBytes, vaultPathLength);
@@ -2529,8 +1627,7 @@ namespace UvfLib.Master.Exports
 
                 if (string.IsNullOrEmpty(vaultPath) || string.IsNullOrEmpty(backupPath))
                 {
-                    SetLastError("Failed to decode parameters");
-                    return TITAN_VAULT_ERROR_INVALID_PARAMETER;
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                 }
 
                 try
@@ -2540,44 +1637,36 @@ namespace UvfLib.Master.Exports
                 }
                 catch (AggregateException ex) when (ex.InnerException is DirectoryNotFoundException)
                 {
-                    SetLastError("Vault directory not found");
-                    return TITAN_VAULT_ERROR_VAULT_NOT_FOUND;
+                    return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Vault directory not found");
                 }
                 catch (AggregateException ex) when (ex.InnerException is FileNotFoundException)
                 {
-                    SetLastError("Required vault files not found");
-                    return TITAN_VAULT_ERROR_VAULT_NOT_FOUND;
+                    return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Required vault files not found");
                 }
                 catch (AggregateException ex) when (ex.InnerException is IOException)
                 {
-                    SetLastError($"I/O error during backup: {ex.InnerException.Message}");
-                    return TITAN_VAULT_ERROR_ACCESS_DENIED;
+                    return Fail(TITAN_VAULT_ERROR_ACCESS_DENIED, $"I/O error during backup: {ex.InnerException.Message}");
                 }
                 catch (AggregateException ex) when (ex.InnerException != null)
                 {
-                    SetLastError($"Failed to backup vault files: {ex.InnerException.Message}");
-                    return TITAN_VAULT_ERROR_INTERNAL;
+                    return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to backup vault files: {ex.InnerException.Message}");
                 }
             }
             catch (DirectoryNotFoundException)
             {
-                SetLastError("Vault directory not found");
-                return TITAN_VAULT_ERROR_VAULT_NOT_FOUND;
+                return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Vault directory not found");
             }
             catch (FileNotFoundException)
             {
-                SetLastError("Required vault files not found");
-                return TITAN_VAULT_ERROR_VAULT_NOT_FOUND;
+                return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Required vault files not found");
             }
             catch (IOException ex)
             {
-                SetLastError($"I/O error during backup: {ex.Message}");
-                return TITAN_VAULT_ERROR_ACCESS_DENIED;
+                return Fail(TITAN_VAULT_ERROR_ACCESS_DENIED, $"I/O error during backup: {ex.Message}");
             }
             catch (Exception ex)
             {
-                SetLastError($"Failed to backup vault files: {ex.Message}");
-                return TITAN_VAULT_ERROR_INTERNAL;
+                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to backup vault files: {ex.Message}");
             }
         }
 
@@ -2643,18 +1732,5 @@ namespace UvfLib.Master.Exports
 
         #endregion
 
-        #region KDF Parameters
-
-        private static KeyDerivationParameters ConvertKdfParameters(int kdfMethod, int kdfIterations)
-        {
-            return kdfMethod switch
-            {
-                TITAN_VAULT_KDF_SCRYPT => KeyDerivationParameters.Scrypt(),
-                TITAN_VAULT_KDF_PBKDF2 => KeyDerivationParameters.Pbkdf2(kdfIterations > 0 ? kdfIterations : 210000),
-                _ => KeyDerivationParameters.Pbkdf2(kdfIterations > 0 ? kdfIterations : 210000) // Default to PBKDF2 (OWASP 2023)
-            };
-        }
-
-        #endregion
     }
 } 

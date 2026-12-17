@@ -12,4 +12,14 @@ namespace UvfLib.Core.Jwe;
 /// applications: the JWK thumbprint (RFC 7638) with SHA-256 as 43 characters of base64url. Null for passwords, and for
 /// public keys that are malformed or of another type.
 /// </param>
-public sealed record VaultRecipient(string KeyId, string? UserId, VaultRecipientKind Kind, string? Fingerprint);
+public sealed record VaultRecipient(string KeyId, string? UserId, VaultRecipientKind Kind, string? Fingerprint)
+{
+    /// <summary>
+    /// The <see cref="Fingerprint"/> that a user with this public key has, computed from the user's own key, for comparing
+    /// it with the one in the list of users.
+    /// </summary>
+    /// <param name="subjectPublicKeyInfo">The public key on P-384 in DER, as <c>VaultManager.GenerateUserKeyPair</c> returns it.</param>
+    /// <returns>64 lowercase hexadecimal digits.</returns>
+    /// <exception cref="ArgumentException">This is no public key on P-384.</exception>
+    public static string FingerprintOf(byte[] subjectPublicKeyInfo) => Recipients.PublicKeyFingerprint.OfPublicKeyInfo(subjectPublicKeyInfo);
+}

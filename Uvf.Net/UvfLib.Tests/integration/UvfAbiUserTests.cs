@@ -1,0 +1,156 @@
+using System;
+using System.Linq;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Master;
+using static UvfLib.Master.Exports.TitanVaultExports;
+
+namespace UvfLib.Tests.integration
+{
+    /// <summary>Users, passwords and fingerprints of a UVF vault through the C ABI.</summary>
+    [TestClass]
+    public class UvfAbiUserTests : AbiVaultFolder
+    {
+        private const string Alice = "alice";
+        private const string AlicePassword = "alice-password";
+
+        [TestMethod]
+        public void AddUser_ReturnedDigests_OpenTheVaultForTheUser()
+        {
+            byte[] pins = PinsOfNewVault();
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword);
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code);
+            IntPtr alice = AbiCalls.LoadUvfVault(VaultPath, AlicePassword, Alice, newPins);
+            Assert.AreNotEqual(IntPtr.Zero, alice, AbiCalls.LastErrorCode().ToString());
+            CollectionAssert.AreEqual(newPins, AbiCalls.DigestsOf(alice));
+            AbiCalls.CloseVault(alice);
+        }
+
+        [TestMethod]
+        public void RemoveUser_AddsASeedAndLocksTheUserOut()
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.RemoveUser, pins, VaultPath, AdminPassword, Alice);
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code);
+            Assert.AreEqual(AbiCalls.CountOf(pins) + 1, AbiCalls.CountOf(newPins));
+            Assert.AreEqual(IntPtr.Zero, AbiCalls.LoadUvfVault(VaultPath, AlicePassword, Alice, newPins));
+            Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PASSWORD, AbiCalls.LastErrorCode());
+        }
+
+        [TestMethod]
+        public void Edit_NoDigestsWanted_Succeeds()
+        {
+            PinsOfNewVault();
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, NoDigests(AbiEdits.RotateKeys, VaultPath, AdminPassword));
+        }
+
+        [TestMethod]
+        public void RotateKeys_WrongPassword_ReturnsInvalidPassword()
+        {
+            byte[] pins = PinsOfNewVault();
+
+            (int code, byte[]? digests) = AbiCalls.Edit(AbiEdits.RotateKeys, pins, VaultPath, "wrong password");
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PASSWORD, code);
+            Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PASSWORD, AbiCalls.LastErrorCode());
+            Assert.IsNull(digests);
+        }
+
+        [TestMethod]
+        public void ChangeUvfAdminPassword_KeepsUsers()
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.ChangeAdminPassword, pins, VaultPath, AdminPassword, "new admin password");
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code);
+            CollectionAssert.AreEqual(new[] { "admin", Alice }, AbiQueries.GetVaultUsers(VaultPath, "new admin password", newPins).Users);
+        }
+
+        [TestMethod]
+        public void ReplaceCompromisedUvfAdminPassword_RemovesPasswordUsersAndKeepsKeyUsers()
+        {
+            byte[] pins = PinsOfNewVault();
+            (byte[] publicKey, _) = VaultManager.GenerateUserKeyPair("key password".ToCharArray());
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            pins = AbiCalls.Edit(AbiEdits.AddUserByPublicKey, pins, new[]
+            {
+                AbiCalls.Utf8(VaultPath)!, AbiCalls.Utf8(AdminPassword)!, AbiCalls.Utf8("bob")!, publicKey,
+            }).Digests!;
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.ReplaceCompromisedAdminPassword, pins, VaultPath, AdminPassword, "new admin password");
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code);
+            CollectionAssert.AreEqual(new[] { "admin", "bob" }, AbiQueries.GetVaultUsers(VaultPath, "new admin password", newPins).Users);
+            Assert.AreEqual(IntPtr.Zero, AbiCalls.LoadUvfVault(VaultPath, AlicePassword, Alice, newPins));
+        }
+
+        [TestMethod]
+        public void ChangeUvfUserPassword_NewPasswordOpens()
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.ChangeUserPassword, pins, VaultPath, AdminPassword, Alice, "alice new");
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code);
+            IntPtr alice = AbiCalls.LoadUvfVault(VaultPath, "alice new", Alice, newPins);
+            Assert.AreNotEqual(IntPtr.Zero, alice);
+            AbiCalls.CloseVault(alice);
+        }
+
+        [TestMethod]
+        public void GetVaultUsers_PublicKeyUser_HasTheFingerprintOfItsKey()
+        {
+            byte[] pins = PinsOfNewVault();
+            (byte[] publicKey, _) = VaultManager.GenerateUserKeyPair("key password".ToCharArray());
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            pins = AbiCalls.Edit(AbiEdits.AddUserByPublicKey, pins, new[]
+            {
+                AbiCalls.Utf8(VaultPath)!, AbiCalls.Utf8(AdminPassword)!, AbiCalls.Utf8("bob")!, publicKey,
+            }).Digests!;
+
+            (int count, string?[] users, string?[] fingerprints) = AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins);
+
+            Assert.AreEqual(3, count);
+            CollectionAssert.AreEqual(new[] { "admin", Alice, "bob" }, users);
+            string? expected = AbiQueries.PublicKeyFingerprint(publicKey);
+            Assert.AreEqual(64, expected?.Length);
+            CollectionAssert.AreEqual(new[] { null, null, expected }, fingerprints);
+        }
+
+        [TestMethod]
+        public void GetVaultUsers_OlderFileWithPins_ReturnsRolledBack()
+        {
+            byte[] pins = PinsOfNewVault();
+            byte[] older = System.IO.File.ReadAllBytes(VaultFile);
+            pins = AbiCalls.Edit(AbiEdits.RotateKeys, pins, VaultPath, AdminPassword).Digests!;
+            System.IO.File.WriteAllBytes(VaultFile, older);
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_VAULT_ROLLED_BACK, AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins).Count);
+        }
+
+        [TestMethod]
+        public void GetPublicKeyFingerprint_NotAKey_ReturnsNullWithInvalidParameter()
+        {
+            Assert.IsNull(AbiQueries.PublicKeyFingerprint(Enumerable.Repeat((byte)7, 40).ToArray()));
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PARAMETER, AbiCalls.LastErrorCode());
+        }
+
+        private static unsafe int NoDigests(AbiCalls.EditFunction function, params string[] texts)
+        {
+            byte[][] arguments = texts.Select(text => AbiCalls.Utf8(text)!).ToArray();
+            fixed (byte* a = arguments[0], b = arguments[1])
+            {
+                return function(new[] { a, b }, new[] { arguments[0].Length, arguments[1].Length }, null, 0, null, null);
+            }
+        }
+    }
+}

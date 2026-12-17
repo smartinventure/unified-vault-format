@@ -43,7 +43,10 @@ namespace UvfLib.Master
             text.Append("- With it you can open the vault again and choose a new password if you forget the password").Append(LineBreak);
             text.Append("  or if the vault's key file (vault.uvf or masterkey.cryptomator) is damaged or deleted.").Append(LineBreak);
             text.Append("- Anyone who has this key can read the files in the vault. Do not store it next to the vault.").Append(LineBreak);
-            text.Append("- If the vault's key is rotated, create a new recovery key; this one does not cover newer files.").Append(LineBreak);
+            text.Append("- UVF vault (vault.uvf): every password change, user removal, key rotation or recovery adds a new").Append(LineBreak);
+            text.Append("  key for the files created from then on, and this recovery key does not contain it. Create a new").Append(LineBreak);
+            text.Append("  recovery key after each of these changes and destroy the old one.").Append(LineBreak);
+            text.Append("- Recovery keys of UVF vaults created with this software before version 2.0 cannot be used.").Append(LineBreak);
             text.Append("- The key of a Cryptomator vault also works in Cryptomator's \"Recover vault\".").Append(LineBreak).Append(LineBreak);
 
             for (int i = 0; i < words.Length; i++)

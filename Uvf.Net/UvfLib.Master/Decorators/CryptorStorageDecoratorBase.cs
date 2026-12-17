@@ -433,6 +433,16 @@ namespace UvfLib.Master.Decorators
         // Directory operations - format specific
         public abstract Task CreateDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default);
         public abstract Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Deletes a directory only if it is empty, like rmdir. Entries that a listing leaves out count as content, and so
+        /// does a file that is being created in it at the same moment.
+        /// </summary>
+        /// <exception cref="UvfLib.Core.Api.DirectoryNotEmptyException">It is not empty. Nothing was deleted.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such directory.</exception>
+        /// <exception cref="ArgumentException">The path is the root.</exception>
+        /// <exception cref="IOException">It can't be checked, or the storage failed.</exception>
+        public abstract Task DeleteEmptyDirectoryAsync(string path, CancellationToken cancellationToken = default);
         public abstract Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default);
 
         // File operations - format specific
@@ -849,13 +859,13 @@ namespace UvfLib.Master.Decorators
 
             if (await DirectoryExistsAsync(destination, cancellationToken).ConfigureAwait(false))
             {
-                await DeleteEmptyDirectoryAsync(destination, cancellationToken).ConfigureAwait(false);
+                await DeleteEmptyMoveDestinationAsync(destination, cancellationToken).ConfigureAwait(false);
             }
         }
 
         /// <summary>Removes a directory that a moved one replaces, if it is empty.</summary>
         /// <exception cref="IOException">It is not empty.</exception>
-        private protected virtual async Task DeleteEmptyDirectoryAsync(string directoryPath, CancellationToken cancellationToken)
+        private protected virtual async Task DeleteEmptyMoveDestinationAsync(string directoryPath, CancellationToken cancellationToken)
         {
             await EnsureEmptyAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             await DeleteDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);

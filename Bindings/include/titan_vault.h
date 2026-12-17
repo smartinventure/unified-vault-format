@@ -18,18 +18,46 @@
  *   - Functions returning int: 0 (TITAN_VAULT_SUCCESS) means success; a negative
  *     value is an error code. Some functions (file_exists, directory_exists,
  *     list_directory, get_vault_users, stream_read, stream_write) return a
- *     non-negative count/flag on success instead. Call
- *     titan_vault_get_last_error() for a human-readable message after a failure.
+ *     non-negative count/flag on success instead.
+ *   - After ANY failure, titan_vault_get_last_error_code() gives the code and
+ *     titan_vault_get_last_error() a human-readable message. Both are kept per
+ *     calling thread (like errno): read them on the thread that made the call,
+ *     before its next call. Calls that succeed don't reset them. This is the
+ *     only way to get the code of a call that returns a handle or a string.
  *   - Functions returning char*: the result is a heap-allocated, NUL-terminated
- *     UTF-8 string owned by the caller. Free it with titan_vault_free_string().
- *     The same applies to every per-entry string produced by
- *     titan_vault_list_directory() and titan_vault_get_vault_users() (each
- *     element of the char* array must be freed individually).
+ *     UTF-8 string owned by the caller. Free it with titan_vault_free_string(),
+ *     which overwrites it first (recovery keys are secrets). The same applies to
+ *     every per-entry string produced by titan_vault_list_directory() and
+ *     titan_vault_get_vault_users() (each element must be freed individually).
  *   - Functions returning TitanVaultHandle: NULL indicates failure. A vault
  *     handle is released with titan_vault_close_vault(); a stream handle with
  *     titan_vault_close_stream().
  *   - Pointer parameters named "*_size" / "*_buffer_size" are in/out: on input
  *     they hold the caller's buffer capacity; on output the required size.
+ *
+ * Seed pins (UVF): a vault.uvf that somebody replaced with an older copy would
+ * bring back removed users and old passwords. To notice that, store the vault's
+ * SEED DIGESTS (32 bytes each, not secret) OUTSIDE the vault, where nobody with
+ * access to the vault's storage can change them, after every load and every
+ * change, and pass them as "seed pins" the next time:
+ *   - every function that opens vault.uvf takes
+ *       const unsigned char* seed_pins, int seed_pin_count
+ *     (seed_pin_count digests of 32 bytes back to back; NULL/0 = none, e.g. the
+ *     first time). A file that lacks a pinned seed is refused with
+ *     TITAN_VAULT_ERROR_VAULT_ROLLED_BACK.
+ *   - after a load, titan_vault_get_seed_digests() gives the digests to store.
+ *   - every function that changes vault.uvf hands them back in
+ *       unsigned char** new_seed_digests, int* new_seed_digest_count
+ *     (allocated by the library, free with titan_vault_free_buffer(); pass NULL
+ *     for both if not wanted; set to NULL/0 when the call fails).
+ *   Without pins, a rolled-back vault.uvf is not detected.
+ *
+ * Waiting and threads: calls are synchronous. A call on a file can wait until
+ * another handle of the SAME file has finished its current read, write or
+ * flush. Therefore code that runs while a library call is in progress (e.g. a
+ * storage callback) must not itself wait for a call on the same file. In a .NET
+ * host, a synchronous call made from a task that runs on a TaskScheduler with a
+ * single thread can hang. The C ABI has no cancellation.
  * =============================================================================
  */
 
@@ -50,7 +78,34 @@ extern "C" {
 #define TITAN_VAULT_ERROR_VAULT_CORRUPTED     -5
 #define TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER -6
 #define TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT  -7
+/* vault.uvf lacks a pinned seed: somebody put an older version back, or forged
+ * one. Do not use the vault; restore the latest vault.uvf. */
+#define TITAN_VAULT_ERROR_VAULT_ROLLED_BACK   -8
+/* Another program saved vault.uvf while this call was changing it. Nothing was
+ * written. Load the vault again and repeat the change. */
+#define TITAN_VAULT_ERROR_VAULT_FILE_CHANGED  -9
+/* vault.uvf is missing and files of interrupted saves (vault.uvf.<32 hex>.tmp)
+ * are left, of which none can be chosen automatically. Nothing was changed. The
+ * administrator renames the current one (normally the newest) to vault.uvf;
+ * the message names the files. */
+#define TITAN_VAULT_ERROR_VAULT_FILE_MISSING  -10
+/* The recovery key is older than the vault: a file or a pinned seed needs a
+ * seed it lacks (a key rotation, user removal or password change happened
+ * after it was created). Nothing was written. Use the newer recovery key. */
+#define TITAN_VAULT_ERROR_RECOVERY_KEY_OUTDATED -11
+/* titan_vault_delete_empty_directory: the directory has content, also counting
+ * entries that a listing hides, or a file is being created in it. Nothing was
+ * deleted. */
+#define TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY -12
+/* The recovery key is incomplete, contains a wrong word, has a pre-2.0 format,
+ * or belongs to another vault. */
+#define TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY -13
 #define TITAN_VAULT_ERROR_INTERNAL            -100
+
+/* Name shortening threshold (name_shortening_threshold argument of
+ * titan_vault_create_uvf_vault). Other allowed values: 46 and above. */
+#define TITAN_VAULT_NAME_SHORTENING_RECOMMENDED 0  /* the spec's recommended 220 */
+#define TITAN_VAULT_NAME_SHORTENING_OFF        -1
 
 /* Vault format constants (return value of titan_vault_detect_vault_format) */
 #define TITAN_VAULT_FORMAT_CRYPTOMATOR         0
@@ -97,10 +152,20 @@ char* titan_vault_get_version(void);
 char* titan_vault_get_last_error(void);
 
 /**
- * Detect the vault format at the specified path.
+ * Get the code of the last call on the calling thread that failed (a negative
+ * TITAN_VAULT_ERROR_* value). Valid right after a failure; calls that succeed
+ * don't reset it. Use it after a function that returned NULL.
+ */
+int titan_vault_get_last_error_code(void);
+
+/**
+ * Detect the vault format at the specified path. A folder with only files of
+ * interrupted saves of vault.uvf (vault.uvf.<32 hex>.tmp) is a UVF vault:
+ * loading it completes the save, or fails with VAULT_FILE_MISSING.
  * @param vault_path_bytes  UTF-8 vault path (input).
  * @param vault_path_length Length of the vault path in bytes.
- * @return A TITAN_VAULT_FORMAT_* constant, or a negative error code.
+ * @return A TITAN_VAULT_FORMAT_* constant, or a negative error code
+ *         (TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no vault).
  */
 int titan_vault_detect_vault_format(
     const unsigned char* vault_path_bytes,
@@ -143,14 +208,20 @@ int titan_vault_change_cryptomator_password(
     int new_password_length);
 
 /* =============================================================================
- * UVF Vault Operations & User Management
+ * UVF Vaults (Unified Vault Format spec v2 draft; spec v1 vaults are read too)
  * ========================================================================== */
 
 /**
- * Create a new UVF vault.
- * @param encrypt_filenames 1 to encrypt filenames, 0 to keep them plain.
- * @param kdf_method        A TITAN_VAULT_KDF_* constant.
- * @param kdf_iterations    PBKDF2 iteration count (ignored for Scrypt).
+ * Create a new UVF vault (spec version 2) with only the administrator.
+ * Load it afterwards and store its seed digests (titan_vault_get_seed_digests).
+ * @param name_shortening_threshold 0 (TITAN_VAULT_NAME_SHORTENING_RECOMMENDED)
+ *        for the recommended 220 bytes, -1 (TITAN_VAULT_NAME_SHORTENING_OFF) for
+ *        no shortening, otherwise at least 46. Anything else, including the
+ *        "1" that TitanVault < 2.0 took as encrypt_filenames, gives
+ *        TITAN_VAULT_ERROR_INVALID_PARAMETER.
+ * @param kdf_method     A TITAN_VAULT_KDF_* constant for the admin password.
+ * @param kdf_iterations PBKDF2 iteration count, 210000..1000000; 0 = 210000.
+ *                       Ignored for scrypt (N = 2^15, r = 8, p = 1).
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_create_uvf_vault(
@@ -158,15 +229,19 @@ int titan_vault_create_uvf_vault(
     int vault_path_length,
     const unsigned char* admin_password_bytes,
     int admin_password_length,
-    int encrypt_filenames,
+    int name_shortening_threshold,
     int kdf_method,
     int kdf_iterations);
 
 /**
- * Load an existing UVF vault using a user password.
- * @param user_id_bytes  UTF-8 user ID (optional; pass NULL to auto-detect).
- * @param user_id_length Length of the user ID in bytes (0 if user_id_bytes is NULL).
- * @return Vault handle (close with titan_vault_close_vault) or NULL on error.
+ * Load an existing UVF vault with the password of the admin or of a user.
+ * @param user_id_bytes  UTF-8 user ID the password probably belongs to ("admin"
+ *                       for the administrator); tried first. NULL tries the
+ *                       admin first.
+ * @param seed_pins      Stored seed digests, 32 bytes each; NULL/0 = none.
+ * @return Vault handle (close with titan_vault_close_vault) or NULL. Then
+ *         titan_vault_get_last_error_code() gives INVALID_PASSWORD,
+ *         VAULT_ROLLED_BACK, VAULT_FILE_MISSING, VAULT_CORRUPTED, ...
  */
 TitanVaultHandle titan_vault_load_uvf_vault(
     const unsigned char* vault_path_bytes,
@@ -174,10 +249,53 @@ TitanVaultHandle titan_vault_load_uvf_vault(
     const unsigned char* user_password_bytes,
     int user_password_length,
     const unsigned char* user_id_bytes,
-    int user_id_length);
+    int user_id_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count);
 
 /**
- * Add a password-based user to a UVF vault (requires the admin password).
+ * Load a UVF vault with a user's private key, as titan_vault_generate_user_keypair
+ * wrote it. A wrong key password gives INVALID_PASSWORD.
+ * @return Vault handle or NULL, as titan_vault_load_uvf_vault.
+ */
+TitanVaultHandle titan_vault_load_uvf_vault_with_key(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* encrypted_private_key_bytes,
+    int encrypted_private_key_length,
+    const unsigned char* key_password_bytes,
+    int key_password_length,
+    const unsigned char* user_id_bytes,
+    int user_id_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count);
+
+/**
+ * Copy the seed digests of an open UVF vault (32 bytes each) to store as pins.
+ * @param buffer Caller buffer of (*count * 32) bytes; NULL to query the count.
+ * @param count  In/out: capacity in digests; on return the number of digests.
+ * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER with the
+ *         count needed; TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT for a Cryptomator
+ *         vault; or another negative error code.
+ */
+int titan_vault_get_seed_digests(
+    TitanVaultHandle vault_handle,
+    unsigned char* buffer,
+    int* count);
+
+/* =============================================================================
+ * UVF Users and Passwords (operate on the vault PATH; requires the admin
+ * password). Every function here opens vault.uvf with the seed pins, replaces
+ * it, and hands back the digests to pin from then on (see "Seed pins" above).
+ * A vault that is loaded at the same time must be loaded again afterwards.
+ * Other errors: TITAN_VAULT_ERROR_INVALID_PASSWORD, VAULT_ROLLED_BACK,
+ * VAULT_FILE_CHANGED (another program saved meanwhile; repeat the change).
+ * ========================================================================== */
+
+/**
+ * Let a user open the vault with a password. The user is a standard PBES2
+ * recipient (210000 iterations), so the password also works in other UVF
+ * applications that allow that many iterations.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_add_user(
@@ -188,10 +306,16 @@ int titan_vault_add_user(
     const unsigned char* new_user_id_bytes,
     int new_user_id_length,
     const unsigned char* new_user_password_bytes,
-    int new_user_password_length);
+    int new_user_password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
 
 /**
- * Remove a user from a UVF vault (requires the admin password).
+ * Remove a user and add a seed, which the vault uses for new files from then
+ * on. Files that existed before stay readable for somebody who kept a copy of
+ * the old vault.uvf.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_remove_user(
@@ -200,17 +324,120 @@ int titan_vault_remove_user(
     const unsigned char* admin_password_bytes,
     int admin_password_length,
     const unsigned char* user_id_to_remove_bytes,
-    int user_id_to_remove_length);
+    int user_id_to_remove_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
+
+/**
+ * Give a password user a new password, and add a seed.
+ * @return TITAN_VAULT_SUCCESS or a negative error code.
+ */
+int titan_vault_change_uvf_user_password(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* admin_password_bytes,
+    int admin_password_length,
+    const unsigned char* user_id_bytes,
+    int user_id_length,
+    const unsigned char* new_user_password_bytes,
+    int new_user_password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
+
+/**
+ * Change the admin password (routine change) and add a seed. All users keep
+ * their access. If somebody else may know the old admin password, use
+ * titan_vault_replace_compromised_uvf_admin_password instead.
+ * @return TITAN_VAULT_SUCCESS or a negative error code.
+ */
+int titan_vault_change_uvf_admin_password(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* old_password_bytes,
+    int old_password_length,
+    const unsigned char* new_password_bytes,
+    int new_password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
+
+/**
+ * Change an admin password that somebody else may know: add a seed and REMOVE
+ * ALL PASSWORD USERS. Whoever had the old admin password could have copied the
+ * keys derived from their passwords; they have to be added again with new
+ * passwords. Users with key pairs stay. Same parameters as
+ * titan_vault_change_uvf_admin_password.
+ * @return TITAN_VAULT_SUCCESS or a negative error code.
+ */
+int titan_vault_replace_compromised_uvf_admin_password(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* old_password_bytes,
+    int old_password_length,
+    const unsigned char* new_password_bytes,
+    int new_password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
+
+/**
+ * Rotate the vault key: add a seed, which the vault uses for new files from
+ * then on, and re-wrap a fresh key for everybody. Existing files and the names
+ * in existing directories keep their old keys.
+ * @return TITAN_VAULT_SUCCESS or a negative error code.
+ */
+int titan_vault_rotate_keys(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* admin_password_bytes,
+    int admin_password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
+
+/**
+ * List who can open the vault: "admin" first, then every other recipient by
+ * user ID (or by key ID for one another application added). Check this list
+ * before every change: any user can write vault.uvf and add entries.
+ *
+ * Fills users_buffer (and, if not NULL, fingerprints_buffer at the same index)
+ * with up to (*max_users) heap-allocated strings; free each with
+ * titan_vault_free_string(). A fingerprint identifies a user's public key (64
+ * lowercase hex digits, SHA-256 of the DER SubjectPublicKeyInfo; or a 43-char
+ * JWK thumbprint for a foreign key); it is NULL for the admin and password
+ * users. Compare it with titan_vault_public_key_fingerprint() of the key the
+ * user really has.
+ * @param password_bytes Password of the admin or of any user.
+ * @param max_users      In: array capacity. The number written is returned.
+ * @return Number of users written (>= 0), or a negative error code.
+ */
+int titan_vault_get_vault_users(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* password_bytes,
+    int password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    char** users_buffer,
+    char** fingerprints_buffer,
+    int* max_users);
 
 /* =============================================================================
- * UVF Public-Key (Asymmetric) Multi-User Membership
+ * UVF Public-Key (Asymmetric) Users
  * ========================================================================== */
 
 /**
  * Generate a user key pair (P-384) for public-key vault membership.
  *
  * Writes the public key (SubjectPublicKeyInfo) into public_key_buffer and the
- * password-encrypted PKCS#8 private key into private_key_buffer.
+ * password-wrapped private key into private_key_buffer.
  *
  * @param public_key_buffer        Caller-allocated output buffer (may be NULL to query size).
  * @param public_key_buffer_size   In/out: input capacity, output required size (bytes).
@@ -228,9 +455,9 @@ int titan_vault_generate_user_keypair(
     int* private_key_buffer_size);
 
 /**
- * Grant a user access to a UVF vault by their public key (SubjectPublicKeyInfo).
- * The admin password unwraps and re-wraps the vault key; the user's password is
- * not required.
+ * Grant a user access by their public key (SubjectPublicKeyInfo); the user's
+ * password is not needed. Compare the key's fingerprint with the user first.
+ * Seed pins and digests as in the section above.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_add_user_by_public_key(
@@ -241,35 +468,66 @@ int titan_vault_add_user_by_public_key(
     const unsigned char* user_id_bytes,
     int user_id_length,
     const unsigned char* public_key_bytes,
+    int public_key_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count,
+    unsigned char** new_seed_digests,
+    int* new_seed_digest_count);
+
+/**
+ * The fingerprint of a P-384 public key (SubjectPublicKeyInfo), as
+ * titan_vault_get_vault_users shows it: 64 lowercase hex digits.
+ * @return Heap-allocated string (free with titan_vault_free_string), or NULL
+ *         with TITAN_VAULT_ERROR_INVALID_PARAMETER if it is no such key.
+ */
+char* titan_vault_public_key_fingerprint(
+    const unsigned char* public_key_bytes,
     int public_key_length);
 
-/**
- * Load a UVF vault using a user's password-encrypted (PKCS#8) private key.
- * @param user_id_bytes  UTF-8 user ID (optional; pass NULL to auto-detect).
- * @param user_id_length Length of the user ID in bytes (0 if user_id_bytes is NULL).
- * @return Vault handle (close with titan_vault_close_vault) or NULL on error.
- */
-TitanVaultHandle titan_vault_load_uvf_vault_with_key(
-    const unsigned char* vault_path_bytes,
-    int vault_path_length,
-    const unsigned char* encrypted_private_key_bytes,
-    int encrypted_private_key_length,
-    const unsigned char* key_password_bytes,
-    int key_password_length,
-    const unsigned char* user_id_bytes,
-    int user_id_length);
+/* =============================================================================
+ * Recovery Keys (operate on the vault PATH)
+ * ========================================================================== */
 
 /**
- * Rotate the vault key for a public-key membership: add a new seed and re-wrap
- * the fresh key to admin and every public-key member, without any member's
- * password. Fails if non-admin password recipients exist.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * Create the recovery key of the vault in a folder (UVF or Cryptomator): words
+ * separated by single spaces. Anyone with it can read the vault. Every password
+ * change, user removal, key rotation and recovery makes a printed UVF key
+ * outdated: create a new one after each. Keys of TitanVault < 2.0 can't be read.
+ * @param password_bytes Password of the admin or of any user.
+ * @param seed_pins      Used for a UVF vault; NULL/0 = none.
+ * @return Heap-allocated string (free with titan_vault_free_string, which
+ *         overwrites it), or NULL (see titan_vault_get_last_error_code).
  */
-int titan_vault_rotate_keys_pubkey(
+char* titan_vault_create_recovery_key(
     const unsigned char* vault_path_bytes,
     int vault_path_length,
-    const unsigned char* admin_password_bytes,
-    int admin_password_length);
+    const unsigned char* password_bytes,
+    int password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count);
+
+/**
+ * Give a UVF vault a new admin password from its recovery key, also when
+ * vault.uvf is missing or damaged. Only the administrator remains; other users
+ * must be added again. Nobody may use the vault meanwhile. An existing
+ * vault.uvf is kept as vault.uvf.<UTC time>.<32 hex>.bak; the old passwords
+ * still open such copies, so delete them once the vault works.
+ * @return The NEW recovery key (the old one is outdated now: show the new one
+ *         to the user), heap-allocated, free with titan_vault_free_string; or
+ *         NULL: TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY (typo, old format, other
+ *         vault), RECOVERY_KEY_OUTDATED (nothing written), VAULT_FILE_CHANGED
+ *         (repeat), or another code. Load the vault afterwards and store its
+ *         seed digests.
+ */
+char* titan_vault_recover_uvf_vault(
+    const unsigned char* vault_path_bytes,
+    int vault_path_length,
+    const unsigned char* recovery_key_bytes,
+    int recovery_key_length,
+    const unsigned char* new_password_bytes,
+    int new_password_length,
+    const unsigned char* seed_pins,
+    int seed_pin_count);
 
 /* =============================================================================
  * File Operations
@@ -383,10 +641,26 @@ int titan_vault_directory_exists(
     int directory_path_length);
 
 /**
- * Delete a directory from the vault.
+ * Delete a directory from the vault WITH EVERYTHING BELOW IT (like rm -r).
+ * For rmdir semantics use titan_vault_delete_empty_directory.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_delete_directory(
+    TitanVaultHandle vault_handle,
+    const unsigned char* directory_path_bytes,
+    int directory_path_length);
+
+/**
+ * Delete a directory only if it is empty (like rmdir), in UVF and Cryptomator
+ * vaults. Entries that a listing hides (sidecars, conflict copies, rejected
+ * names) count as content, and so does a file that is being created in it at
+ * the same moment; don't decide emptiness from titan_vault_list_directory.
+ * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY (nothing
+ *         deleted); TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no such
+ *         directory; TITAN_VAULT_ERROR_INVALID_PARAMETER for the root; or
+ *         another negative error code.
+ */
+int titan_vault_delete_empty_directory(
     TitanVaultHandle vault_handle,
     const unsigned char* directory_path_bytes,
     int directory_path_length);
@@ -566,10 +840,19 @@ int titan_vault_close_vault(TitanVaultHandle vault_handle);
 
 /**
  * Free a string previously returned by TitanVault (get_version, get_last_error,
- * read_all_text, or any per-entry string from list_directory / get_vault_users).
+ * read_all_text, the recovery key functions, public_key_fingerprint, or any
+ * per-entry string from list_directory / get_vault_users). The string is
+ * overwritten before it is freed.
  * @param string_ptr String pointer to free (NULL is a no-op).
  */
 void titan_vault_free_string(char* string_ptr);
+
+/**
+ * Free a byte buffer that TitanVault allocated (the new_seed_digests of the
+ * functions that change vault.uvf).
+ * @param buffer Buffer to free (NULL is a no-op).
+ */
+void titan_vault_free_buffer(unsigned char* buffer);
 
 /**
  * Securely zero a memory buffer (e.g. one holding a password or key).
@@ -584,66 +867,9 @@ void titan_vault_secure_zero_memory(unsigned char* buffer, int size);
  * ========================================================================== */
 
 /**
- * Get the list of users in a UVF vault (requires the admin password).
- *
- * On success, fills users_buffer with up to (*max_users) heap-allocated,
- * NUL-terminated UTF-8 user-ID strings. The caller allocates users_buffer as an
- * array of at least (*max_users) char* slots and must free each returned element
- * with titan_vault_free_string().
- *
- * @param users_buffer Caller-allocated array of char* (output).
- * @param max_users    In/out pointer: input is the array capacity; the number of
- *                      users actually written is the function's return value.
- * @return Number of users written (>= 0), or a negative error code.
- */
-int titan_vault_get_vault_users(
-    const unsigned char* vault_path_bytes,
-    int vault_path_length,
-    const unsigned char* admin_password_bytes,
-    int admin_password_length,
-    char** users_buffer,
-    int* max_users);
-
-/**
- * Change the UVF admin password.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
- */
-int titan_vault_change_uvf_admin_password(
-    const unsigned char* vault_path_bytes,
-    int vault_path_length,
-    const unsigned char* old_password_bytes,
-    int old_password_length,
-    const unsigned char* new_password_bytes,
-    int new_password_length);
-
-/**
- * Change a UVF user's password (requires the admin password).
- * @return TITAN_VAULT_SUCCESS or a negative error code.
- */
-int titan_vault_change_uvf_user_password(
-    const unsigned char* vault_path_bytes,
-    int vault_path_length,
-    const unsigned char* admin_password_bytes,
-    int admin_password_length,
-    const unsigned char* user_id_bytes,
-    int user_id_length,
-    const unsigned char* new_user_password_bytes,
-    int new_user_password_length);
-
-/**
- * Rotate the vault encryption keys (requires the admin password).
- * @param vault_format A TITAN_VAULT_FORMAT_* constant indicating the vault type.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
- */
-int titan_vault_rotate_keys(
-    const unsigned char* vault_path_bytes,
-    int vault_path_length,
-    const unsigned char* admin_password_bytes,
-    int admin_password_length,
-    int vault_format);
-
-/**
- * Back up the vault files to a target directory.
+ * Back up the vault files to a target directory: masterkey.cryptomator and
+ * vault.cryptomator, or vault.uvf together with any files of interrupted saves
+ * of it (vault.uvf.<32 hex>.tmp), one of which can be the latest version.
  * @param overwrite_existing 1 to overwrite existing files, 0 to keep them.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */

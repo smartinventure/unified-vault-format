@@ -5,6 +5,8 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- The C ABI tests call the exports through unmanaged function pointers, as native code does. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Program.cs has the entry point: tests start this assembly again as a child process. -->
     <GenerateProgramFile>false</GenerateProgramFile>
     <!--

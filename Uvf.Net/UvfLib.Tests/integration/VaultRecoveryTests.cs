@@ -193,6 +193,16 @@ namespace UvfLib.Tests.integration
             Assert.AreEqual(recoveryKey, typedBack.ToWords());
         }
 
+        [TestMethod]
+        public void RecoveryKeyDocument_Create_SaysWhichChangesOutdateTheKey()
+        {
+            string document = RecoveryKeyDocument.Create("Photos", "word", new DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero));
+
+            StringAssert.Contains(document, "password change, user removal, key rotation or recovery");
+            StringAssert.Contains(document, "before version 2.0");
+            Assert.IsFalse(document.Contains("does not cover newer files"), document);
+        }
+
         private static async Task<MemoryStorage> CreateMemoryStorageAsync()
         {
             var storage = new MemoryStorage();

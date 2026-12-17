@@ -19,7 +19,7 @@
     <RepositoryUrl>https://github.com/smartinventure/unified-vault-format</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/smartinventure/unified-vault-format</PackageProjectUrl>
-    <Version>1.0.12</Version>
+    <Version>2.0.0</Version>
   </PropertyGroup>
   
   <!-- Release-only AOT Configuration -->
@@ -69,12 +69,16 @@
     <Message Text="📂 Setting up distribution directory: $(DistPath)" Importance="high" />
     <MakeDir Directories="$(DistPath)" />
     
+    <!-- The native library is TitanVault.dll on Windows, TitanVault.so on Linux, TitanVault.dylib on macOS. -->
     <ItemGroup>
-      <FilesToCopy Include="$(PublishDir)TitanVault.dll" />
+      <FilesToCopy Include="$(PublishDir)TitanVault.dll" Condition="Exists('$(PublishDir)TitanVault.dll')" />
+      <FilesToCopy Include="$(PublishDir)TitanVault.so" Condition="Exists('$(PublishDir)TitanVault.so')" />
+      <FilesToCopy Include="$(PublishDir)TitanVault.dylib" Condition="Exists('$(PublishDir)TitanVault.dylib')" />
       <FilesToCopy Include="$(PublishDir)TitanVault.pdb" Condition="Exists('$(PublishDir)TitanVault.pdb')" />
     </ItemGroup>
     
-    <Copy SourceFiles="@(FilesToCopy)" DestinationFolder="$(DistPath)" />
+    <Error Condition="'@(FilesToCopy)' == ''" Text="The AOT publish produced no TitanVault native library in $(PublishDir)." />
+    <Copy SourceFiles="@(FilesToCopy)" DestinationFolder="$(DistPath)" SkipUnchangedFiles="true" />
     <Message Text="✅ Copied TitanVault native library to $(DistPath)" Importance="high" />
     <Message Text="🎯 DemoApp is now ready to use the native AOT library!" Importance="high" />
   </Target>

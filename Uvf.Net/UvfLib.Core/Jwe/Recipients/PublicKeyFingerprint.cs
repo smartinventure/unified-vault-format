@@ -36,12 +36,32 @@ internal static class PublicKeyFingerprint
             : TryCreateThumbprint(members);
     }
 
+    /// <summary>The fingerprint of a P-384 public key in DER, the same that <see cref="TryCreate"/> gives for its JWK.</summary>
+    /// <exception cref="ArgumentException">This is no public key on P-384.</exception>
+    public static string OfPublicKeyInfo(byte[] subjectPublicKeyInfo)
+    {
+        ArgumentNullException.ThrowIfNull(subjectPublicKeyInfo);
+        try
+        {
+            using ECDiffieHellman imported = EcdhKeyMaterial.ImportPublicKey(subjectPublicKeyInfo);
+            using ECDiffieHellman key = P384Jwk.FromKey(imported).ToPublicKey();
+            return Hash(key);
+        }
+        catch (CryptographicException)
+        {
+            throw new ArgumentException("The public key is not a valid SubjectPublicKeyInfo.", nameof(subjectPublicKeyInfo));
+        }
+    }
+
+    private static string Hash(ECDiffieHellman key)
+        => Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+
     private static string? TryHashPublicKeyInfo(JsonObject jwk)
     {
         try
         {
             using ECDiffieHellman key = P384Jwk.Parse(jwk).ToPublicKey();
-            return Convert.ToHexString(SHA256.HashData(key.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+            return Hash(key);
         }
         catch (InvalidVaultFileException)
         {
