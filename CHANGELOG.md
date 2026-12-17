@@ -200,7 +200,8 @@ Other ABI behavior:
   failed move or deletion leaves it unclear whether the file is still there (the storage did not answer, or a failed
   move may have taken it along), the handle keeps writing until the vault does something at that path again (a
   deletion, a move from or to it, a new file there, or any other open), or deletes or moves a folder above it; from then
-  on it is taken for gone.
+  on it is taken for gone. A move that may not replace its destination and fails leaves a handle open on the
+  destination as it is: the destination was never replaced, even if it came into being just before the move.
   On a `MemoryStorage` its writes stay in its own copy; as such a handle copies its content to whatever file has the
   path it was opened with when it is closed, the vault closes a handle whose file was deleted, replaced or moved only
   while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle

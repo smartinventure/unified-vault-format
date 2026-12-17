@@ -36,10 +36,18 @@ namespace UvfLib.Master.Decorators
         /// unclear, the open file is detached: its handles keep its length, but never share it with another file. It is not
         /// known to be gone, so its handles keep writing.
         /// </summary>
-        public async Task FollowAsync(string source, string destination, ReplacedFile? replaced)
+        /// <param name="source">What was to be moved.</param>
+        /// <param name="destination">Where to.</param>
+        /// <param name="replaced">The headers of an open destination, see <see cref="LookAtAsync"/>.</param>
+        /// <param name="overwrite">
+        /// Whether the move could replace the destination. If not, the destination is as it was: it may have come into
+        /// being just before the move, which is why the move failed.
+        /// </param>
+        public async Task FollowAsync(string source, string destination, ReplacedFile? replaced, bool overwrite)
         {
             IReadOnlyList<string> sources = openFiles.PathsAtOrBelow(source);
-            foreach (string path in openFiles.PathsAtOrBelow(destination).Except(sources))
+            IEnumerable<string> destinations = overwrite ? openFiles.PathsAtOrBelow(destination).Except(sources) : [];
+            foreach (string path in destinations)
             {
                 // A file that is there can be the old one or a copy of the source, which only the header tells.
                 if (replaced == null || !await HasHeaderAsync(path, replaced.OwnHeader).ConfigureAwait(false))

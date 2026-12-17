@@ -121,7 +121,7 @@ namespace UvfLib.Master.Decorators
             }
             catch
             {
-                await _failedMoves.FollowAsync(source, destination, replaced).ConfigureAwait(false);
+                await _failedMoves.FollowAsync(source, destination, replaced, overwrite).ConfigureAwait(false);
                 throw;
             }
 
