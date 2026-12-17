@@ -75,6 +75,30 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(new[] { $"/{CryptomatorTree.LongName}=0102030405" }, await vault.TreeAsync());
         }
 
+        /// <summary>
+        /// SSH.NET's errors are no <see cref="IOException"/>: a connection that drops while a name.c9s is read fails the
+        /// listing all the same, and never hides the entry.
+        /// </summary>
+        [TestMethod]
+        [DynamicData(nameof(Kinds))]
+        public async Task Listing_ConnectionDropsOnTheNameFileOfALongName_Throws(EnumStorageType type)
+        {
+            await using CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);
+            await vault.WriteLongAsync("/" + CryptomatorTree.LongName);
+
+            vault.Recorder.BeforeCall = name =>
+            {
+                if (name == nameof(IStorage.ReadAsync))
+                {
+                    throw new Renci.SshNet.Common.SshConnectionException("dropped");
+                }
+            };
+            await Assert.ThrowsExceptionAsync<Renci.SshNet.Common.SshConnectionException>(() => vault.Manager.ListDirectoryAsync("/"));
+            vault.StopFailing();
+
+            CollectionAssert.AreEqual(new[] { $"/{CryptomatorTree.LongName}=0102030405" }, await vault.TreeAsync());
+        }
+
         [TestMethod]
         [DynamicData(nameof(Kinds))]
         public async Task Directory_WhoseContentDirectoryIsMissing_IsLeftOutOfTheListing(EnumStorageType type)

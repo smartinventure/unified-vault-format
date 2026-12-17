@@ -129,15 +129,7 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         private async Task<bool> CanBeEnteredAsync(string dirFile, CancellationToken cancellationToken)
         {
-            DirectoryMetadata? metadata;
-            try
-            {
-                metadata = await _inspector.TryReadDirectoryIdAsync(dirFile, cancellationToken).ConfigureAwait(false);
-            }
-            catch (ArgumentException)
-            {
-                metadata = null; // not an ID
-            }
+            DirectoryMetadata? metadata = await _inspector.TryReadDirectoryIdAsync(dirFile, cancellationToken).ConfigureAwait(false);
 
             if (metadata is null || !await _underlyingStorage.DirectoryExistsAsync(_inspector.ContentPathOf(metadata), cancellationToken).ConfigureAwait(false))
             {
@@ -178,8 +170,9 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// The cleartext name of a .c9s folder; null if its name.c9s is missing, empty or does not decrypt. A storage error
-        /// while it is read is thrown, as for a .c9r folder: it says nothing about the entry.
+        /// The cleartext name of a .c9s folder; null if its name.c9s is missing, empty or does not decrypt. Anything else
+        /// that goes wrong, such as a storage error of any type (SSH.NET's are no <see cref="IOException"/>), is thrown, as
+        /// for a .c9r folder: it says nothing about the entry.
         /// </summary>
         private async Task<string?> TryReadShortenedNameAsync(
             string content, string storedName, DirectoryMetadata metadata, CancellationToken cancellationToken)
@@ -189,7 +182,7 @@ namespace UvfLib.Master.Decorators
                 string longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
                 return await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is FileNotFoundException || ex is not (IOException or OperationCanceledException))
+            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or CryptoException or ArgumentException or FormatException)
             {
                 _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
                 return null;

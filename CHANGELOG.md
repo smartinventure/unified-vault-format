@@ -212,9 +212,10 @@ Other ABI behavior:
   too, and the ID is read as ASCII. Cryptomator writes a bare UUID, which both read alike. Before, path resolution read
   one of any size and the deletion one of up to 4096 bytes. As in Cryptomator, the listing leaves out a directory that
   cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied. A
-  storage error while an entry with a long name is looked at, also while its `name.c9s` is read, fails the listing, as
-  for a short name, instead of hiding the entry. cryptofs skips such an entry on an I/O error; a missing, empty or
-  undecryptable `name.c9s` is still skipped, as there.
+  storage error of any type (also SSH.NET's, which are no `IOException`) while an entry with a long name is looked at,
+  also while its `name.c9s` is read, fails the listing, as for a short name, instead of hiding the entry. Only a
+  `name.c9s` that is missing, empty or does not decrypt makes the listing skip the entry. cryptofs skips such an entry
+  on any I/O error as well.
 - Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
   `dirid.c9r` names the deleted directory; one that names another directory (as a link that cannot be recognized
   shows it) stays.
