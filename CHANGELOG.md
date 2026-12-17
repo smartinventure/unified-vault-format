@@ -159,7 +159,7 @@ Other ABI behavior:
 - Cryptomator: listing and moving directories work on storages that list a file by its whole path (`MemoryStorage`).
 - Cryptomator: `FileExistsAsync` and `DirectoryExistsAsync` throw an `IOException` when the storage fails, as they do
   for UVF vaults, instead of answering false. "No" means that there is no such entry, or that a directory on the way is
-  missing or damaged.
+  missing or damaged. An `ArgumentException` of the storage is an error too, no longer an answer "no".
 - Cryptomator: a directory with a long name (a `.c9s` folder) inside another directory gets its `name.c9s` in its own
   folder, as Cryptomator writes it. Before, the file went to a stray folder inside the parent's folder, so Cryptomator
   did not show the directory, and on storages that do not create missing folders (`MemoryStorage`) creating it failed.

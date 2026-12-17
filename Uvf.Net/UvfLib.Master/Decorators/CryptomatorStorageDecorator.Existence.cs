@@ -55,14 +55,7 @@ namespace UvfLib.Master.Decorators
                 return null;
             }
 
-            try
-            {
-                return await _inspector.TryReadDirectoryIdAsync(Path.Combine(reference, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
-            }
-            catch (ArgumentException)
-            {
-                return null; // not an ID
-            }
+            return await _inspector.TryReadDirectoryIdAsync(Path.Combine(reference, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -75,7 +68,7 @@ namespace UvfLib.Master.Decorators
             {
                 return await check(CryptomatorPath.Normalize(virtualPath)).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is InvalidNameException or DirectoryNotFoundException or InvalidDataException or ArgumentException)
+            catch (Exception ex) when (ex is InvalidNameException or DirectoryNotFoundException or InvalidDataException)
             {
                 return false;
             }

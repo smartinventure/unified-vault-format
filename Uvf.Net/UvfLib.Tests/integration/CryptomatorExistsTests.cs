@@ -47,6 +47,49 @@ namespace UvfLib.Tests.integration
             Assert.AreEqual(expected, await CheckAsync(vault, check, path));
         }
 
+        /// <summary>A storage may throw an <see cref="ArgumentException"/>; that is an error too, never an answer.</summary>
+        [DataTestMethod]
+        [DynamicData(nameof(Cases), DynamicDataSourceType.Method)]
+        public async Task Exists_StorageThrowsArgumentException_Throws(EnumStorageType type, string check, string path)
+        {
+            await using CryptomatorTestVault vault = await CreateAsync(type);
+            vault.Recorder.BeforeCall = name =>
+            {
+                if (name == nameof(IStorage.ReadAsync))
+                {
+                    throw new ArgumentException("storage error");
+                }
+            };
+
+            Exception? thrown = null;
+            try
+            {
+                await CheckAsync(vault, check, path);
+            }
+            catch (Exception ex)
+            {
+                thrown = ex;
+            }
+
+            Assert.IsNotNull(thrown, "the check must not answer");
+        }
+
+        /// <summary>A dir.c9r that holds no usable ID makes a directory that cannot be entered, as before.</summary>
+        [DataTestMethod]
+        [DynamicData(nameof(CryptomatorTestVault.Kinds), typeof(CryptomatorTestVault))]
+        public async Task DirectoryExists_DirFileWithoutAnId_AnswersNo(EnumStorageType type)
+        {
+            await using CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);
+            (string folder, _) = await vault.CreateDirectoryFoldersAsync("/a");
+            foreach (string content in new[] { "   ", "\0\0", "not a uuid at all" })
+            {
+                await UvfLib.Master.Common.StorageFileContent.WriteAsync(vault.Stored, folder + "/dir.c9r", System.Text.Encoding.UTF8.GetBytes(content));
+
+                Assert.IsFalse(await vault.Storage.DirectoryExistsAsync("/a"), content);
+                Assert.IsFalse(await vault.Storage.FileExistsAsync("/a/f"), content);
+            }
+        }
+
         [DataTestMethod]
         [DynamicData(nameof(CryptomatorTestVault.Kinds), typeof(CryptomatorTestVault))]
         public async Task Exists_NothingThere_AnswersNo(EnumStorageType type)
