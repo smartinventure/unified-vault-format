@@ -26,6 +26,9 @@ namespace UvfLib.Master.Decorators
     {
         private readonly CryptomatorPathTranslator _cryptomatorTranslator;
         private readonly Microsoft.Extensions.Logging.ILogger? _logger;
+        private readonly StorageLinks _links;
+        private readonly CryptomatorEntryInspector _inspector;
+        private readonly CryptomatorDirectoryRemover _remover;
 
         public CryptomatorStorageDecorator(
             IStorage underlyingStorage,
@@ -42,6 +45,10 @@ namespace UvfLib.Master.Decorators
             
             _cryptomatorTranslator = new CryptomatorPathTranslator(vault, underlyingStorage, _vaultBasePath);
             _logger = logger;
+            _links = new StorageLinks(underlyingStorage, _vaultBasePath);
+            _inspector = new CryptomatorEntryInspector(underlyingStorage, vault, _vaultBasePath);
+            var planner = new CryptomatorDeletionPlanner(underlyingStorage, _links, _inspector, logger);
+            _remover = new CryptomatorDirectoryRemover(underlyingStorage, _links, _inspector, planner, _structure, logger);
         }
 
         /// <inheritdoc/>
@@ -65,254 +72,13 @@ namespace UvfLib.Master.Decorators
             {
                 directoryPath = CryptomatorPath.Normalize(directoryPath);
                 using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+                await ClearLeftoverAtAsync(directoryPath, cancellationToken).ConfigureAwait(false);
                 await _cryptomatorTranslator.CreateDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 throw new IOException($"Failed to create directory '{directoryPath}': {ex.Message}", ex);
             }
-        }
-
-        /// <summary>
-        /// Deletes Cryptomator directory structure:
-        /// 1. Delete all files in content directory
-        /// 2. Delete content directory  
-        /// 3. Delete dir.c9r file
-        /// 4. Delete reference directory
-        /// </summary>
-        public override async Task DeleteDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
-        {
-            await CallerContext.LeaveAsync();
-
-            try
-            {
-                directoryPath = CryptomatorPath.Normalize(directoryPath);
-                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-                (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
-
-                // Everything in the content folder is deleted at once, so nobody may be creating a file there.
-                using IDisposable closed = _structure.Gates.CloseToRemove(content);
-                await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "Error deleting Cryptomator directory: {DirectoryPath}", directoryPath);
-                throw new IOException($"Failed to delete directory '{directoryPath}': {ex.Message}", ex);
-            }
-        }
-
-        /// <inheritdoc/>
-        private protected override async Task DeleteEmptyMoveDestinationAsync(string directoryPath, CancellationToken cancellationToken)
-        {
-            (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
-            using IDisposable closed = _structure.Gates.CloseToRemove(content);
-            // The raw content folder, not the listing: the folder is deleted with everything in it, so a file that the
-            // listing hides (a name it cannot decrypt, a conflict copy, a stray file) must stop the move.
-            if (!await IsContentEmptyAsync(content, cancellationToken).ConfigureAwait(false))
-            {
-                throw new IOException($"Destination directory is not empty, also counting entries that a listing leaves out: {directoryPath}");
-            }
-
-            await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Reads directory contents and returns decrypted file/directory names.
-        /// This method translates virtual vault paths to storage paths and decrypts the contents.
-        /// </summary>
-        public override async Task<IEnumerable<FileObject>> ReadDirAsync(string virtualPath, bool readOnly = true, CancellationToken cancellationToken = default)
-        {
-            try
-            {
-                virtualPath = CryptomatorPath.Normalize(virtualPath);
-                // Translate virtual path to storage path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
-                
-                // For directories, we need to read from the content directory, not the reference directory
-                // The pathResult.StoragePath for directories points to the reference directory
-                // But we need to read the actual content from the content directory
-                string contentDirectoryPath;
-                UvfLib.Core.Api.DirectoryMetadata directoryMetadata;
-                
-                if (virtualPath == PathNormalizer.VirtualRoot)
-                {
-                    // Root directory - use the root content directory directly
-                    contentDirectoryPath = pathResult.ContentDirectoryPath;
-                    directoryMetadata = _vault.GetRootDirectoryMetadata();
-                }
-                else
-                {
-                    // For subdirectories, we need to load the directory metadata from dir.c9r
-                    // and then get the actual content directory
-                    string referenceDirectory = pathResult.StoragePath;
-                    directoryMetadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(referenceDirectory, cancellationToken).ConfigureAwait(false);
-                    
-                    // Get the actual content directory where files are stored
-                    string vaultDirPath = _vault.GetDirectoryPath(directoryMetadata);
-                    string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
-                    contentDirectoryPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                }
-
-                // Check if the content directory exists
-                if (!await _underlyingStorage.DirectoryExistsAsync(contentDirectoryPath, cancellationToken).ConfigureAwait(false))
-                {
-                    throw new DirectoryNotFoundException($"Content directory not found: {contentDirectoryPath}");
-                }
-
-                // Read the encrypted directory contents using IStorage
-                var encryptedItems = await _underlyingStorage.ReadDirAsync(contentDirectoryPath, readOnly, cancellationToken).ConfigureAwait(false);
-                
-                var fileObjects = new List<FileObject>();
-
-                // Process each encrypted item
-                foreach (var encryptedItem in encryptedItems)
-                {
-                    // MemoryStorage lists a file that it created by its whole path.
-                    string storedName = Path.GetFileName(encryptedItem.Filename);
-
-                    // Skip metadata files
-                    if (IsMetadataFile(storedName))
-                    {
-                        continue;
-                    }
-
-                    // For Cryptomator V8, process .c9r files/directories and .c9s shortened directories
-                    if (!storedName.EndsWith(".c9r") && 
-                        !storedName.EndsWith(".c9s"))
-                    {
-                        continue;
-                    }
-
-                    // Decrypt the filename based on filesystem type and extension
-                    string decryptedName;
-                    bool isDirectory = false;
-                    
-                    if (encryptedItem.IsDirectory && storedName.EndsWith(".c9s"))
-                    {
-                        // This is a shortened item - need to determine if it's a file or directory
-                        // by checking what's inside the .c9s directory
-                        try
-                        {
-                            string originalEncryptedFilename = await ReadOriginalFilenameFromShortenedDirectoryAsync(
-                                contentDirectoryPath, storedName, cancellationToken).ConfigureAwait(false);
-                            
-                            decryptedName = await DecryptShortenedFilenameAsync(
-                                storedName, originalEncryptedFilename, directoryMetadata, cancellationToken).ConfigureAwait(false);
-                            
-                            // Determine if this shortened item is a file or directory
-                            string shortenedDirPath = Path.Combine(contentDirectoryPath, storedName);
-                            string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
-                            string dirFilePath = Path.Combine(shortenedDirPath, "dir.c9r");
-                            
-                            if (await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken).ConfigureAwait(false))
-                            {
-                                // Contains contents.c9r -> it's a shortened file
-                                isDirectory = false;
-                            }
-                            else if (await _underlyingStorage.FileExistsAsync(dirFilePath, cancellationToken).ConfigureAwait(false))
-                            {
-                                // Contains dir.c9r -> it's a shortened directory
-                                isDirectory = true;
-                            }
-                            else
-                            {
-                                _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", storedName);
-                                continue; // Skip malformed shortened item
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
-                            continue; // Skip this item if we can't decrypt it
-                        }
-                    }
-                    else if (storedName.EndsWith(".c9r"))
-                    {
-                        // This is a regular encrypted item - decrypt normally
-                        decryptedName = _vault.DecryptFilename(storedName, directoryMetadata);
-                        isDirectory = encryptedItem.IsDirectory;
-                    }
-                    else
-                    {
-                        // Should not happen due to the filter above, but safety check
-                        continue;
-                    }
-                    
-                    string decryptedVirtualPath = CryptomatorPath.Combine(virtualPath, decryptedName);
-
-                    if (isDirectory)
-                    {
-                        // This is an encrypted subdirectory (reference directory or shortened directory)
-                        var dirObject = new FileObject(decryptedVirtualPath)
-                        {
-                            IsDirectory = true,
-                            Filename = decryptedName,
-                            RealPath = decryptedVirtualPath,
-                            VirtualPath = decryptedVirtualPath,
-                            Size = 0,
-                            CreationTime = encryptedItem.CreationTime,
-                            LastModified = encryptedItem.LastModified,
-                            LastAccessTime = encryptedItem.LastAccessTime,
-                            SC = this
-                        };
-                        
-                        fileObjects.Add(dirObject);
-                        
-                    }
-                    else
-                    {
-                        // This is an encrypted file (regular or shortened)
-                        long expectedDecryptedSize;
-                        
-                        if (storedName.EndsWith(".c9s"))
-                        {
-                            // For shortened files, get size from contents.c9r
-                            string shortenedDirPath = Path.Combine(contentDirectoryPath, storedName);
-                            string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
-                            var contentsFileInfo = await _underlyingStorage.GetFileInfoAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
-                            expectedDecryptedSize = _vault.CalculateExpectedDecryptedSize(contentsFileInfo.Size);
-                        }
-                        else
-                        {
-                            // Regular file
-                            expectedDecryptedSize = _vault.CalculateExpectedDecryptedSize(encryptedItem.Size);
-                        }
-                        
-                        var fileObject = new FileObject(decryptedVirtualPath)
-                        {
-                            IsDirectory = false,
-                            Filename = decryptedName,
-                            RealPath = decryptedVirtualPath,
-                            VirtualPath = decryptedVirtualPath,
-                            Size = expectedDecryptedSize, // Show decrypted size to user
-                            CreationTime = encryptedItem.CreationTime,
-                            LastModified = encryptedItem.LastModified,
-                            LastAccessTime = encryptedItem.LastAccessTime,
-                            SC = this
-                        };
-                        
-                        fileObjects.Add(fileObject);
-                        
-                    }
-
-                }
-
-
-                return fileObjects;
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "Failed to read directory: {VirtualPath}", virtualPath);
-                throw;
-            }
-        }
-
-        /// <summary>
-        /// Checks if a filename is a metadata file that should be skipped during directory enumeration.
-        /// </summary>
-        private bool IsMetadataFile(string filename)
-        {
-            return filename == "dirid.c9r" || filename == "dir.c9r" || filename == _vault.GetDirectoryMetadataFilename();
         }
 
         #endregion
@@ -517,6 +283,8 @@ namespace UvfLib.Master.Decorators
 
         private async Task MoveFileAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken)
         {
+            await ClearLeftoverForFileAsync(destinationFilePath, cancellationToken).ConfigureAwait(false);
+
             // Translate both paths to encrypted storage paths
             long removals = _structure.Gates.Removals;
             var sourcePathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(sourceFilePath).ConfigureAwait(false);
@@ -549,6 +317,7 @@ namespace UvfLib.Master.Decorators
                 return;
             }
 
+            await ClearLeftoverAtAsync(destinationDirectoryPath, cancellationToken).ConfigureAwait(false);
             await _cryptomatorTranslator.MoveDirectoryReferenceAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken).ConfigureAwait(false);
         }
 
@@ -582,6 +351,7 @@ namespace UvfLib.Master.Decorators
                 if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
                 {
                     // This is a shortened filename - create the proper directory structure
+                    await ClearLeftoverForFileAsync(virtualPath, cancellationToken).ConfigureAwait(false);
                     using IDisposable gate = await KeepParentAsync(virtualPath, physicalPath, removals, cancellationToken).ConfigureAwait(false);
                     return await CreateShortenedFileStreamAsync(virtualPath, physicalPath, pathResult, cancellationToken).ConfigureAwait(false);
                 }

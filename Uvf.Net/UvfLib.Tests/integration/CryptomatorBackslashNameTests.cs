@@ -29,7 +29,7 @@ namespace UvfLib.Tests.integration
         }
 
         [DataTestMethod]
-        [DataRow(EnumStorageType.Local)] // MemoryStorage: see CryptomatorDeletionTests
+        [DynamicData(nameof(Kinds))]
         public async Task DeleteDirectory_NameWithBackslash_LeavesTheOtherDirectory(EnumStorageType type)
         {
             await using CryptomatorTestVault vault = await CreateWithKeptFileAsync(type);
@@ -43,7 +43,7 @@ namespace UvfLib.Tests.integration
         }
 
         [DataTestMethod]
-        [DataRow(EnumStorageType.Local)] // MemoryStorage: see CryptomatorDeletionTests
+        [DynamicData(nameof(Kinds))]
         public async Task DeleteDirectory_ThroughTheManager_LeavesTheOtherDirectory(EnumStorageType type)
         {
             await using CryptomatorTestVault vault = await CreateWithKeptFileAsync(type);

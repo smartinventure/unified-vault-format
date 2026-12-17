@@ -83,22 +83,15 @@ namespace UvfLib.Tests.integration
             }
         }
 
-        public async Task<byte[]> ReadAsync(string path)
-        {
-            byte[] buffer = new byte[4096];
-            IntPtr handle = await Storage.OpenAsync(path, OpenFlags.ReadOnly);
-            GCHandle pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-            try
-            {
-                int read = await Storage.ReadAsync(path, handle, 0, buffer.Length, pin.AddrOfPinnedObject());
-                return buffer[..read];
-            }
-            finally
-            {
-                pin.Free();
-                await Storage.CloseAsync(path, handle);
-            }
-        }
+        /// <summary>Reads a file through a stream: a long name can't be opened through a handle (see <see cref="WriteLongAsync"/>).</summary>
+        public Task<byte[]> ReadAsync(string path) => Manager.ReadAllBytesAsync(path);
+
+        /// <summary>
+        /// Writes a file with a long name through a stream. Through a handle, a new file with a long name is stored as a
+        /// file &lt;hash&gt;.c9s instead of a folder with contents.c9r, which neither a listing nor Cryptomator shows; that
+        /// fault predates this helper and is not what these tests are about.
+        /// </summary>
+        public Task WriteLongAsync(string path, byte[]? data = null) => Manager.WriteAllBytesAsync(path, data ?? Content);
 
         /// <summary>
         /// Every entry below the path through the library: "/dir/", "/file=0102". Fails if the exists checks disagree with
@@ -142,6 +135,10 @@ namespace UvfLib.Tests.integration
             string content = added.Single(item => item.StartsWith("/d/", StringComparison.Ordinal) && item.EndsWith('/') && item.Count(c => c == '/') == 4);
             return (dirFile[..dirFile.LastIndexOf('/')], content.TrimEnd('/'));
         }
+
+        /// <summary>Copies a file of the storage, as a sync service may do.</summary>
+        public async Task CopyStoredFileAsync(string from, string to)
+            => await StorageFileContent.WriteAsync(Stored, to, await StorageFileContent.ReadAsync(Stored, from));
 
         /// <summary>Copies a folder of the storage with the files in it, as a sync service may do.</summary>
         public async Task CopyStoredFolderAsync(string from, string to)

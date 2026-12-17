@@ -327,6 +327,13 @@ namespace UvfLib.Master.PathTranslators
                 if (await _underlyingStorage.FileExistsAsync(Path.Combine(subDirReferenceDir, "dir.c9r"), cancellationToken).ConfigureAwait(false))
                 {
                     currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(subDirReferenceDir, cancellationToken).ConfigureAwait(false);
+
+                    // A directory whose content directory is missing (Cryptomator deletes that first) gets an empty one.
+                    if (!await _underlyingStorage.DirectoryExistsAsync(ContentDirOf(currentDirMetadata), cancellationToken).ConfigureAwait(false))
+                    {
+                        await CreateContentDirectoryAsync(currentDirMetadata, cancellationToken).ConfigureAwait(false);
+                    }
+
                     continue;
                 }
 
@@ -368,147 +375,93 @@ namespace UvfLib.Master.PathTranslators
                     Marshal.FreeHGlobal(dataPtr);
                 }
                 
-                // 5. Create actual content directory
-                string vaultDirPath = _vault.GetDirectoryPath(subDirMetadata);
-                // Use PathNormalizer for consistent path handling
-                string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
-                string actualContentPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken).ConfigureAwait(false);
-                
-                // 6. Create dirid.c9r in content directory (encrypted own UUID)
-                // CRITICAL: Root directory has empty dirid.c9r, subdirectories have their own UUID
-                string diridFilePath = Path.Combine(actualContentPath, "dirid.c9r");
-                
-                // Ensure parent directory exists using IStorage
-                string? diridParentDir = Path.GetDirectoryName(diridFilePath);
-                if (!string.IsNullOrEmpty(diridParentDir) && !await _underlyingStorage.DirectoryExistsAsync(diridParentDir, cancellationToken).ConfigureAwait(false))
-                {
-                    await _underlyingStorage.CreateDirectoryAsync(diridParentDir, cancellationToken).ConfigureAwait(false);
-                }
+                await CreateContentDirectoryAsync(subDirMetadata, cancellationToken).ConfigureAwait(false);
 
-                // Check if this is effectively a root directory
-                // Note: In our case, we're creating subdirectories under root, so they're never root
-                bool isRootDirectory = false; // This method only creates subdirectories
-
-                // Create dirid.c9r file using IStorage
-                string actualDirIdToEncrypt;
-                if (isRootDirectory)
-                {
-                    actualDirIdToEncrypt = ""; // Root directory ID is empty string for Cryptomator
-                }
-                else
-                {
-                    // For CryptomatorV8 subdirectories: dirid.c9r should contain raw UUID string (36 bytes)
-                    if (string.IsNullOrEmpty(subDirMetadata.DirId))
-                    {
-                        actualDirIdToEncrypt = "";
-                    }
-                    else
-                    {
-                        // Decode Base64 DirId to get raw UUID string
-                        byte[] dirIdDecodedBytes = Convert.FromBase64String(subDirMetadata.DirId);
-                        actualDirIdToEncrypt = System.Text.Encoding.ASCII.GetString(dirIdDecodedBytes);
-                    }
-                }
-
-                // Write dirid.c9r using IStorage - create encrypted file
-                byte[] dirIdBytes = System.Text.Encoding.ASCII.GetBytes(actualDirIdToEncrypt);
-                
-                // Create encrypted content in memory first
-                byte[] encryptedData;
-                using (var memoryStream = new MemoryStream())
-                {
-                    using (var encryptingStream = _vault.GetEncryptingStream(memoryStream))
-                    {
-                        await encryptingStream.WriteAsync(dirIdBytes, 0, dirIdBytes.Length, cancellationToken).ConfigureAwait(false);
-                        await encryptingStream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    encryptedData = memoryStream.ToArray();
-                }
-                
-                // Write the encrypted data to storage using OpenAsync
-                var diridHandle = await _underlyingStorage.OpenAsync(diridFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    // Write the encrypted data using Marshal to convert byte array to IntPtr
-                    IntPtr diridDataPtr = Marshal.AllocHGlobal(encryptedData.Length);
-                    try
-                    {
-                        Marshal.Copy(encryptedData, 0, diridDataPtr, encryptedData.Length);
-                        await _underlyingStorage.WriteAsync(diridFilePath, diridHandle, 0, encryptedData.Length, diridDataPtr, cancellationToken).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(diridDataPtr);
-                    }
-                }
-                finally
-                {
-                    await _underlyingStorage.CloseAsync(diridFilePath, diridHandle, cancellationToken).ConfigureAwait(false);
-                }
-                
                 // Move to the next level
                 currentDirMetadata = subDirMetadata;
             }
         }
 
-        /// <summary>
-        /// Deletes a directory in the Cryptomator V8 structure.
-        /// This deletes both the content directory (recursively) and the reference directory.
-        /// </summary>
-        public async Task DeleteDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken = default)
+        /// <summary>Creates the content directory of a directory with its dirid.c9r, the encrypted ID backup.</summary>
+        private async Task CreateContentDirectoryAsync(DirectoryMetadata subDirMetadata, CancellationToken cancellationToken)
         {
-            (string targetReferenceDir, string targetContentDir) = await FindDirectoryAsync(virtualDirPath, cancellationToken).ConfigureAwait(false);
-            await DeleteDirectoryAsync(virtualDirPath, targetReferenceDir, targetContentDir, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>The reference folder and the content folder of a directory other than the root.</summary>
-        internal async Task<(string Reference, string Content)> FindDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken)
-        {
-            // Normalize the virtual path
-            virtualDirPath = CryptomatorPath.Normalize(virtualDirPath);
+            // 5. Create actual content directory
+            string vaultDirPath = _vault.GetDirectoryPath(subDirMetadata);
+            // Use PathNormalizer for consistent path handling
+            string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
+            string actualContentPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
+            await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken).ConfigureAwait(false);
             
-            if (virtualDirPath == CryptomatorPath.Root)
+            // 6. Create dirid.c9r in content directory (encrypted own UUID)
+            // CRITICAL: Root directory has empty dirid.c9r, subdirectories have their own UUID
+            string diridFilePath = Path.Combine(actualContentPath, "dirid.c9r");
+            
+            // Ensure parent directory exists using IStorage
+            string? diridParentDir = Path.GetDirectoryName(diridFilePath);
+            if (!string.IsNullOrEmpty(diridParentDir) && !await _underlyingStorage.DirectoryExistsAsync(diridParentDir, cancellationToken).ConfigureAwait(false))
             {
-                throw new ArgumentException("Cannot delete root directory", nameof(virtualDirPath));
+                await _underlyingStorage.CreateDirectoryAsync(diridParentDir, cancellationToken).ConfigureAwait(false);
             }
 
-            // Resolve the reference folder the same way every other lookup does: a subdirectory's entry lives
-            // in its parent's CONTENT directory (and may be a shortened <hash>.c9s), not under the parent's
-            // reference folder.
-            string targetReferenceDir = (await TranslateToStoragePathAsync(virtualDirPath).ConfigureAwait(false)).StoragePath;
+            // Check if this is effectively a root directory
+            // Note: In our case, we're creating subdirectories under root, so they're never root
+            bool isRootDirectory = false; // This method only creates subdirectories
 
-            // Get the target directory's metadata to find its content directory
-            DirectoryMetadata targetDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(targetReferenceDir, cancellationToken).ConfigureAwait(false);
+            // Create dirid.c9r file using IStorage
+            string actualDirIdToEncrypt;
+            if (isRootDirectory)
+            {
+                actualDirIdToEncrypt = ""; // Root directory ID is empty string for Cryptomator
+            }
+            else
+            {
+                // For CryptomatorV8 subdirectories: dirid.c9r should contain raw UUID string (36 bytes)
+                if (string.IsNullOrEmpty(subDirMetadata.DirId))
+                {
+                    actualDirIdToEncrypt = "";
+                }
+                else
+                {
+                    // Decode Base64 DirId to get raw UUID string
+                    byte[] dirIdDecodedBytes = Convert.FromBase64String(subDirMetadata.DirId);
+                    actualDirIdToEncrypt = System.Text.Encoding.ASCII.GetString(dirIdDecodedBytes);
+                }
+            }
+
+            // Write dirid.c9r using IStorage - create encrypted file
+            byte[] dirIdBytes = System.Text.Encoding.ASCII.GetBytes(actualDirIdToEncrypt);
             
-            // Content directory path
-            string targetVaultDirPath = _vault.GetDirectoryPath(targetDirMetadata);
-            // Use PathNormalizer for consistent path handling
-            string normalizedTargetVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(targetVaultDirPath);
-            return (targetReferenceDir, PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedTargetVaultDirPath));
-        }
-
-        /// <summary>Deletes the folders that <see cref="FindDirectoryAsync"/> has found.</summary>
-        internal async Task DeleteDirectoryAsync(
-            string virtualDirPath, string targetReferenceDir, string targetContentDir, CancellationToken cancellationToken)
-        {
+            // Create encrypted content in memory first
+            byte[] encryptedData;
+            using (var memoryStream = new MemoryStream())
+            {
+                using (var encryptingStream = _vault.GetEncryptingStream(memoryStream))
+                {
+                    await encryptingStream.WriteAsync(dirIdBytes, 0, dirIdBytes.Length, cancellationToken).ConfigureAwait(false);
+                    await encryptingStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+                encryptedData = memoryStream.ToArray();
+            }
+            
+            // Write the encrypted data to storage using OpenAsync
+            var diridHandle = await _underlyingStorage.OpenAsync(diridFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
             try
             {
-                // Step 1: Delete content directory recursively (this contains all files and subdirectories)
-                if (await _underlyingStorage.DirectoryExistsAsync(targetContentDir, cancellationToken).ConfigureAwait(false))
+                // Write the encrypted data using Marshal to convert byte array to IntPtr
+                IntPtr diridDataPtr = Marshal.AllocHGlobal(encryptedData.Length);
+                try
                 {
-                    await _underlyingStorage.DeleteDirectoryAsync(targetContentDir, cancellationToken).ConfigureAwait(false);
+                    Marshal.Copy(encryptedData, 0, diridDataPtr, encryptedData.Length);
+                    await _underlyingStorage.WriteAsync(diridFilePath, diridHandle, 0, encryptedData.Length, diridDataPtr, cancellationToken).ConfigureAwait(false);
                 }
-
-                // Step 2: Delete reference directory (this contains dir.c9r file)
-                if (await _underlyingStorage.DirectoryExistsAsync(targetReferenceDir, cancellationToken).ConfigureAwait(false))
+                finally
                 {
-                    await _underlyingStorage.DeleteDirectoryAsync(targetReferenceDir, cancellationToken).ConfigureAwait(false);
+                    Marshal.FreeHGlobal(diridDataPtr);
                 }
             }
-            catch (Exception ex)
+            finally
             {
-                throw new IOException($"Failed to delete directory {virtualDirPath}: {ex.Message}", ex);
+                await _underlyingStorage.CloseAsync(diridFilePath, diridHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 

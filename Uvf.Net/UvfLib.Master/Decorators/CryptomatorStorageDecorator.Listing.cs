@@ -1,0 +1,164 @@
+using Microsoft.Extensions.Logging;
+using StorageLib.Abstractions;
+using UvfLib.Core.Api;
+using UvfLib.Master.Abstractions;
+using UvfLib.Master.Common;
+
+namespace UvfLib.Master.Decorators
+{
+    public partial class CryptomatorStorageDecorator
+    {
+        /// <summary>
+        /// Reads directory contents and returns decrypted file/directory names. A folder with an encrypted name is listed
+        /// only if it holds a dir.c9r or a symlink.c9r: one without is what an interrupted deletion leaves, or no entry of
+        /// Cryptomator's at all.
+        /// </summary>
+        public override async Task<IEnumerable<FileObject>> ReadDirAsync(string virtualPath, bool readOnly = true, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                virtualPath = CryptomatorPath.Normalize(virtualPath);
+                (string content, DirectoryMetadata metadata) = await FindContentToListAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+                if (!await _underlyingStorage.DirectoryExistsAsync(content, cancellationToken).ConfigureAwait(false))
+                {
+                    throw new DirectoryNotFoundException($"Content directory not found: {content}");
+                }
+
+                var entries = new List<FileObject>();
+                foreach (FileObject item in await _underlyingStorage.ReadDirAsync(content, readOnly, cancellationToken).ConfigureAwait(false))
+                {
+                    FileObject? entry = await TryDescribeAsync(virtualPath, content, metadata, item, cancellationToken).ConfigureAwait(false);
+                    if (entry is not null)
+                    {
+                        entries.Add(entry);
+                    }
+                }
+
+                return entries;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Failed to read a Cryptomator directory");
+                throw;
+            }
+        }
+
+        /// <summary>The content directory of a directory, and its ID.</summary>
+        private async Task<(string Content, DirectoryMetadata Metadata)> FindContentToListAsync(string virtualPath, CancellationToken cancellationToken)
+        {
+            VaultPathResult found = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
+            if (virtualPath == PathNormalizer.VirtualRoot)
+            {
+                return (found.ContentDirectoryPath, _vault.GetRootDirectoryMetadata());
+            }
+
+            DirectoryMetadata metadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(found.StoragePath, cancellationToken).ConfigureAwait(false);
+            return (_inspector.ContentPathOf(metadata), metadata);
+        }
+
+        /// <summary>The entry that a listed item of a content directory stands for; null for anything else.</summary>
+        private async Task<FileObject?> TryDescribeAsync(
+            string virtualPath, string content, DirectoryMetadata metadata, FileObject item, CancellationToken cancellationToken)
+        {
+            // MemoryStorage lists a file that it created by its whole path.
+            string storedName = Path.GetFileName(item.Filename);
+            if (IsMetadataFile(storedName))
+            {
+                return null;
+            }
+
+            (string Name, bool IsDirectory)? entry = storedName.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal) && item.IsDirectory
+                ? await TryDescribeShortenedAsync(content, storedName, metadata, cancellationToken).ConfigureAwait(false)
+                : storedName.EndsWith(CryptomatorFolderFiles.EncryptedSuffix, StringComparison.Ordinal)
+                    ? await TryDescribeEncryptedAsync(content, storedName, metadata, item, cancellationToken).ConfigureAwait(false)
+                    : null;
+            if (entry is null)
+            {
+                return null;
+            }
+
+            string path = CryptomatorPath.Combine(virtualPath, entry.Value.Name);
+            long size = entry.Value.IsDirectory ? 0 : await CleartextSizeAsync(content, storedName, item, cancellationToken).ConfigureAwait(false);
+            return new FileObject(path)
+            {
+                IsDirectory = entry.Value.IsDirectory,
+                Filename = entry.Value.Name,
+                RealPath = path,
+                VirtualPath = path,
+                Size = size,
+                CreationTime = item.CreationTime,
+                LastModified = item.LastModified,
+                LastAccessTime = item.LastAccessTime,
+                SC = this
+            };
+        }
+
+        /// <summary>A .c9r file or folder: the name it decrypts to, and whether it is a directory.</summary>
+        private async Task<(string Name, bool IsDirectory)?> TryDescribeEncryptedAsync(
+            string content, string storedName, DirectoryMetadata metadata, FileObject item, CancellationToken cancellationToken)
+        {
+            string name = _vault.DecryptFilename(storedName, metadata);
+            if (item.IsDirectory && !await HoldsEntryAsync(Path.Combine(content, storedName), cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            return (name, item.IsDirectory);
+        }
+
+        /// <summary>Whether a .c9r folder holds a directory or a symbolic link.</summary>
+        private async Task<bool> HoldsEntryAsync(string folder, CancellationToken cancellationToken)
+            => await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false)
+                || await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+
+        /// <summary>A .c9s folder: the name in its name.c9s, and whether it holds a directory rather than a file.</summary>
+        private async Task<(string Name, bool IsDirectory)?> TryDescribeShortenedAsync(
+            string content, string storedName, DirectoryMetadata metadata, CancellationToken cancellationToken)
+        {
+            try
+            {
+                string longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
+                string name = await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
+                string folder = Path.Combine(content, storedName);
+                if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, ShortenedContentsFileName), cancellationToken).ConfigureAwait(false))
+                {
+                    return (name, false);
+                }
+
+                if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false))
+                {
+                    return (name, true);
+                }
+
+                _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", storedName);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
+                return null;
+            }
+        }
+
+        /// <summary>The cleartext size of a file: of its .c9r, or of the contents.c9r in its .c9s folder.</summary>
+        private async Task<long> CleartextSizeAsync(string content, string storedName, FileObject item, CancellationToken cancellationToken)
+        {
+            if (!storedName.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal))
+            {
+                return _vault.CalculateExpectedDecryptedSize(item.Size);
+            }
+
+            FileObject contents = await _underlyingStorage.GetFileInfoAsync(
+                Path.Combine(content, storedName, ShortenedContentsFileName), cancellationToken).ConfigureAwait(false);
+            return _vault.CalculateExpectedDecryptedSize(contents.Size);
+        }
+
+        /// <summary>
+        /// Checks if a filename is a metadata file that should be skipped during directory enumeration.
+        /// </summary>
+        private bool IsMetadataFile(string filename)
+        {
+            return filename == "dirid.c9r" || filename == "dir.c9r" || filename == _vault.GetDirectoryMetadataFilename();
+        }
+    }
+}

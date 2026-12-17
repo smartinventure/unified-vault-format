@@ -111,6 +111,9 @@ Other ABI behavior:
   file being created in the directory through the same vault. UVF and Cryptomator.
 - New exceptions: `VaultFileRolledBackException`, `VaultFileChangedException`, `VaultFileMissingException`,
   `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
+- `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
+  and its folder, but left those of the directories below. Delete directories through the vault
+  (`VaultManager.DeleteDirectoryAsync` or the decorator).
 
 ### Behavior
 
@@ -134,6 +137,23 @@ Other ABI behavior:
   folder, as Cryptomator writes it. Before, the file went to a stray folder inside the parent's folder, so Cryptomator
   did not show the directory, and on storages that do not create missing folders (`MemoryStorage`) creating it failed.
   Directories created so by earlier versions stay hidden from Cryptomator.
+- Cryptomator: deleting a directory deletes everything below it, also the content directories of nested directories,
+  which stayed behind before. It works on storages that delete only empty folders (`MemoryStorage`, SFTP). It goes
+  depth first, and each directory leaves the vault in one step: its `dir.c9r` gets a temporary name
+  (`dir.c9r.<32 hex digits>.tmp`), and only then are its content directory and folder deleted. After an interruption
+  the directory either still exists with fewer entries, or it is gone and only unused files are left; deleting it
+  again, deleting its parent, or creating or moving a directory or file to its name finishes the work. Listings no
+  longer show a `.c9r` folder with neither a `dir.c9r` nor a `symlink.c9r`. `DeleteEmptyDirectoryAsync` and a move
+  onto an empty directory delete the same way.
+- Cryptomator: deleting a directory never follows a link of the file system: a link inside is deleted as a link (on a
+  `LocalStorage`; storages that cannot delete a link without following it refuse with an `IOException`), and a content
+  directory that is a link, or holds the ID of another directory, stops the deletion before the first change. A
+  `dir.c9r` is followed only from a folder whose name the listing accepts: of a sync conflict copy such as
+  `name (1).c9r` only the folder is deleted, the directory its `dir.c9r` points to stays. Where links cannot be
+  recognized (rclone), such a folder that may lead to a directory in use stops the deletion.
+- Cryptomator: creating a directory that exists but has lost its content directory (Cryptomator deletes that first, so
+  an interrupted deletion leaves this) gives it an empty one. Before, the directory stayed listed but could not be
+  entered.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
