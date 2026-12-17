@@ -174,9 +174,9 @@ namespace UvfLib.Master.Decorators
                 case UvfEntryKind.Directory when moved is UvfEntryKind.Directory or UvfEntryKind.DamagedDirectory:
                     // Both have the same ID if a storage copies and then deletes, and was interrupted. Then the content stays.
                     bool isSameDirectory = passed.Contains(_resolver.ContentPath(existing.Metadata!));
-                    if (!isSameDirectory && !await _leftovers.IsEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
+                    if (!isSameDirectory && !await _leftovers.IsOwnAndEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
                     {
-                        throw new IOException("The destination directory is not empty.");
+                        throw new IOException("The destination directory is not empty, or its content directory belongs to another one.");
                     }
 
                     await _remover.DeleteEmptyAsync(target.StoredPath, existing.Metadata!, passed, cancellationToken).ConfigureAwait(false);

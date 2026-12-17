@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
 using UvfLib.Core.Uvf;
+using UvfLib.Master.Common;
 using UvfLib.Vault;
 
 namespace UvfLib.Master.Decorators
@@ -13,6 +14,7 @@ namespace UvfLib.Master.Decorators
     internal sealed class UvfDirectoryReader(
         IStorage storage,
         VaultHandler vault,
+        StorageLinks links,
         NameShortening shortening,
         UvfNodeResolver resolver,
         ShortenedNameStore longNames,
@@ -94,16 +96,25 @@ namespace UvfLib.Master.Decorators
             }
 
             string storedName = shortening.StoredName(ciphertextName);
-            if (storedName != item.Filename
-                && !await TryResolveConflictAsync(resolver.NodeOf(directory, ciphertextName), item, cancellationToken).ConfigureAwait(false))
+            if (storedName == item.Filename)
+            {
+                return CreateEntry(directory, ciphertextName, storedName, item);
+            }
+
+            // Renaming a link may rename what it points to. The name must at least prove that this is an entry of the directory.
+            if ((!links.AreRecognized && TryDecryptName(directory, ciphertextName, item) is null)
+                || !await TryResolveConflictAsync(resolver.NodeOf(directory, ciphertextName), item, cancellationToken).ConfigureAwait(false))
             {
                 return null;
             }
 
-            return TryDecryptName(directory, ciphertextName, item) is { } name
+            return CreateEntry(directory, ciphertextName, storedName, item);
+        }
+
+        private UvfListedEntry? CreateEntry(DirectoryMetadata directory, string ciphertextName, string storedName, FileObject item)
+            => TryDecryptName(directory, ciphertextName, item) is { } name
                 ? new UvfListedEntry(name, item.IsDirectory ? UvfEntryKind.None : UvfEntryKind.File, item, storedName)
                 : null;
-        }
 
         private string? TryDecryptName(DirectoryMetadata directory, string ciphertextName, FileObject item)
         {

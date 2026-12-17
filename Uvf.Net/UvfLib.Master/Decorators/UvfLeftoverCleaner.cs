@@ -38,6 +38,46 @@ namespace UvfLib.Master.Decorators
             return true;
         }
 
+        /// <summary>Like <see cref="IsEmptyAsync"/>, and not behind a link that the storage does not show.</summary>
+        /// <exception cref="IOException">The content directory is a link, or the storage failed.</exception>
+        public async Task<bool> IsOwnAndEmptyAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
+        {
+            FileObject[] found = await ReadContentAsync(resolver.ContentPath(metadata), cancellationToken).ConfigureAwait(false);
+            return await FindOwnerAsync(metadata, found, cancellationToken).ConfigureAwait(false) != ContentOwner.Other
+                && await IsEmptyAsync(metadata, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Checks with the dir.uvf in a content directory that it is the one of this directory, before anything in it is
+        /// deleted. A missing or damaged one is accepted only where links are recognized, or if there is nothing to delete.
+        /// </summary>
+        /// <param name="metadata">The directory.</param>
+        /// <param name="found">What is in its content directory.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <exception cref="IOException">It may belong to another directory.</exception>
+        public async Task EnsureContentBelongsToAsync(DirectoryMetadata metadata, FileObject[] found, CancellationToken cancellationToken)
+        {
+            string content = resolver.ContentPath(metadata);
+            Array.ForEach(found, item => StorageLinks.EnsureAddressable(content, item));
+            ContentOwner owner = await FindOwnerAsync(metadata, found, cancellationToken).ConfigureAwait(false);
+            bool needsProof = !links.AreRecognized && found.Any(item => item.IsDirectory || !IsOwnFile(item.Filename));
+            if (owner == ContentOwner.Other || (owner == ContentOwner.Unknown && needsProof))
+            {
+                throw new IOException($"It cannot be verified that the content directory belongs to this directory ({owner}): {content}");
+            }
+        }
+
+        private async Task<ContentOwner> FindOwnerAsync(DirectoryMetadata metadata, FileObject[] found, CancellationToken cancellationToken)
+        {
+            string content = resolver.ContentPath(metadata);
+            DirectoryMetadata? stored = found.FirstOrDefault(item => item.Filename == UvfFolderFiles.Directory) is { } copy
+                ? await inspector.TryReadMetadataAsync(Path.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
+                : null;
+            return stored is null ? ContentOwner.Unknown
+                : resolver.ContentPath(stored) == content ? ContentOwner.This
+                : ContentOwner.Other;
+        }
+
         /// <summary>
         /// Deletes the folder that an interrupted operation left under a name, and finishes the deletion of a directory.
         /// </summary>
@@ -142,7 +182,7 @@ namespace UvfLib.Master.Decorators
 
             if ((await inspector.IsFolderAsync(content, cancellationToken).ConfigureAwait(false)
                     && await links.HasLinkInContentPathAsync(content, cancellationToken).ConfigureAwait(false))
-                || !await IsEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
+                || !await IsOwnAndEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
             {
                 LogContentStays(content, "NotEmpty");
                 return;
@@ -183,7 +223,19 @@ namespace UvfLib.Master.Decorators
                 || UvfFolderFiles.IsTemporary(storedName)
                 || (shortening.IsEnabled && NameShortening.IsSidecar(storedName));
 
+        public static IOException MayBeInUse(string folder) => new(
+            $"The folder {Path.GetFileName(folder)} may be a link to, or a copy of, an entry that is in use. "
+                + "This storage cannot tell, so the folder must be checked and deleted there.");
+
         public void LogContentStays(string path, string reason) => logger?.LogWarning(
             "The content of a directory stays in the vault: {CiphertextName} ({Reason})", Path.GetFileName(path), reason);
+
+        /// <summary>Whose content directory it is, according to the dir.uvf in it.</summary>
+        private enum ContentOwner
+        {
+            Unknown,
+            This,
+            Other,
+        }
     }
 }

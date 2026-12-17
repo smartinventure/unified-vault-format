@@ -28,6 +28,7 @@ namespace UvfLib.Master.Decorators
         UvfNodeResolver resolver,
         UvfEntryInspector inspector,
         UvfDirectoryReader reader,
+        UvfDeletionPlanner planner,
         UvfLeftoverCleaner leftovers,
         UnderlyingFiles files,
         ChangeLock changes)
@@ -40,19 +41,31 @@ namespace UvfLib.Master.Decorators
         /// here. Gets those that are deleted, so that a circle has an end.
         /// </param>
         /// <param name="cancellationToken">Stops the deletion as long as the directory itself is still there.</param>
+        /// <exception cref="IOException">Something cannot be deleted safely, or the storage failed.</exception>
         public async Task DeleteAsync(string folder, DirectoryMetadata metadata, ISet<string> passed, CancellationToken cancellationToken)
         {
+            UvfDeletionPlan? plan = links.AreRecognized
+                ? null
+                : await planner.CreateAsync(folder, metadata, passed, cancellationToken).ConfigureAwait(false);
+            await DeleteAsync(folder, metadata, passed, plan, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task DeleteAsync(
+            string folder, DirectoryMetadata metadata, ISet<string> passed, UvfDeletionPlan? plan, CancellationToken cancellationToken)
+        {
+            // Before the content is touched, as a folder that cannot be deleted would stay behind without it.
+            await links.EnsureFolderCanBeDeletedAsync(folder, UvfFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
             bool isContentOwned = passed.Add(resolver.ContentPath(metadata));
             if (isContentOwned)
             {
-                await DeleteEntriesAsync(metadata, passed, cancellationToken).ConfigureAwait(false);
+                await DeleteEntriesAsync(metadata, passed, plan, cancellationToken).ConfigureAwait(false);
             }
 
             using (await changes.EnterAsync(cancellationToken).ConfigureAwait(false))
             {
                 if (isContentOwned && !await leftovers.IsEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
                 {
-                    throw new IOException("Something was created in the directory while it was deleted.");
+                    throw new IOException("The directory is still not empty. Something was created in it meanwhile, or could not be deleted.");
                 }
 
                 await RetireAsync(folder, isContentOwned ? metadata : null, passed, cancellationToken).ConfigureAwait(false);
@@ -60,8 +73,12 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>Deletes a directory for which <see cref="UvfLeftoverCleaner.IsEmptyAsync"/> is true. The caller has the change lock.</summary>
-        public Task DeleteEmptyAsync(string folder, DirectoryMetadata metadata, ISet<string> passed, CancellationToken cancellationToken)
-            => RetireAsync(folder, passed.Add(resolver.ContentPath(metadata)) ? metadata : null, passed, cancellationToken);
+        public async Task DeleteEmptyAsync(string folder, DirectoryMetadata metadata, ISet<string> passed, CancellationToken cancellationToken)
+        {
+            await links.EnsureFolderCanBeDeletedAsync(folder, UvfFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
+            DirectoryMetadata? owned = passed.Add(resolver.ContentPath(metadata)) ? metadata : null;
+            await RetireAsync(folder, owned, passed, cancellationToken).ConfigureAwait(false);
+        }
 
         /// <summary>
         /// Deletes the folder of anything but a directory that can be entered. If it is a link, only the link.
@@ -118,63 +135,91 @@ namespace UvfLib.Master.Decorators
             await links.DeleteFolderAsync(folder, UvfFolderFiles.IsOwn, CancellationToken.None).ConfigureAwait(false);
         }
 
-        private async Task DeleteEntriesAsync(DirectoryMetadata directory, ISet<string> passed, CancellationToken cancellationToken)
+        private async Task DeleteEntriesAsync(
+            DirectoryMetadata directory, ISet<string> passed, UvfDeletionPlan? plan, CancellationToken cancellationToken)
         {
             string content = resolver.ContentPath(directory);
             FileObject[] found = await leftovers.ReadContentAsync(content, cancellationToken).ConfigureAwait(false);
-            Array.ForEach(found, item => StorageLinks.EnsureAddressable(content, item));
-            if (!links.AreRecognized && found.Any(item => item.IsDirectory || !leftovers.IsOwnFile(item.Filename)))
-            {
-                await EnsureContentBelongsToAsync(directory, found, cancellationToken).ConfigureAwait(false);
-            }
+            await leftovers.EnsureContentBelongsToAsync(directory, found, cancellationToken).ConfigureAwait(false);
 
-            // Sidecars after the nodes they belong to, so that what is left keeps its name. Folders first: without its sidecar,
-            // one with a long name would be rejected (MemoryStorage does not list the sidecars under their names).
+            // Folders first: without its sidecar, one with a long name would be rejected (MemoryStorage does not list the
+            // sidecars under their names). Of these, the rejected ones last, as they may be links to others.
             Dictionary<string, FileObject> sidecars = reader.FindSidecars(found);
-            foreach (FileObject item in found.Where(item => item.Filename != UvfFolderFiles.Directory)
-                .OrderBy(item => item.IsDirectory ? 0 : 1).ThenBy(item => sidecars.ContainsKey(item.Filename)))
+            var rejected = new List<string>();
+            foreach (FileObject item in found.Where(item => item.IsDirectory))
             {
                 string path = Path.Combine(content, item.Filename);
-                if (!item.IsDirectory)
-                {
-                    await DeleteFileAsync(path, item, cancellationToken).ConfigureAwait(false);
-                }
-                else if (await links.IsLinkAsync(path, item, cancellationToken).ConfigureAwait(false))
+                if (await links.IsLinkAsync(path, item, cancellationToken).ConfigureAwait(false))
                 {
                     await DeleteLinkAsync(path, cancellationToken).ConfigureAwait(false);
                 }
                 else if (await reader.IsNameAcceptedAsync(directory, item, sidecars, cancellationToken).ConfigureAwait(false))
                 {
-                    await DeleteFolderAsync(path, passed, cancellationToken).ConfigureAwait(false);
+                    await DeleteFolderAsync(path, passed, plan, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    await leftovers.DeleteRejectedFolderAsync(path, cancellationToken).ConfigureAwait(false);
+                    rejected.Add(path);
+                }
+            }
+
+            await DeleteRejectedAsync(rejected, passed, plan, cancellationToken).ConfigureAwait(false);
+
+            // Sidecars after the nodes they belong to, so that what is left keeps its name.
+            foreach (FileObject item in found.Where(item => !item.IsDirectory && item.Filename != UvfFolderFiles.Directory)
+                .OrderBy(item => sidecars.ContainsKey(item.Filename)))
+            {
+                await DeleteFileAsync(Path.Combine(content, item.Filename), item, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private async Task DeleteRejectedAsync(
+            IEnumerable<string> folders, ISet<string> passed, UvfDeletionPlan? plan, CancellationToken cancellationToken)
+        {
+            foreach (string folder in folders)
+            {
+                if (plan is null || await MayDeleteRejectedAsync(folder, passed, plan, cancellationToken).ConfigureAwait(false))
+                {
+                    await leftovers.DeleteRejectedFolderAsync(folder, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
 
         /// <summary>
-        /// Where a link looks like a folder, the dir.uvf in the content directory must prove that it is the one of this
-        /// directory, before anything in it is deleted.
+        /// Looks at a rejected folder once more. If it leads to a directory that is deleted later, that is done now: the folder
+        /// may be a link to the one of that directory, and without the dir.uvf nobody would find its content any more.
         /// </summary>
-        private async Task EnsureContentBelongsToAsync(DirectoryMetadata directory, FileObject[] found, CancellationToken cancellationToken)
-        {
-            string content = resolver.ContentPath(directory);
-            DirectoryMetadata? stored = found.FirstOrDefault(item => item.Filename == UvfFolderFiles.Directory) is { } copy
-                ? await inspector.TryReadMetadataAsync(Path.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
-                : null;
-            if (stored is null || resolver.ContentPath(stored) != content)
-            {
-                throw new IOException($"It cannot be verified that the content directory belongs to this directory: {content}");
-            }
-        }
-
-        private async Task DeleteFolderAsync(string folder, ISet<string> passed, CancellationToken cancellationToken)
+        /// <returns>False if the folder is gone.</returns>
+        /// <exception cref="IOException">It may be in use.</exception>
+        private async Task<bool> MayDeleteRejectedAsync(
+            string folder, ISet<string> passed, UvfDeletionPlan plan, CancellationToken cancellationToken)
         {
             UvfEntry entry = await inspector.LookIntoFolderAsync(folder, cancellationToken).ConfigureAwait(false);
+            string? content = entry.Metadata is null ? null : resolver.ContentPath(entry.Metadata);
+            if (content is not null && !passed.Contains(content) && plan.Directories.TryGetValue(content, out var planned))
+            {
+                await DeleteAsync(planned.Folder, planned.Metadata, passed, plan, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!plan.Rejected.Contains(folder)
+                || (content is not null && await inspector.ExistsAsync(content, cancellationToken).ConfigureAwait(false)))
+            {
+                throw UvfLeftoverCleaner.MayBeInUse(folder);
+            }
+
+            return await inspector.IsFolderAsync(folder, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task DeleteFolderAsync(string folder, ISet<string> passed, UvfDeletionPlan? plan, CancellationToken cancellationToken)
+        {
+            if (plan is not null && !await inspector.IsFolderAsync(folder, cancellationToken).ConfigureAwait(false))
+            {
+                return; // deleted earlier, see MayDeleteRejectedAsync
+            }
+
+            UvfEntry entry = await inspector.LookIntoFolderAsync(folder, cancellationToken).ConfigureAwait(false);
             await (entry.Metadata is not null
-                ? DeleteAsync(folder, entry.Metadata, passed, cancellationToken)
+                ? DeleteAsync(folder, entry.Metadata, passed, plan, cancellationToken)
                 : DeleteListedFolderAsync(folder, entry.Kind, passed, cancellationToken)).ConfigureAwait(false);
         }
 

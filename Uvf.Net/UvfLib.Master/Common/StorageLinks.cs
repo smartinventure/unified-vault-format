@@ -13,8 +13,12 @@ namespace UvfLib.Master.Common
     /// cannot be deleted. Memory: there are none. All others, e.g. rclone, may show the target in place of a link.
     /// </para>
     /// </summary>
-    internal sealed class StorageLinks(IStorage storage)
+    /// <param name="storage">The storage.</param>
+    /// <param name="vaultBasePath">The folder of the vault in it. Links above it are part of the way to the vault and do not count.</param>
+    internal sealed class StorageLinks(IStorage storage, string vaultBasePath)
     {
+        private string? _resolvedBasePath;
+
         // The size that SFTP lists for a link is the length of its target, which is a path.
         private const long MaxLinkSize = 4096;
 
@@ -61,8 +65,24 @@ namespace UvfLib.Master.Common
             var siblings = await storage.ReadDirAsync(Path.GetDirectoryName(path)!, readOnly: true, cancellationToken).ConfigureAwait(false);
             FileObject? listed = siblings.FirstOrDefault(item => item.Filename == name);
 
-            // The listed path has all links resolved, so it also tells about the folders above.
-            return listed is not { IsDirectory: true } || Normalize(listed.RealPath) != Normalize(path);
+            // The listed path has all links resolved, so it also tells about the folders between this one and the base.
+            return listed is not { IsDirectory: true }
+                || Normalize(listed.RealPath) != await ResolveBelowBaseAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>The path as a listing shows it if there is no link below the base.</summary>
+        /// <exception cref="IOException">The storage does not tell where the base is.</exception>
+        private async Task<string> ResolveBelowBaseAsync(string path, CancellationToken cancellationToken)
+        {
+            if (_resolvedBasePath is null)
+            {
+                var found = await storage.ReadDirAsync(vaultBasePath, readOnly: true, cancellationToken).ConfigureAwait(false);
+                FileObject item = found.FirstOrDefault()
+                    ?? throw new IOException($"The folder of the vault cannot be listed, so links cannot be recognized: {vaultBasePath}");
+                _resolvedBasePath = Normalize(Path.GetDirectoryName(item.RealPath)!);
+            }
+
+            return Normalize(_resolvedBasePath + "/" + Normalize(path)[Normalize(vaultBasePath).Length..]);
         }
 
         /// <summary>Whether a content directory that exists, or one of the folders above it up to "d", is a link.</summary>
@@ -142,7 +162,28 @@ namespace UvfLib.Master.Common
             await storage.DeleteDirectoryAsync(folder, cancellationToken).ConfigureAwait(false);
         }
 
-        private async Task DeleteContentAsync(string folder, Func<string, bool> isOwnFile, CancellationToken cancellationToken)
+        /// <summary>Checks in advance that <see cref="DeleteFolderAsync"/> will not refuse to delete a folder.</summary>
+        /// <param name="folder">The folder, which is no link.</param>
+        /// <param name="isOwnFile">Whether a file can be from this library, judged by its name.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <exception cref="IOException">Something in the folder cannot be deleted safely.</exception>
+        public async Task EnsureFolderCanBeDeletedAsync(string folder, Func<string, bool> isOwnFile, CancellationToken cancellationToken)
+        {
+            if (AreRecognized && !IsSftp)
+            {
+                return;
+            }
+
+            foreach (FileObject item in await ReadDeletableAsync(folder, isOwnFile, cancellationToken).ConfigureAwait(false))
+            {
+                string path = Path.Combine(folder, item.Filename);
+                await (item.IsDirectory
+                    ? EnsureFolderCanBeDeletedAsync(path, isOwnFile, cancellationToken)
+                    : EnsureFileCanBeDeletedAsync(path, item, cancellationToken)).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<FileObject[]> ReadDeletableAsync(string folder, Func<string, bool> isOwnFile, CancellationToken cancellationToken)
         {
             FileObject[] found = (await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false)).ToArray();
             if (!AreRecognized && found.Any(item => item.IsDirectory || !isOwnFile(item.Filename)))
@@ -150,9 +191,16 @@ namespace UvfLib.Master.Common
                 throw new IOException($"The folder contains something that does not belong there: {folder}");
             }
 
+            Array.ForEach(found, item => EnsureAddressable(folder, item));
+            return found;
+        }
+
+        private async Task DeleteContentAsync(string folder, Func<string, bool> isOwnFile, CancellationToken cancellationToken)
+        {
+            FileObject[] found = await ReadDeletableAsync(folder, isOwnFile, cancellationToken).ConfigureAwait(false);
+
             foreach (FileObject item in found)
             {
-                EnsureAddressable(folder, item);
                 string path = Path.Combine(folder, item.Filename);
                 if (item.IsDirectory)
                 {
