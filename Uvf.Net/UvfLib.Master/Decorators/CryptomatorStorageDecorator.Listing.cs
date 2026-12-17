@@ -148,30 +148,45 @@ namespace UvfLib.Master.Decorators
             return true;
         }
 
-        /// <summary>A .c9s folder: the name in its name.c9s, and whether it holds a directory rather than a file.</summary>
+        /// <summary>
+        /// A .c9s folder: the name in its name.c9s, and whether it holds a directory rather than a file. A name.c9s that is
+        /// missing or does not decrypt leaves the folder out; a storage error is thrown, as for a .c9r folder.
+        /// </summary>
         private async Task<(string Name, bool IsDirectory)?> TryDescribeShortenedAsync(
+            string content, string storedName, DirectoryMetadata metadata, CancellationToken cancellationToken)
+        {
+            string? name = await TryReadShortenedNameAsync(content, storedName, metadata, cancellationToken).ConfigureAwait(false);
+            if (name is null)
+            {
+                return null;
+            }
+
+            string folder = Path.Combine(content, storedName);
+            if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false))
+            {
+                return (name, false);
+            }
+
+            string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
+            if (await _underlyingStorage.FileExistsAsync(dirFile, cancellationToken).ConfigureAwait(false))
+            {
+                return await CanBeEnteredAsync(dirFile, cancellationToken).ConfigureAwait(false) ? (name, true) : null;
+            }
+
+            _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", storedName);
+            return null;
+        }
+
+        /// <summary>The cleartext name of a .c9s folder; null if its name.c9s is missing, empty or does not decrypt.</summary>
+        private async Task<string?> TryReadShortenedNameAsync(
             string content, string storedName, DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
             try
             {
                 string longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
-                string name = await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
-                string folder = Path.Combine(content, storedName);
-                if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false))
-                {
-                    return (name, false);
-                }
-
-                string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
-                if (await _underlyingStorage.FileExistsAsync(dirFile, cancellationToken).ConfigureAwait(false))
-                {
-                    return await CanBeEnteredAsync(dirFile, cancellationToken).ConfigureAwait(false) ? (name, true) : null;
-                }
-
-                _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", storedName);
-                return null;
+                return await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
                 return null;

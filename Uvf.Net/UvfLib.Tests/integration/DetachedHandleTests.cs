@@ -93,12 +93,70 @@ namespace UvfLib.Tests.integration
             await using Vault vault = await Vault.CreateAsync(format, "Numbered");
             IntPtr old = await vault.Storage.OpenAsync(FilePath, OpenFlags.Create | OpenFlags.ReadWrite);
             await WriteAsync(vault, old, Old);
+            await vault.Storage.FlushToDiskAsync(FilePath, old);
 
             await vault.Manager.DeleteFileAsync(FilePath);
 
             await Assert.ThrowsExceptionAsync<IOException>(() => WriteAsync(vault, old, New));
             await vault.Storage.CloseAsync(FilePath, old);
             Assert.IsFalse(await vault.Manager.FileExistsAsync(FilePath));
+        }
+
+        /// <summary>What a handle of a deleted file still held is given up, but never silently: closing reports it.</summary>
+        [TestMethod]
+        [DataRow(TestVaultFormat.Uvf)]
+        [DataRow(TestVaultFormat.Cryptomator)]
+        public async Task Delete_WhileOpenOnNumberedHandlesWithUnsavedWrites_CloseReportsTheLoss(TestVaultFormat format)
+        {
+            await using Vault vault = await Vault.CreateAsync(format, "Numbered");
+            IntPtr old = await vault.Storage.OpenAsync(FilePath, OpenFlags.Create | OpenFlags.ReadWrite);
+            await WriteAsync(vault, old, Old);
+
+            await vault.Manager.DeleteFileAsync(FilePath);
+
+            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Storage.CloseAsync(FilePath, old));
+            Assert.IsFalse(await vault.Manager.FileExistsAsync(FilePath));
+        }
+
+        /// <summary>
+        /// A deletion fails and so does the check whether it took effect: the file may still be there, so its handle keeps
+        /// writing, and nothing it was told it wrote is lost.
+        /// </summary>
+        [TestMethod]
+        [DataRow(TestVaultFormat.Uvf)]
+        [DataRow(TestVaultFormat.Cryptomator)]
+        public async Task Delete_FailsAndSoDoesTheExistsCheck_HandleKeepsWritingTheFile(TestVaultFormat format)
+        {
+            await using Vault vault = await Vault.CreateAsync(format, "Numbered");
+            IntPtr handle = await vault.Storage.OpenAsync(FilePath, OpenFlags.Create | OpenFlags.ReadWrite);
+            await WriteAsync(vault, handle, Old);
+
+            vault.Numbered!.LosesConnectionOnDelete = true;
+            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.DeleteFileAsync(FilePath));
+            vault.Numbered.LosesConnectionOnDelete = false;
+
+            await WriteAsync(vault, handle, New);
+            await vault.Storage.CloseAsync(FilePath, handle);
+            CollectionAssert.AreEqual(New.Concat(Old.Skip(New.Length)).ToArray(), await vault.Manager.ReadAllBytesAsync(FilePath));
+        }
+
+        /// <summary>Refusing the writes of deleted files does not touch a file that was only moved.</summary>
+        [TestMethod]
+        [DataRow(TestVaultFormat.Uvf)]
+        [DataRow(TestVaultFormat.Cryptomator)]
+        public async Task Move_WhileOpenOnNumberedHandles_HandleKeepsWriting(TestVaultFormat format)
+        {
+            await using Vault vault = await Vault.CreateAsync(format, "Numbered");
+            IntPtr handle = await vault.Storage.OpenAsync(FilePath, OpenFlags.Create | OpenFlags.ReadWrite);
+            await WriteAsync(vault, handle, Old);
+            await vault.Storage.FlushToDiskAsync(FilePath, handle);
+
+            await vault.Manager.MoveAsync(FilePath, OtherPath, overwrite: false);
+
+            await WriteAsync(vault, handle, New);
+            await vault.Storage.FlushToDiskAsync(FilePath, handle);
+            await vault.Storage.CloseAsync(FilePath, handle);
+            Assert.IsTrue(await vault.Manager.FileExistsAsync(OtherPath));
         }
 
         private static async Task WriteAsync(Vault vault, IntPtr handle, byte[] data)
@@ -145,13 +203,17 @@ namespace UvfLib.Tests.integration
         {
             private readonly string? _directory;
 
-            private Vault(VaultManager manager, string? directory)
+            private Vault(VaultManager manager, string? directory, NumberedHandleStorage? numbered)
             {
                 Manager = manager;
                 _directory = directory;
+                Numbered = numbered;
             }
 
             public VaultManager Manager { get; }
+
+            /// <summary>The storage of the kind "Numbered", else null.</summary>
+            public NumberedHandleStorage? Numbered { get; }
 
             public IStorage Storage => Manager.EncryptingStorage;
 
@@ -175,7 +237,7 @@ namespace UvfLib.Tests.integration
                 VaultManager manager = format == TestVaultFormat.Cryptomator
                     ? await VaultManager.CreateCryptomatorVaultAsync(storage, password, VaultManager.StorageRoot, ownsStorage: true)
                     : await VaultManager.CreateUvfVaultAsync(storage, password, VaultManager.StorageRoot, null, ownsStorage: true);
-                return new Vault(manager, directory);
+                return new Vault(manager, directory, storage as NumberedHandleStorage);
             }
 
             public async ValueTask DisposeAsync()

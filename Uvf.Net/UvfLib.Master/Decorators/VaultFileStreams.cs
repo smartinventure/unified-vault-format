@@ -117,6 +117,9 @@ namespace UvfLib.Master.Decorators
 
         public bool HasUnsavedBlocks => _streams.Writer is { UnsavedBlocks.IsEmpty: false };
 
+        /// <summary>Whether closing would write something this handle was asked to write: blocks, or zeros it extended by.</summary>
+        public bool HoldsUnsavedWrites => _streams.Writer is { UnsavedBlocks.IsEmpty: false } or { OwnsExtension: true };
+
         /// <summary>Reads while the handle has unsaved content. Loading a chunk may push others out of the cache.</summary>
         public int ReadWithUnsavedBlocks(long offset, Span<byte> destination, CancellationToken cancellationToken)
         {

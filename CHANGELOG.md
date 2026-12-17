@@ -189,7 +189,11 @@ Other ABI behavior:
 - A handle whose file is deleted, or replaced by a move, while it is open never reaches the new file at its path
   (both formats). On a `LocalStorage` it keeps reading and writing the deleted file, as POSIX does. On storages reached
   through their own handle operations (SFTP, rclone and other storages whose handles are numbers) its writes, cuts and
-  flushes fail with an `IOException`, reading goes on, and closing it gives up what it still held instead of writing it.
+  flushes fail with an `IOException` once the file is known to be gone (the deletion or the replacing move succeeded, or
+  the storage said the file is no longer there), and reading goes on. Closing it gives up what it still held, as the
+  file is gone, and throws an `IOException` if that was anything it had accepted, so the loss is never silent. Where a
+  failed move or deletion leaves it unclear whether the file is still there (the storage did not answer), the handle
+  keeps writing.
   On a `MemoryStorage` its writes stay in its own copy; as such a handle copies its content to whatever file has the
   path it was opened with when it is closed, the vault closes a handle whose file was deleted, replaced or moved only
   while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle
@@ -198,7 +202,9 @@ Other ABI behavior:
 - Cryptomator: one rule reads a `dir.c9r` everywhere (listing, exists checks, path resolution, deletion), that of
   cryptofs: a `dir.c9r` that is empty, only white space or larger than 1000 bytes is damaged. Before, path resolution
   read one of any size and the deletion one of up to 4096 bytes. As in Cryptomator, the listing leaves out a directory
-  that cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied.
+  that cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied. A
+  storage error while a directory with a long name is looked at fails the listing, as for a short name, instead of
+  hiding the directory.
 - Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
   `dirid.c9r` names the deleted directory; one that names another directory (as a link that cannot be recognized
   shows it) stays.

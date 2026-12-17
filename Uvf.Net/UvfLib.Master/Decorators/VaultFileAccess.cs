@@ -195,16 +195,25 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        /// <summary>A handle whose file is gone gives up what it holds instead of writing it, see <see cref="DetachedHandleRules"/>.</summary>
+        /// <summary>
+        /// A handle whose file is gone gives up what it holds instead of writing it, see <see cref="DetachedHandleRules"/>. If
+        /// that is anything it was told it wrote, the loss is reported, never silent.
+        /// </summary>
+        /// <exception cref="IOException">Writes the handle had accepted are given up.</exception>
         private void CloseStreams(CancellationToken cancellationToken)
         {
-            if (_file.RefusesWrites)
-            {
-                _streams.Discard();
-            }
-            else
+            if (!_file.RefusesWrites)
             {
                 _streams.Close(cancellationToken);
+                return;
+            }
+
+            bool heldWrites = _streams.HoldsUnsavedWrites;
+            _streams.Discard();
+            if (heldWrites)
+            {
+                throw new IOException(
+                    "The file was deleted or replaced while it was open; what the handle had not written yet is lost with it.");
             }
         }
 

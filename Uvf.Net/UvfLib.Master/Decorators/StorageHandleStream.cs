@@ -179,7 +179,7 @@ namespace UvfLib.Master.Decorators
         /// <summary>The storage may write by the path, which may lead to another file now.</summary>
         private void EnsureNotGone()
         {
-            if (_refusesWritesWhenGone && _reference.File.IsDetached)
+            if (_refusesWritesWhenGone && _reference.File.IsGone)
             {
                 throw new IOException(GoneMessage);
             }

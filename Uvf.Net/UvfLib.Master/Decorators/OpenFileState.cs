@@ -38,8 +38,17 @@ namespace UvfLib.Master.Decorators
         /// <summary>Where the file is now. Not valid once it is detached.</summary>
         public string Path { get; private set; } = path;
 
-        /// <summary>The file was deleted or replaced: it lives on only in its open handles, without a path.</summary>
+        /// <summary>
+        /// The file was deleted or replaced, or it is unclear where it is after a move or deletion failed: its handles keep
+        /// it, but never share it with a file opened later.
+        /// </summary>
         public bool IsDetached { get; private set; }
+
+        /// <summary>
+        /// The file is known to be gone: a deletion or a replacing move succeeded, or the storage said it is no longer
+        /// there. Not set where that is unclear.
+        /// </summary>
+        public bool IsGone { get; private set; }
 
         /// <summary>The length in bytes of the encrypted file.</summary>
         /// <exception cref="IOException">The file was deleted or replaced while it was being opened.</exception>
@@ -81,11 +90,13 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        public void Detach()
+        /// <param name="isGone">Whether the file is known to be gone, see <see cref="IsGone"/>.</param>
+        public void Detach(bool isGone)
         {
             lock (_lock)
             {
                 IsDetached = true;
+                IsGone |= isGone;
             }
         }
 

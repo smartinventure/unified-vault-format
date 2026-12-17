@@ -30,7 +30,7 @@ namespace UvfLib.Master.Decorators
         public OpenFileReference AcquireAlone(string path, bool isWriter)
         {
             var file = new OpenFileState(path, guard);
-            file.Detach();
+            file.Detach(isGone: false);
             file.AddHandle(isWriter);
             return new OpenFileReference(this, file, isWriter);
         }
@@ -71,7 +71,7 @@ namespace UvfLib.Master.Decorators
 
             lock (_lock)
             {
-                Detach(destination);
+                Detach(destination, isGone: true);
                 foreach (string key in KeysAtOrBelow(sourceKey))
                 {
                     _files.Remove(key, out OpenFileState? file);
@@ -110,15 +110,19 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        /// <summary>The file, or the folder with everything in it, was deleted. A new file at its path is another one.</summary>
-        public void Detach(string path)
+        /// <summary>
+        /// The file, or the folder with everything in it, was deleted, or may have been. A new file at its path is another one.
+        /// </summary>
+        /// <param name="path">The file or folder.</param>
+        /// <param name="isGone">Whether it is known to be gone, see <see cref="OpenFileState.IsGone"/>.</param>
+        public void Detach(string path, bool isGone)
         {
             lock (_lock)
             {
                 foreach (string key in KeysAtOrBelow(KeyOf(path)))
                 {
                     _files.Remove(key, out OpenFileState? file);
-                    file!.Detach();
+                    file!.Detach(isGone);
                 }
             }
         }

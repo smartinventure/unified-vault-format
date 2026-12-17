@@ -11,8 +11,8 @@ using UvfLib.Master.Decorators;
 namespace UvfLib.Tests.integration
 {
     /// <summary>
-    /// The listing, the exists checks and the deletion of a Cryptomator v8 vault read a dir.c9r by one rule, that of
-    /// cryptofs: one that is empty or larger than 1000 bytes is damaged, and so is a directory whose content directory is
+    /// The listing, the exists checks and the deletion of a Cryptomator v8 vault read a dir.c9r by one rule, with the size
+    /// limits of cryptofs: one that is empty or larger than 1000 bytes is damaged, and so is a directory whose content directory is
     /// missing. Cryptomator leaves such a directory out of the listing, and so does this library.
     /// </summary>
     [TestClass]
@@ -43,6 +43,21 @@ namespace UvfLib.Tests.integration
             await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.DeleteDirectoryAsync("/a"));
             await Assert.ThrowsExceptionAsync<DirectoryNotFoundException>(() => vault.Manager.EncryptingStorage.ReadDirAsync("/a"));
             CollectionAssert.AreEqual(stored, await vault.StoredAsync(), "nothing of the damaged directory is touched");
+        }
+
+        /// <summary>A storage error while a directory with a long name is looked at is thrown, as for a short name; it never hides the directory.</summary>
+        [TestMethod]
+        [DynamicData(nameof(Kinds))]
+        public async Task Listing_StorageFailsOnALongNamedDirectory_Throws(EnumStorageType type)
+        {
+            await using CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);
+            await vault.Manager.CreateDirectoryAsync("/" + CryptomatorTree.LongName);
+
+            vault.FailOn((name, _) => name == nameof(IStorage.TryGetFileInfoAsync));
+            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.ListDirectoryAsync("/"));
+            vault.StopFailing();
+
+            CollectionAssert.AreEqual(new[] { $"/{CryptomatorTree.LongName}/" }, await vault.TreeAsync());
         }
 
         [TestMethod]

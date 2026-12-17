@@ -14,12 +14,13 @@ namespace UvfLib.Master.Decorators
     /// at that path is closed only while nothing else is there; otherwise it stays open until the storage closes all its
     /// handles.</item>
     /// <item>Any other storage is reached through its handle operations, which name the path as well. A handle whose file
-    /// was deleted or replaced writes nothing any more: writes fail with an <see cref="IOException"/>, and what it still
-    /// holds is given up when it is closed, as the file is gone. Reading goes on. A handle whose file was moved keeps
-    /// working.</item>
+    /// is known to be gone (<see cref="OpenFileState.IsGone"/>) writes nothing any more: writes fail with an
+    /// <see cref="IOException"/>, and what it still holds is given up when it is closed, as the file is gone; closing then
+    /// throws if that was anything the handle had accepted. Reading goes on. A handle whose file was moved, or whose file
+    /// may still be there after a move or deletion failed, keeps working.</item>
     /// </list>
     /// </summary>
-    /// <param name="RefusesWritesWhenGone">Writes of a handle whose file was deleted or replaced fail.</param>
+    /// <param name="RefusesWritesWhenGone">Writes of a handle whose file is known to be gone fail.</param>
     /// <param name="ClosingWritesByPath">Closing a handle copies its content to the file at its old path.</param>
     /// <param name="CloseAwayAsync">Closes a handle whose file is no longer at its path, if nothing else is there.</param>
     internal sealed record DetachedHandleRules(

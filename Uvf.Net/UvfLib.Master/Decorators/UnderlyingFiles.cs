@@ -151,7 +151,7 @@ namespace UvfLib.Master.Decorators
                 throw;
             }
 
-            _openFiles.Detach(path);
+            _openFiles.Detach(path, isGone: true);
         }
 
         /// <summary>

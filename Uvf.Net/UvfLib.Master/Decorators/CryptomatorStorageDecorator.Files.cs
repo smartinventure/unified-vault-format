@@ -1,3 +1,4 @@
+using UvfLib.Core.Api;
 using UvfLib.Master.Abstractions;
 using UvfLib.Master.Common;
 
@@ -14,8 +15,9 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>
         /// Reserves a file that may be created and, for a shortened name, makes sure that its .c9s folder and name.c9s
-        /// exist, as Cryptomator does before it creates contents.c9r. A deletion of a directory of the same name that was
-        /// interrupted is finished first.
+        /// exist. cryptofs writes name.c9s after it opened contents.c9r; this writes it first, so that an interruption
+        /// leaves no contents.c9r that no listing shows. The bytes in the end are the same. A deletion of a directory of the
+        /// same name that was interrupted is finished first.
         /// </summary>
         private protected override async Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
         {
@@ -46,12 +48,15 @@ namespace UvfLib.Master.Decorators
         {
             string path = CryptomatorPath.Normalize(virtualPath);
             VaultPathResult found = await _cryptomatorTranslator.TranslateToStoragePathAsync(path).ConfigureAwait(false);
-            if (!found.StoragePath.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal) || found.ParentMetadata is null)
+            if (!found.StoragePath.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal))
             {
                 return new CryptomatorStoredFile(found.StoragePath, null);
             }
 
-            return new CryptomatorStoredFile(found.StoragePath, _vault.EncryptFilename(CryptomatorPath.NameOf(path), found.ParentMetadata));
+            // Without the directory's ID the long name for name.c9s is unknown; a plain .c9s file would be invisible.
+            DirectoryMetadata parent = found.ParentMetadata
+                ?? throw new InvalidOperationException("The directory of a file with a long name is unknown.");
+            return new CryptomatorStoredFile(found.StoragePath, _vault.EncryptFilename(CryptomatorPath.NameOf(path), parent));
         }
     }
 }

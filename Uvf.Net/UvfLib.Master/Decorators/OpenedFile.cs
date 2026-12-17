@@ -22,8 +22,8 @@ namespace UvfLib.Master.Decorators
 
         public OpenFileState State => reference.File;
 
-        /// <summary>The file was deleted or replaced while the handle was open.</summary>
-        public bool IsGone => presence.File.IsDetached;
+        /// <summary>The file is known to have been deleted or replaced while the handle was open.</summary>
+        public bool IsGone => presence.File.IsGone;
 
         /// <summary>
         /// The file was deleted or replaced, and the storage may write by the path the handle was opened with, which may lead
@@ -32,7 +32,7 @@ namespace UvfLib.Master.Decorators
         public bool RefusesWrites => rules.RefusesWritesWhenGone && IsGone;
 
         /// <summary>The path the handle was opened with no longer leads to its file.</summary>
-        private bool IsAway => IsGone || OpenFileRegistry.KeyOf(presence.File.Path) != OpenFileRegistry.KeyOf(file.Path);
+        private bool IsAway => presence.File.IsDetached || OpenFileRegistry.KeyOf(presence.File.Path) != OpenFileRegistry.KeyOf(file.Path);
 
         /// <summary>
         /// Closes the storage's handle. The streams on top must have written everything before. A handle that would copy its

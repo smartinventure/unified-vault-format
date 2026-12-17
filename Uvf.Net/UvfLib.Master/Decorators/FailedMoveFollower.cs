@@ -33,7 +33,8 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>
         /// A move that failed may still have moved the file, or only deleted the one it was to replace. Where that stays
-        /// unclear, the open file is detached: its handles keep its length, but never share it with another file.
+        /// unclear, the open file is detached: its handles keep its length, but never share it with another file. It is not
+        /// known to be gone, so its handles keep writing.
         /// </summary>
         public async Task FollowAsync(string source, string destination, ReplacedFile? replaced)
         {
@@ -43,7 +44,7 @@ namespace UvfLib.Master.Decorators
                 // A file that is there can be the old one or a copy of the source, which only the header tells.
                 if (replaced == null || !await HasHeaderAsync(path, replaced.OwnHeader).ConfigureAwait(false))
                 {
-                    openFiles.Detach(path);
+                    openFiles.Detach(path, isGone: false);
                 }
             }
 
@@ -63,19 +64,23 @@ namespace UvfLib.Master.Decorators
                 }
                 else
                 {
-                    openFiles.Detach(path);
+                    openFiles.Detach(path, isGone: false);
                 }
             }
         }
 
-        /// <summary>A delete that failed may still have deleted the file, or some files of a folder.</summary>
+        /// <summary>
+        /// A delete that failed may still have deleted the file, or some files of a folder. A file the storage says is gone
+        /// is known to be gone; one whose existence it does not tell stays open for writing, as it may still be there.
+        /// </summary>
         public async Task DetachMissingAsync(string path)
         {
             foreach (string openPath in openFiles.PathsAtOrBelow(path))
             {
-                if (await ExistsAsync(openPath).ConfigureAwait(false) != true)
+                bool? exists = await ExistsAsync(openPath).ConfigureAwait(false);
+                if (exists != true)
                 {
-                    openFiles.Detach(openPath);
+                    openFiles.Detach(openPath, isGone: exists == false);
                 }
             }
         }
