@@ -61,11 +61,9 @@ namespace UvfLib.Master.Decorators
         {
             await CallerContext.LeaveAsync();
 
-            // Normalize virtual path
-            directoryPath = PathNormalizer.NormalizeVirtualPath(directoryPath);
-            
             try
             {
+                directoryPath = CryptomatorPath.Normalize(directoryPath);
                 using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
                 await _cryptomatorTranslator.CreateDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             }
@@ -86,11 +84,9 @@ namespace UvfLib.Master.Decorators
         {
             await CallerContext.LeaveAsync();
 
-            // Normalize virtual path
-            directoryPath = PathNormalizer.NormalizeVirtualPath(directoryPath);
-            
             try
             {
+                directoryPath = CryptomatorPath.Normalize(directoryPath);
                 using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
                 (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
 
@@ -122,11 +118,9 @@ namespace UvfLib.Master.Decorators
 
         public override async Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
         {
-            // Normalize virtual path
-            directoryPath = PathNormalizer.NormalizeVirtualPath(directoryPath);
-            
             try
             {
+                directoryPath = CryptomatorPath.Normalize(directoryPath);
                 // Handle root directory - it should always exist if vault is initialized
                 if (directoryPath == PathNormalizer.VirtualRoot)
                 {
@@ -181,11 +175,9 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         public override async Task<IEnumerable<FileObject>> ReadDirAsync(string virtualPath, bool readOnly = true, CancellationToken cancellationToken = default)
         {
-            // Normalize the virtual path
-            virtualPath = PathNormalizer.NormalizeVirtualPath(virtualPath);
-            
             try
             {
+                virtualPath = CryptomatorPath.Normalize(virtualPath);
                 // Translate virtual path to storage path
                 var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
                 
@@ -228,15 +220,18 @@ namespace UvfLib.Master.Decorators
                 // Process each encrypted item
                 foreach (var encryptedItem in encryptedItems)
                 {
+                    // MemoryStorage lists a file that it created by its whole path.
+                    string storedName = Path.GetFileName(encryptedItem.Filename);
+
                     // Skip metadata files
-                    if (IsMetadataFile(encryptedItem.Filename))
+                    if (IsMetadataFile(storedName))
                     {
                         continue;
                     }
 
                     // For Cryptomator V8, process .c9r files/directories and .c9s shortened directories
-                    if (!encryptedItem.Filename.EndsWith(".c9r") && 
-                        !encryptedItem.Filename.EndsWith(".c9s"))
+                    if (!storedName.EndsWith(".c9r") && 
+                        !storedName.EndsWith(".c9s"))
                     {
                         continue;
                     }
@@ -245,20 +240,20 @@ namespace UvfLib.Master.Decorators
                     string decryptedName;
                     bool isDirectory = false;
                     
-                    if (encryptedItem.IsDirectory && encryptedItem.Filename.EndsWith(".c9s"))
+                    if (encryptedItem.IsDirectory && storedName.EndsWith(".c9s"))
                     {
                         // This is a shortened item - need to determine if it's a file or directory
                         // by checking what's inside the .c9s directory
                         try
                         {
                             string originalEncryptedFilename = await ReadOriginalFilenameFromShortenedDirectoryAsync(
-                                contentDirectoryPath, encryptedItem.Filename, cancellationToken).ConfigureAwait(false);
+                                contentDirectoryPath, storedName, cancellationToken).ConfigureAwait(false);
                             
                             decryptedName = await DecryptShortenedFilenameAsync(
-                                encryptedItem.Filename, originalEncryptedFilename, directoryMetadata, cancellationToken).ConfigureAwait(false);
+                                storedName, originalEncryptedFilename, directoryMetadata, cancellationToken).ConfigureAwait(false);
                             
                             // Determine if this shortened item is a file or directory
-                            string shortenedDirPath = Path.Combine(contentDirectoryPath, encryptedItem.Filename);
+                            string shortenedDirPath = Path.Combine(contentDirectoryPath, storedName);
                             string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
                             string dirFilePath = Path.Combine(shortenedDirPath, "dir.c9r");
                             
@@ -274,20 +269,20 @@ namespace UvfLib.Master.Decorators
                             }
                             else
                             {
-                                _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", encryptedItem.Filename);
+                                _logger?.LogWarning("Shortened directory {ShortenedName} contains neither contents.c9r nor dir.c9r", storedName);
                                 continue; // Skip malformed shortened item
                             }
                         }
                         catch (Exception ex)
                         {
-                            _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", encryptedItem.Filename);
+                            _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
                             continue; // Skip this item if we can't decrypt it
                         }
                     }
-                    else if (encryptedItem.Filename.EndsWith(".c9r"))
+                    else if (storedName.EndsWith(".c9r"))
                     {
                         // This is a regular encrypted item - decrypt normally
-                        decryptedName = _vault.DecryptFilename(encryptedItem.Filename, directoryMetadata);
+                        decryptedName = _vault.DecryptFilename(storedName, directoryMetadata);
                         isDirectory = encryptedItem.IsDirectory;
                     }
                     else
@@ -296,7 +291,7 @@ namespace UvfLib.Master.Decorators
                         continue;
                     }
                     
-                    string decryptedVirtualPath = PathNormalizer.JoinVirtualPath(virtualPath, decryptedName);
+                    string decryptedVirtualPath = CryptomatorPath.Combine(virtualPath, decryptedName);
 
                     if (isDirectory)
                     {
@@ -322,10 +317,10 @@ namespace UvfLib.Master.Decorators
                         // This is an encrypted file (regular or shortened)
                         long expectedDecryptedSize;
                         
-                        if (encryptedItem.Filename.EndsWith(".c9s"))
+                        if (storedName.EndsWith(".c9s"))
                         {
                             // For shortened files, get size from contents.c9r
-                            string shortenedDirPath = Path.Combine(contentDirectoryPath, encryptedItem.Filename);
+                            string shortenedDirPath = Path.Combine(contentDirectoryPath, storedName);
                             string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
                             var contentsFileInfo = await _underlyingStorage.GetFileInfoAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
                             expectedDecryptedSize = _vault.CalculateExpectedDecryptedSize(contentsFileInfo.Size);
@@ -379,11 +374,9 @@ namespace UvfLib.Master.Decorators
 
         public override async Task<bool> FileExistsAsync(string filePath, CancellationToken cancellationToken = default)
         {
-            // Normalize virtual path
-            filePath = PathNormalizer.NormalizeVirtualPath(filePath);
-            
             try
             {
+                filePath = CryptomatorPath.Normalize(filePath);
                 // Translate the virtual file path to the physical encrypted file path
                 var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
                 string encryptedFilePath = pathResult.StoragePath;
@@ -417,11 +410,9 @@ namespace UvfLib.Master.Decorators
         {
             await CallerContext.LeaveAsync();
 
-            // Normalize virtual path
-            filePath = PathNormalizer.NormalizeVirtualPath(filePath);
-            
             try
             {
+                filePath = CryptomatorPath.Normalize(filePath);
                 // Translate the virtual file path to the physical encrypted file path
                 var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
                 string encryptedFilePath = pathResult.StoragePath;
@@ -461,11 +452,9 @@ namespace UvfLib.Master.Decorators
 
         public override async Task<FileObject?> TryGetFileInfoAsync(string filePath, CancellationToken cancellationToken = default)
         {
-            // Normalize virtual path
-            filePath = PathNormalizer.NormalizeVirtualPath(filePath);
-            
             try
             {
+                filePath = CryptomatorPath.Normalize(filePath);
                 // Directories (incl. root) must report as a directory — the rest of this method is
                 // file-oriented and would otherwise treat a directory as a missing file.
                 if (filePath == PathNormalizer.VirtualRoot || await DirectoryExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
@@ -473,7 +462,7 @@ namespace UvfLib.Master.Decorators
                     return new FileObject(filePath)
                     {
                         IsDirectory = true,
-                        Filename = filePath == PathNormalizer.VirtualRoot ? "/" : Path.GetFileName(filePath),
+                        Filename = filePath == PathNormalizer.VirtualRoot ? "/" : CryptomatorPath.NameOf(filePath),
                         RealPath = filePath,
                         VirtualPath = filePath,
                         Size = 0,
@@ -502,7 +491,7 @@ namespace UvfLib.Master.Decorators
                 var virtualFileInfo = new FileObject(filePath)
                 {
                     IsDirectory = false,
-                    Filename = Path.GetFileName(filePath),
+                    Filename = CryptomatorPath.NameOf(filePath),
                     RealPath = filePath,
                     VirtualPath = filePath,
                     Size = decryptedSize,
@@ -531,6 +520,9 @@ namespace UvfLib.Master.Decorators
             await CallerContext.LeaveAsync();
             try
             {
+                sourceFilePath = CryptomatorPath.Normalize(sourceFilePath);
+                destinationFilePath = CryptomatorPath.Normalize(destinationFilePath);
+
                 // Validate input paths
                 if (string.IsNullOrEmpty(sourceFilePath) || sourceFilePath == "/")
                 {
@@ -662,8 +654,8 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // 1. Ensure parent directory exists for the virtual path
-                string? parentDir = Path.GetDirectoryName(virtualPath);
-                if (!string.IsNullOrEmpty(parentDir) && parentDir != "/" && !await DirectoryExistsAsync(parentDir, cancellationToken).ConfigureAwait(false))
+                string parentDir = ParentPathOf(virtualPath) ?? CryptomatorPath.Root;
+                if (parentDir != CryptomatorPath.Root && !await DirectoryExistsAsync(parentDir, cancellationToken).ConfigureAwait(false))
                 {
                     await CreateDirectoryAsync(parentDir, cancellationToken).ConfigureAwait(false);
                 }
@@ -810,7 +802,7 @@ namespace UvfLib.Master.Decorators
             CancellationToken cancellationToken)
         {
             // Extract the filename from the virtual path
-            string filename = Path.GetFileName(virtualPath);
+            string filename = CryptomatorPath.NameOf(CryptomatorPath.Normalize(virtualPath));
             
             // Encrypt the filename using the parent directory metadata
             if (pathResult.ParentMetadata == null)
@@ -868,7 +860,7 @@ namespace UvfLib.Master.Decorators
             CancellationToken cancellationToken)
         {
             // For shortened filenames, we can use the vault's method which applies shortening
-            string filename = Path.GetFileName(virtualPath);
+            string filename = CryptomatorPath.NameOf(CryptomatorPath.Normalize(virtualPath));
             
             if (pathResult.ParentMetadata == null)
             {

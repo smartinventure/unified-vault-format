@@ -301,9 +301,7 @@ namespace UvfLib.Master
             // The UVF storage has its own rules: a backslash can be part of a name there.
             if (_vaultFormat == VaultFormat.UvfV3) return path;
 
-            // Replace backslashes with forward slashes
-            path = path.Replace("\\", "/");
-
+            // A backslash is no separator in a Cryptomator vault either (CryptomatorPath), so it is left as it is.
             // Remove duplicate slashes (including leading ones)
             while (path.Contains("//"))
                 path = path.Replace("//", "/");

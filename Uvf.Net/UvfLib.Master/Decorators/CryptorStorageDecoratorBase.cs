@@ -425,6 +425,9 @@ namespace UvfLib.Master.Decorators
             return new StoredFileTarget(path, await _underlyingFiles.ReserveAsync([path], cancellationToken).ConfigureAwait(false));
         }
 
+        /// <summary>The directory a virtual path is in, by the path rules of the format.</summary>
+        private protected virtual string? ParentPathOf(string virtualPath) => Path.GetDirectoryName(virtualPath);
+
         /// <summary>Throws if no file can have this path. Called before a missing parent directory is created.</summary>
         private protected virtual void EnsureCanBeCreated(string virtualPath)
         {
@@ -514,7 +517,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // 1. Ensure parent directory exists for the virtual path
-                string? parentDir = Path.GetDirectoryName(virtualPath);
+                string? parentDir = ParentPathOf(virtualPath);
                 // Normalize empty parent directory to root "/"
                 if (string.IsNullOrEmpty(parentDir))
                 {
@@ -817,10 +820,11 @@ namespace UvfLib.Master.Decorators
         /// not into itself, not over a file, and over an existing directory only when that one is empty (it is
         /// removed). Returns false when both paths are the same, as there is nothing to move.
         /// </summary>
-        protected async Task<bool> PrepareDirectoryMoveAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
+        /// <param name="source">The normalized path of the directory.</param>
+        /// <param name="destination">The normalized path it is moved to.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        protected async Task<bool> PrepareDirectoryMoveAsync(string source, string destination, CancellationToken cancellationToken)
         {
-            string source = PathNormalizer.NormalizeVirtualPath(sourcePath);
-            string destination = PathNormalizer.NormalizeVirtualPath(destinationPath);
             if (string.Equals(source, destination, StringComparison.Ordinal))
             {
                 return false;

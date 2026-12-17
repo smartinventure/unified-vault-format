@@ -53,9 +53,9 @@ namespace UvfLib.Master.PathTranslators
         public async Task<VaultPathResult> TranslateToStoragePathAsync(string virtualPath)
         {
             // Normalize the virtual path first
-            virtualPath = PathNormalizer.NormalizeVirtualPath(virtualPath);
+            virtualPath = CryptomatorPath.Normalize(virtualPath);
             
-            if (virtualPath == PathNormalizer.VirtualRoot)
+            if (virtualPath == CryptomatorPath.Root)
             {
                 // Root directory - return the root directory path
                 string rootDirPath = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
@@ -70,7 +70,7 @@ namespace UvfLib.Master.PathTranslators
             }
 
             // Split path into components
-            string[] pathParts = virtualPath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            string[] pathParts = CryptomatorPath.Split(virtualPath);
             
             // Navigate through the directory hierarchy using REFERENCE directories
             DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
@@ -272,16 +272,7 @@ namespace UvfLib.Master.PathTranslators
         /// </summary>
         public async Task CreateDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken = default)
         {
-            // Normalize the virtual path
-            virtualDirPath = PathNormalizer.NormalizeVirtualPath(virtualDirPath);
-            
-            if (virtualDirPath == PathNormalizer.VirtualRoot)
-            {
-                // Root directory should already exist
-                return;
-            }
-
-            string[] pathParts = virtualDirPath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            string[] pathParts = CryptomatorPath.Split(virtualDirPath);
             
             DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
             string rootDirPathNormalized = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
@@ -461,9 +452,9 @@ namespace UvfLib.Master.PathTranslators
         internal async Task<(string Reference, string Content)> FindDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken)
         {
             // Normalize the virtual path
-            virtualDirPath = PathNormalizer.NormalizeVirtualPath(virtualDirPath);
+            virtualDirPath = CryptomatorPath.Normalize(virtualDirPath);
             
-            if (virtualDirPath == PathNormalizer.VirtualRoot)
+            if (virtualDirPath == CryptomatorPath.Root)
             {
                 throw new ArgumentException("Cannot delete root directory", nameof(virtualDirPath));
             }
@@ -530,7 +521,7 @@ namespace UvfLib.Master.PathTranslators
             var destinationParent = destination.ParentMetadata
                 ?? throw new IOException($"Cannot resolve the parent of '{destinationVirtualPath}'");
 
-            string destinationName = Path.GetFileName(PathNormalizer.NormalizeVirtualPath(destinationVirtualPath));
+            string destinationName = CryptomatorPath.NameOf(CryptomatorPath.Normalize(destinationVirtualPath));
             string fullEncryptedName = _vault.EncryptFilename(destinationName, destinationParent);
 
             await ReferenceDirectoryMover.MoveAsync(

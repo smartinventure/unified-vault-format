@@ -22,7 +22,7 @@ namespace UvfLib.Master.Decorators
         public override async Task DeleteEmptyDirectoryAsync(string path, CancellationToken cancellationToken = default)
         {
             await CallerContext.LeaveAsync();
-            string directoryPath = PathNormalizer.NormalizeVirtualPath(path);
+            string directoryPath = CryptomatorPath.Normalize(path);
             if (directoryPath == PathNormalizer.VirtualRoot)
             {
                 throw new ArgumentException("Cannot delete the root directory", nameof(path));

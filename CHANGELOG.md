@@ -118,6 +118,15 @@ Other ABI behavior:
   data is visible to them at once, and for overlapping bytes the last write wins, byte by byte. See the README.
 - Cryptomator: overwriting an existing file with a long name (stored in a `.c9s` folder) now truncates it first. Before,
   blocks of the old, longer content stayed behind the new content. New files are written byte for byte as before.
+- Cryptomator: a backslash is no longer a path separator. As in Cryptomator, only `/` separates names, so on Linux and
+  macOS `\` is an ordinary character of a name: `/a\b` is one entry, and deleting it no longer deletes `/a/b` with
+  its content. On Windows, where no name can contain one, a path with a backslash is refused (`InvalidNameException`,
+  wrapped in `IOException` by changing calls; the exists checks answer false). This holds for every call, including
+  `VaultManager`, which no longer turns backslashes into slashes for Cryptomator vaults.
+- Cryptomator: `SetTimesAsync` and `ChownAsync` change the stored entry (the file with the ciphertext, the folder of a
+  directory, the content directory of the root) instead of passing the cleartext path to the storage. A missing entry
+  throws `FileNotFoundException`.
+- Cryptomator: listing and moving directories work on storages that list a file by its whole path (`MemoryStorage`).
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
