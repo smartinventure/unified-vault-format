@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Core.Api;
 
 namespace UvfLib.Tests.integration
 {
@@ -124,7 +125,7 @@ namespace UvfLib.Tests.integration
             await vault.Manager.CreateDirectoryAsync("/src");
             await vault.Manager.WriteAllBytesAsync("/dst/keep.bin", Content);
 
-            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.MoveAsync("/src", "/dst", overwrite: true));
+            await Assert.ThrowsExceptionAsync<DirectoryNotEmptyException>(() => vault.Manager.MoveAsync("/src", "/dst", overwrite: true));
 
             CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync("/dst/keep.bin"));
             Assert.IsTrue(await vault.Manager.DirectoryExistsAsync("/src"));

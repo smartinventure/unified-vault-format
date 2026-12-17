@@ -120,7 +120,9 @@ Other ABI behavior:
 - A move of a directory onto an existing directory replaces it only under the same rule. Before, the destination's
   hidden entries were deleted with it: in UVF sidecar conflict copies and sidecars with other content, in Cryptomator
   every file that the listing does not show. The check and the deletion cannot race with a
-  file being created in the directory through the same vault. UVF and Cryptomator.
+  file being created in the directory through the same vault. UVF and Cryptomator. A destination that is not empty
+  throws `DirectoryNotEmptyException` (C ABI: `DIRECTORY_NOT_EMPTY`, `-12`), as `DeleteEmptyDirectoryAsync` does;
+  before, a plain `IOException`.
 - Opening, reading or changing a damaged file through the vault (streams, handles, `ReadAllBytesAsync` and the like)
   throws `DamagedFileException`, an `IOException` whose inner exception is the error of the decryption. Before, that
   error came out as it was: `AuthenticationFailedException`, `InvalidCiphertextException`,

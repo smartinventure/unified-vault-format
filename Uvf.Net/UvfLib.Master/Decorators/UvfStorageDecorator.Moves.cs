@@ -226,11 +226,11 @@ namespace UvfLib.Master.Decorators
                     string content = _resolver.ContentPath(existing.Metadata!);
                     _structure.Claims.EnsureFree(content);
                     bool isSameDirectory = passed.Contains(content);
-                    using (IDisposable? closed = isSameDirectory ? null : _structure.Gates.CloseToRemove(content))
+                    using (IDisposable? closed = isSameDirectory ? null : _structure.Gates.CloseToRemoveEmpty(content))
                     {
                         if (!isSameDirectory && !await _leftovers.HoldsNothingToLoseAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
                         {
-                            throw new IOException("The destination directory is not empty, or its content directory belongs to another one.");
+                            throw new DirectoryNotEmptyException("The destination directory is not empty, or its content directory belongs to another one.");
                         }
 
                         await _remover.DeleteEmptyAsync(target.StoredPath, existing.Metadata!, passed, cancellationToken).ConfigureAwait(false);

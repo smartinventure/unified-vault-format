@@ -50,8 +50,8 @@ namespace UvfLib.Master.Decorators
 
         /// <inheritdoc/>
         private protected override Task DeleteEmptyMoveDestinationAsync(string directoryPath, CancellationToken cancellationToken)
-            => DeleteIfEmptyAsync(directoryPath, () => new IOException(
-                $"Destination directory is not empty, also counting entries that a listing leaves out: {directoryPath}"), cancellationToken);
+            => DeleteIfEmptyAsync(directoryPath, () => new DirectoryNotEmptyException(
+                "The destination directory is not empty, also counting entries that a listing leaves out."), cancellationToken);
 
         /// <summary>
         /// Deletes a directory if its content directory holds nothing but the directory ID backup: everything else, also

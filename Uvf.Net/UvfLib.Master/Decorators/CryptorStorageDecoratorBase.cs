@@ -822,7 +822,7 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>Removes a directory that a moved one replaces, if it is empty.</summary>
-        /// <exception cref="IOException">It is not empty.</exception>
+        /// <exception cref="UvfLib.Core.Api.DirectoryNotEmptyException">It is not empty.</exception>
         private protected virtual async Task DeleteEmptyMoveDestinationAsync(string directoryPath, CancellationToken cancellationToken)
         {
             await EnsureEmptyAsync(directoryPath, cancellationToken).ConfigureAwait(false);
@@ -833,7 +833,7 @@ namespace UvfLib.Master.Decorators
         {
             if ((await ReadDirAsync(directoryPath, readOnly: true, cancellationToken).ConfigureAwait(false)).Any())
             {
-                throw new IOException($"Destination directory is not empty: {directoryPath}");
+                throw new UvfLib.Core.Api.DirectoryNotEmptyException("The destination directory is not empty.");
             }
         }
 

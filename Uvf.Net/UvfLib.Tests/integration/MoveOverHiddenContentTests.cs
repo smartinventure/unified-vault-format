@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Core.Api;
 using static UvfLib.Tests.Uvf.UvfStreamFixture;
 
 namespace UvfLib.Tests.integration
@@ -35,7 +36,7 @@ namespace UvfLib.Tests.integration
 
             Exception? thrown = await CatchAsync(() => vault.Manager.MoveAsync(Source, Destination, overwrite: true));
 
-            Assert.IsInstanceOfType(thrown, typeof(IOException));
+            Assert.IsInstanceOfType(thrown, typeof(DirectoryNotEmptyException));
             Assert.IsTrue(File.Exists(hidden), "the hidden file must stay");
             Assert.IsTrue(await vault.Manager.DirectoryExistsAsync(Source));
             Assert.IsTrue(await vault.Manager.DirectoryExistsAsync(Destination));
