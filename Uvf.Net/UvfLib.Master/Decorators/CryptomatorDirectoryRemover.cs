@@ -173,9 +173,9 @@ namespace UvfLib.Master.Decorators
             await files.DeleteAsync(folder, () => links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken)).ConfigureAwait(false);
         }
 
-        /// <exception cref="IOException">A call is using one of the files.</exception>
+        /// <exception cref="FileBusyException">A call is using one of the files.</exception>
         private FileReservation Reserve(IReadOnlyCollection<string> paths)
-            => files.TryReserve(paths) ?? throw new IOException("A file in the directory is being read or written at the moment.");
+            => files.TryReserve(paths) ?? throw new FileBusyException("A file in the directory is being read or written at the moment.");
 
         /// <summary>Deletes the content directory of a directory that is out of the vault, if it holds nothing but its ID backup.</summary>
         private async Task DeleteRetiredContentAsync(string content)

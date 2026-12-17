@@ -48,6 +48,7 @@ namespace UvfLib.Master.Exports
         public const int TITAN_VAULT_ERROR_RECOVERY_KEY_OUTDATED = -11; // RecoveryKeyOutdatedException
         public const int TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY = -12;   // DirectoryNotEmptyException
         public const int TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY = -13;  // mistyped, old format, or of another vault
+        public const int TITAN_VAULT_ERROR_FILE_BUSY = -14;             // FileBusyException
         public const int TITAN_VAULT_ERROR_INTERNAL = -100;
 
         // Vault format constants

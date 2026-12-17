@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using StorageLib.Abstractions;
+using UvfLib.Core.Api;
 
 namespace UvfLib.Tests.integration
 {
@@ -67,7 +68,7 @@ namespace UvfLib.Tests.integration
             await vault.Storage.CloseAsync("/a/f", handle);
 
             Assert.IsTrue(isDeleteFinished, "the deletion waited for the write");
-            await Assert.ThrowsExceptionAsync<IOException>(() => delete);
+            await Assert.ThrowsExceptionAsync<FileBusyException>(() => delete);
             CollectionAssert.AreEqual(new[] { "/a/", "/a/f=" + Convert.ToHexString(Old) }, await vault.TreeAsync());
             await vault.Manager.DeleteDirectoryAsync("/a");
             CollectionAssert.AreEqual(Array.Empty<string>(), await vault.TreeAsync());

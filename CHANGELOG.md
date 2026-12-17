@@ -76,7 +76,9 @@ New functions:
 Removed: `titan_vault_rotate_keys_pubkey` (it did the same as `titan_vault_rotate_keys`).
 
 New error codes: `-8` VAULT_ROLLED_BACK, `-9` VAULT_FILE_CHANGED, `-10` VAULT_FILE_MISSING, `-11`
-RECOVERY_KEY_OUTDATED, `-12` DIRECTORY_NOT_EMPTY, `-13` INVALID_RECOVERY_KEY. A wrong password stays `-3`.
+RECOVERY_KEY_OUTDATED, `-12` DIRECTORY_NOT_EMPTY, `-13` INVALID_RECOVERY_KEY, `-14` FILE_BUSY
+(`titan_vault_delete_directory` of a Cryptomator vault refused because a file inside is being read or written at
+that moment). A wrong password stays `-3`.
 
 Other ABI behavior:
 
@@ -127,7 +129,9 @@ Other ABI behavior:
   throws `DamagedFileException`, an `IOException` whose inner exception is the error of the decryption. Before, that
   error came out as it was: `AuthenticationFailedException`, `InvalidCiphertextException`,
   `AuthenticationTagMismatchException`, or `ArgumentException` for a UVF header without the signature.
-- New exceptions: `DamagedFileException`, `VaultFileRolledBackException`,
+- Deleting a Cryptomator directory while a file inside is being read or written throws `FileBusyException`, an
+  `IOException`, unwrapped. Before, a plain `IOException` wrapped in another one.
+- New exceptions: `DamagedFileException`, `FileBusyException`, `VaultFileRolledBackException`,
   `VaultFileChangedException`, `VaultFileMissingException`, `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
 - `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
   and its folder, but left those of the directories below. Delete directories through the vault
@@ -168,7 +172,7 @@ Other ABI behavior:
   again, deleting its parent, or creating or moving a directory or file to its name finishes the work. Listings no
   longer show a `.c9r` folder with neither a `dir.c9r` nor a `symlink.c9r`. `DeleteEmptyDirectoryAsync` and a move
   onto an empty directory delete the same way. A file that is being read or written at that moment stops the deletion
-  with an `IOException`; a handle that stays open on a deleted file never reaches a new file of the same name.
+  with a `FileBusyException` (an `IOException`); a handle that stays open on a deleted file never reaches a new file of the same name.
 - Cryptomator: deleting a directory never follows a link of the file system: a link inside is deleted as a link (on a
   `LocalStorage`; storages that cannot delete a link without following it refuse with an `IOException`), and a content
   directory that is a link, or holds the ID of another directory, stops the deletion before the first change. A

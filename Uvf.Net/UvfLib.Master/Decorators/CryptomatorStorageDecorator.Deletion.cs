@@ -12,6 +12,7 @@ namespace UvfLib.Master.Decorators
         /// the call can be repeated. The target of a link of the file system stays, and so does the directory that a copied
         /// dir.c9r with a name the listing does not accept leads to.
         /// </summary>
+        /// <exception cref="FileBusyException">A file below is being read or written at the moment; what is deleted stays deleted.</exception>
         public override async Task DeleteDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
         {
             await CallerContext.LeaveAsync();
@@ -41,7 +42,7 @@ namespace UvfLib.Master.Decorators
 
                 await _remover.DeleteAsync(found.Folder, found.Metadata, found.Parents, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not FileBusyException)
             {
                 _logger?.LogError(ex, "Error deleting Cryptomator directory");
                 throw new IOException($"Failed to delete directory '{directoryPath}': {ex.Message}", ex);

@@ -1,4 +1,5 @@
 using StorageLib.Abstractions;
+using UvfLib.Core.Api;
 using UvfLib.Master.Common;
 
 namespace UvfLib.Master.Decorators
@@ -20,7 +21,8 @@ namespace UvfLib.Master.Decorators
         /// <param name="node">Where the node belongs.</param>
         /// <param name="found">The node as found in the same directory.</param>
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
-        /// <exception cref="IOException">There is another node already, one of the files is being opened or written, or the storage failed.</exception>
+        /// <exception cref="FileBusyException">One of the files is being opened or written.</exception>
+        /// <exception cref="IOException">There is another node already, or the storage failed.</exception>
         public async Task StoreAsCanonicalAsync(UvfNode node, FileObject found, CancellationToken cancellationToken)
         {
             await CallerContext.LeaveAsync();
@@ -29,7 +31,7 @@ namespace UvfLib.Master.Decorators
 
             // The file has a name that cannot be opened, so no handle has content for it. Does not wait, as a listing must not depend on a file that hangs. The next one tries again.
             using FileReservation reserved = files.TryReserve([source, node.StoredPath])
-                ?? throw new IOException("The file is in use.");
+                ?? throw new FileBusyException("The file is being read or written at the moment.");
             using (await changes.EnterAsync(cancellationToken).ConfigureAwait(false))
             {
                 UvfEntry existing = await inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);

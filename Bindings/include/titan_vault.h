@@ -100,6 +100,11 @@ extern "C" {
 /* The recovery key is incomplete, contains a wrong word, has a pre-2.0 format,
  * or belongs to another vault. */
 #define TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY -13
+/* titan_vault_delete_directory (Cryptomator vaults): a file inside is being
+ * read or written through this vault handle at this very moment, so the call
+ * refused instead of waiting. What was deleted before stays deleted; repeat the
+ * call later. Not an error of the storage, and nothing is damaged. */
+#define TITAN_VAULT_ERROR_FILE_BUSY           -14
 #define TITAN_VAULT_ERROR_INTERNAL            -100
 
 /* Name shortening threshold (name_shortening_threshold argument of
