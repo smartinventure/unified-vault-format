@@ -8,6 +8,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using StorageLib.Abstractions;
 using StorageLib.Connectors;
 using UvfLib.Master;
+using UvfLib.Master.Common;
 
 namespace UvfLib.Tests.integration
 {
@@ -129,6 +130,29 @@ namespace UvfLib.Tests.integration
             string[] before = await ContentDirectoriesAsync();
             await Manager.CreateDirectoryAsync(path);
             return (await ContentDirectoriesAsync()).Except(before).Single().TrimEnd('/');
+        }
+
+        /// <summary>Creates one directory; returns its folder with the dir.c9r and its content directory in the storage.</summary>
+        public async Task<(string Folder, string Content)> CreateDirectoryFoldersAsync(string path)
+        {
+            string[] before = await StoredAsync();
+            await Manager.CreateDirectoryAsync(path);
+            string[] added = (await StoredAsync()).Except(before).ToArray();
+            string dirFile = added.Single(item => item.EndsWith("/dir.c9r", StringComparison.Ordinal));
+            string content = added.Single(item => item.StartsWith("/d/", StringComparison.Ordinal) && item.EndsWith('/') && item.Count(c => c == '/') == 4);
+            return (dirFile[..dirFile.LastIndexOf('/')], content.TrimEnd('/'));
+        }
+
+        /// <summary>Copies a folder of the storage with the files in it, as a sync service may do.</summary>
+        public async Task CopyStoredFolderAsync(string from, string to)
+        {
+            await Stored.CreateDirectoryAsync(to);
+            foreach (FileObject item in await Stored.ReadDirAsync(from))
+            {
+                string name = Path.GetFileName(item.Filename);
+                byte[] content = await StorageFileContent.ReadAsync(Stored, $"{from}/{name}");
+                await StorageFileContent.WriteAsync(Stored, $"{to}/{name}", content);
+            }
         }
 
         /// <summary>Lets calls of the storage fail; the predicate gets the member and the number of the call, from 1.</summary>

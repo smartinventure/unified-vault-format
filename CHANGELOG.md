@@ -130,6 +130,10 @@ Other ABI behavior:
 - Cryptomator: `FileExistsAsync` and `DirectoryExistsAsync` throw an `IOException` when the storage fails, as they do
   for UVF vaults, instead of answering false. "No" means that there is no such entry, or that a directory on the way is
   missing or damaged.
+- Cryptomator: a directory with a long name (a `.c9s` folder) inside another directory gets its `name.c9s` in its own
+  folder, as Cryptomator writes it. Before, the file went to a stray folder inside the parent's folder, so Cryptomator
+  did not show the directory, and on storages that do not create missing folders (`MemoryStorage`) creating it failed.
+  Directories created so by earlier versions stay hidden from Cryptomator.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

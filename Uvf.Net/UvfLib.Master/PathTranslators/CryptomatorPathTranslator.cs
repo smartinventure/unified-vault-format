@@ -72,38 +72,7 @@ namespace UvfLib.Master.PathTranslators
             // Split path into components
             string[] pathParts = CryptomatorPath.Split(virtualPath);
             
-            // Navigate through the directory hierarchy using REFERENCE directories
-            DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
-            string rootDirPathNormalized = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-            string currentReferenceDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPathNormalized);
-
-            // Process each directory part except the last (which might be a file)
-            for (int i = 0; i < pathParts.Length - 1; i++)
-            {
-                string dirName = pathParts[i];
-                
-                // Encrypt directory name using current directory's metadata
-                string encryptedDirName = _vault.EncryptFilename(dirName, currentDirMetadata);
-                
-                // Check if name shortening is needed and get the actual directory name
-                string actualDirectoryName;
-                if (NameShorteningHelper.NeedsShortening(encryptedDirName))
-                {
-                    actualDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedDirName);
-                }
-                else
-                {
-                    actualDirectoryName = encryptedDirName;
-                }
-                
-                // The subdirectory's <name>.c9r reference entry lives in the CURRENT directory's CONTENT
-                // directory (not in the previous reference directory). Resolving it from the content
-                // directory each step is what lets nested paths (a/b/c) hop between content directories.
-                currentReferenceDir = Path.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
-
-                // Load the subdirectory metadata from dir.c9r in the REFERENCE directory
-                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, CancellationToken.None).ConfigureAwait(false);
-            }
+            DirectoryMetadata currentDirMetadata = await ResolveParentAsync(pathParts, passed: null).ConfigureAwait(false);
 
             // Handle the final path component (could be file or directory)
             string finalName = pathParts[pathParts.Length - 1];
@@ -168,6 +137,55 @@ namespace UvfLib.Master.PathTranslators
                     RequiresDirectoryCreation = isShortened // Shortened files need directory creation
                 };
             }
+        }
+
+        /// <summary>The content directories of the root and of every directory above the entry at a path.</summary>
+        /// <exception cref="DirectoryNotFoundException">A directory on the way is missing.</exception>
+        internal async Task<List<string>> FindParentContentsAsync(string virtualPath)
+        {
+            var passed = new List<string>();
+            await ResolveParentAsync(CryptomatorPath.Split(virtualPath), passed).ConfigureAwait(false);
+            return passed;
+        }
+
+        /// <summary>Walks to the directory that holds the last name of a path, from the root.</summary>
+        /// <param name="pathParts">The names in the path.</param>
+        /// <param name="passed">Gets the content directories on the way, from the root's.</param>
+        private async Task<DirectoryMetadata> ResolveParentAsync(string[] pathParts, ICollection<string>? passed)
+        {
+            DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
+            passed?.Add(ContentDirOf(currentDirMetadata));
+
+            // Process each directory part except the last (which might be a file)
+            for (int i = 0; i < pathParts.Length - 1; i++)
+            {
+                string dirName = pathParts[i];
+                
+                // Encrypt directory name using current directory's metadata
+                string encryptedDirName = _vault.EncryptFilename(dirName, currentDirMetadata);
+                
+                // Check if name shortening is needed and get the actual directory name
+                string actualDirectoryName;
+                if (NameShorteningHelper.NeedsShortening(encryptedDirName))
+                {
+                    actualDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedDirName);
+                }
+                else
+                {
+                    actualDirectoryName = encryptedDirName;
+                }
+                
+                // The subdirectory's <name>.c9r reference entry lives in the CURRENT directory's CONTENT
+                // directory (not in the previous reference directory). Resolving it from the content
+                // directory each step is what lets nested paths (a/b/c) hop between content directories.
+                string currentReferenceDir = Path.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
+
+                // Load the subdirectory metadata from dir.c9r in the REFERENCE directory
+                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, CancellationToken.None).ConfigureAwait(false);
+                passed?.Add(ContentDirOf(currentDirMetadata));
+            }
+
+            return currentDirMetadata;
         }
 
         public async Task<string?> TranslateToVirtualPathAsync(string storagePath)
@@ -275,8 +293,6 @@ namespace UvfLib.Master.PathTranslators
             string[] pathParts = CryptomatorPath.Split(virtualDirPath);
             
             DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
-            string rootDirPathNormalized = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-            string currentReferenceDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPathNormalized);
 
             // Navigate through the path, creating directories as needed
             foreach (string dirName in pathParts)
@@ -311,7 +327,6 @@ namespace UvfLib.Master.PathTranslators
                 if (await _underlyingStorage.FileExistsAsync(Path.Combine(subDirReferenceDir, "dir.c9r"), cancellationToken).ConfigureAwait(false))
                 {
                     currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(subDirReferenceDir, cancellationToken).ConfigureAwait(false);
-                    currentReferenceDir = subDirReferenceDir;
                     continue;
                 }
 
@@ -321,7 +336,7 @@ namespace UvfLib.Master.PathTranslators
                 if (needsShortening)
                 {
                     await CreateNameFileForShortenedDirectoryAsync(
-                        currentReferenceDir, actualDirectoryName, encryptedSubDirName, cancellationToken).ConfigureAwait(false);
+                        ContentDirOf(currentDirMetadata), actualDirectoryName, encryptedSubDirName, cancellationToken).ConfigureAwait(false);
                 }
                 
                 // 4. Create dir.c9r file (plaintext UUID) using IStorage interface
@@ -434,7 +449,6 @@ namespace UvfLib.Master.PathTranslators
                 
                 // Move to the next level
                 currentDirMetadata = subDirMetadata;
-                currentReferenceDir = subDirReferenceDir;
             }
         }
 
