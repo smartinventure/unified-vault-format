@@ -31,7 +31,7 @@ public class VaultFileSafetyTests
         recorder.BeforeCall = FailOn(failingCall);
 
         await Assert.ThrowsExceptionAsync<IOException>(
-            () => new VaultFileStore(storage, "/").ReplaceAsync(FileName, s_new, CancellationToken.None));
+            () => new VaultFileStore(storage, "/").ReplaceAsync(FileName, s_old, s_new, CancellationToken.None));
 
         CollectionAssert.AreEqual(s_old, File.ReadAllBytes(directory.VaultFile));
         Assert.AreEqual(1, directory.Files().Length, "The temporary file is still there.");
@@ -45,7 +45,7 @@ public class VaultFileSafetyTests
         File.WriteAllBytes($"{directory.VaultFile}.{Guid.NewGuid():N}.tmp", new byte[10_000]);
         (IStorage storage, RecordingStorageProxy recorder) = await OpenStorageAsync(directory);
 
-        await new VaultFileStore(storage, "/").ReplaceAsync(FileName, s_new, CancellationToken.None);
+        await new VaultFileStore(storage, "/").ReplaceAsync(FileName, s_old, s_new, CancellationToken.None);
 
         CollectionAssert.AreEqual(s_new, File.ReadAllBytes(directory.VaultFile));
         Assert.AreEqual(2, directory.Files().Length);

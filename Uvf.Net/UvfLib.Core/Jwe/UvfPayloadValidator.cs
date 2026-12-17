@@ -33,7 +33,7 @@ public static class UvfPayloadValidator
         ValidateFormats(payload);
         if (specVersion >= UvfSpec.NameShorteningVersion)
         {
-            ValidateNameShorteningThreshold(payload.NameShorteningThreshold);
+            ValidateNameShorteningThreshold(specVersion, payload.NameShorteningThreshold);
         }
 
         ValidateRecipients(file.Recipients, payload.RecipientDetails);
@@ -42,6 +42,12 @@ public static class UvfPayloadValidator
             throw new VaultFileRolledBackException();
         }
     }
+
+    /// <summary>Whether a file of this spec version can have this threshold; null means that it has none.</summary>
+    internal static bool IsNameShorteningThresholdAllowed(int specVersion, int? threshold)
+        => threshold is null
+            || (specVersion >= UvfSpec.NameShorteningVersion
+                && threshold is UvfSpec.NameShorteningDisabled or >= UvfSpec.MinNameShorteningThreshold);
 
     private static void ValidateFormats(UvfPayload payload)
     {
@@ -61,9 +67,9 @@ public static class UvfPayloadValidator
         }
     }
 
-    private static void ValidateNameShorteningThreshold(int? threshold)
+    private static void ValidateNameShorteningThreshold(int specVersion, int? threshold)
     {
-        if (threshold is not (null or UvfSpec.NameShorteningDisabled or >= UvfSpec.MinNameShorteningThreshold))
+        if (!IsNameShorteningThresholdAllowed(specVersion, threshold))
         {
             throw new InvalidVaultFileException(
                 $"The {UvfSpec.NameShorteningThresholdMember} is neither {UvfSpec.NameShorteningDisabled} " +

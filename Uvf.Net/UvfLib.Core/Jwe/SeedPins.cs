@@ -38,6 +38,10 @@ public sealed class SeedPins
         return payload.Seeds.Values.Select(seed => DigestOf(seed, kdfSalt)).ToArray();
     }
 
+    /// <summary>Whether a payload contains every pinned seed.</summary>
+    /// <exception cref="InvalidVaultFileException">A seed or the kdfSalt is malformed.</exception>
+    public bool AreAllIn(UvfPayload payload) => AreAllIn(DigestsOf(payload));
+
     /// <summary>The digest of one seed in its text form.</summary>
     internal static byte[] DigestOf(string encodedSeed, byte[] kdfSalt)
     {

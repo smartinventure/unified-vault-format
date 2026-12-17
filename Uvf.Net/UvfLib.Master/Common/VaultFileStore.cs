@@ -148,10 +148,17 @@ namespace UvfLib.Master.Common
             throw new IOException($"No vault was created in this folder. {cause.Message}", cause);
         }
 
-        /// <summary>Replaces the file, whatever it contains, or creates it. See <see cref="VaultFileReplacement"/>.</summary>
+        /// <summary>
+        /// Replaces or creates the file with one for which no earlier version counts any more. Files of interrupted saves are
+        /// renamed first, see <see cref="SetAsideTemporaryFilesAsync"/>.
+        /// </summary>
+        /// <param name="fileName">The name of the file.</param>
+        /// <param name="previous">The content that the file must still have, or null if it must be missing.</param>
+        /// <param name="content">The new content.</param>
+        /// <exception cref="VaultFileChangedException">The file has another content.</exception>
         /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
-        public Task ReplaceAsync(string fileName, byte[] content, CancellationToken cancellationToken)
-            => new VaultFileReplacement(this, fileName, content).ReplaceAsync(expected: null, cancellationToken);
+        public Task RecoverAsync(string fileName, byte[]? previous, byte[] content)
+            => new VaultFileReplacement(this, fileName, content).RecoverAsync(previous);
 
         /// <summary>
         /// Replaces the file, but only if it still has the expected content. See <see cref="VaultFileReplacement"/>.
@@ -160,6 +167,37 @@ namespace UvfLib.Master.Common
         /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
         public Task ReplaceAsync(string fileName, byte[] expected, byte[] content, CancellationToken cancellationToken)
             => new VaultFileReplacement(this, fileName, content).ReplaceAsync(expected, cancellationToken);
+
+        /// <summary>
+        /// Gives the files of interrupted saves another name, so that none of them is ever put in place of a missing vault
+        /// file. They are kept, because deleting can't be undone.
+        /// </summary>
+        /// <param name="fileName">The name of the vault file.</param>
+        /// <param name="except">The name of the temporary file that stays.</param>
+        /// <exception cref="IOException">One of them can't be renamed.</exception>
+        public async Task SetAsideTemporaryFilesAsync(string fileName, string except)
+        {
+            foreach (string name in await ListTemporaryFilesAsync(fileName, CancellationToken.None).ConfigureAwait(false))
+            {
+                if (name == except)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await MoveAsync(name, VaultTemporaryFile.SetAsideNameFor(name), overwrite: false).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // Its saver may have finished or given up meanwhile.
+                    if (!await IsMissingAsync(PathOf(name), CancellationToken.None).ConfigureAwait(false))
+                    {
+                        throw new IOException($"{name}, a file of an interrupted save, could not be renamed. {fileName} was not changed.", ex);
+                    }
+                }
+            }
+        }
 
         /// <summary>Moves a file within the vault's folder. Not atomic if it overwrites.</summary>
         public Task MoveAsync(string source, string destination, bool overwrite)

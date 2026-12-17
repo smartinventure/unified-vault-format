@@ -253,10 +253,7 @@ public sealed partial class UvfVaultFile : IDisposable
 
     private static void EnsureThresholdAllowed(UvfVaultOptions options)
     {
-        bool isAllowed = options.NameShorteningThreshold is null
-            || (options.SpecVersion >= UvfSpec.NameShorteningVersion
-                && options.NameShorteningThreshold is UvfSpec.NameShorteningDisabled or >= UvfSpec.MinNameShorteningThreshold);
-        if (!isAllowed)
+        if (!UvfPayloadValidator.IsNameShorteningThresholdAllowed(options.SpecVersion, options.NameShorteningThreshold))
         {
             throw new ArgumentException("The name shortening threshold is not allowed for this spec version.", nameof(options));
         }

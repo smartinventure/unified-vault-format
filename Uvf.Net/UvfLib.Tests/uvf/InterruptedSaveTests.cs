@@ -154,7 +154,7 @@ public class InterruptedSaveTests
     }
 
     [TestMethod]
-    public async Task RecoverUvfVault_TemporaryFiles_WritesAnewAndLeavesThemAlone()
+    public async Task RecoverUvfVault_TemporaryFiles_WritesAnewAndSetsThemAside()
     {
         using CrashedVault vault = await CrashedVault.CreateAsync();
         string stale = vault.Folder.AddTemporaryFile(vault.WithBob);
@@ -163,7 +163,8 @@ public class InterruptedSaveTests
 
         using VaultManager opened = await vault.Folder.LoadAsync(NewPassword.ToCharArray());
         Assert.AreEqual("content", await opened.ReadAllTextAsync("/file.txt"));
-        CollectionAssert.AreEqual(new[] { stale }, vault.Folder.TemporaryFiles);
+        Assert.AreEqual(0, vault.Folder.TemporaryFiles.Length);
+        CollectionAssert.AreEqual(vault.WithBob, File.ReadAllBytes(stale + ".bak"));
     }
 
     [TestMethod]

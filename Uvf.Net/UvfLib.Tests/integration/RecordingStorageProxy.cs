@@ -37,6 +37,9 @@ namespace UvfLib.Tests.integration
         /// <summary>Runs before each MoveAsync, with the source and the target.</summary>
         public Action<string, string>? BeforeMove { get; set; }
 
+        /// <summary>Runs before each ReadAsync, with the path and the number of bytes that are asked for.</summary>
+        public Action<string, long>? BeforeRead { get; set; }
+
         /// <summary>Runs before each call, with the name of the member.</summary>
         public Action<string>? BeforeCall { get; set; }
 
@@ -78,6 +81,11 @@ namespace UvfLib.Tests.integration
             {
                 BeforePath?.Invoke(targetMethod.Name, path);
                 RecordChange(targetMethod.Name, path, args);
+                if (targetMethod.Name == nameof(IStorage.ReadAsync))
+                {
+                    BeforeRead?.Invoke(path, (long)args[3]!);
+                }
+
                 if (targetMethod.Name == nameof(IStorage.MoveAsync))
                 {
                     BeforeMove?.Invoke(path, (string)args[1]!);

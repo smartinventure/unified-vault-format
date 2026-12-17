@@ -48,12 +48,27 @@ namespace UvfLib.Master.Common
             await MoveIntoPlaceAsync(expected: null, overwrite: false).ConfigureAwait(false);
         }
 
-        /// <summary>Replaces the file, or creates it.</summary>
-        /// <param name="expected">The content the old file must have, or null if that doesn't matter.</param>
+        /// <summary>Replaces the file.</summary>
+        /// <param name="expected">The content the old file must have.</param>
         /// <param name="cancellationToken">Has no effect any more once the move has begun.</param>
         /// <exception cref="VaultFileChangedException">The file has another content than expected.</exception>
         /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
-        public async Task ReplaceAsync(byte[]? expected, CancellationToken cancellationToken)
+        public Task ReplaceAsync(byte[] expected, CancellationToken cancellationToken)
+            => ReplaceAsync(expected, () => EnsureThereAsExpectedAsync(expected, cancellationToken), cancellationToken);
+
+        /// <summary>
+        /// Replaces or creates the file, after which no earlier version counts any more. The files of interrupted saves are
+        /// renamed once the new version is on the disk, and before the move: whenever this is interrupted, either the old
+        /// file is there, or the new version is the only one that a reader can put in place.
+        /// </summary>
+        /// <param name="previous">The content the old file must have, or null if it must be missing.</param>
+        /// <exception cref="VaultFileChangedException">The file has another content.</exception>
+        /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
+        public Task RecoverAsync(byte[]? previous)
+            => ReplaceAsync(previous, () => PrepareRecoveryAsync(previous), CancellationToken.None);
+
+        // An expected content of null means that the file must be missing. The preparation runs right before the move.
+        private async Task ReplaceAsync(byte[]? expected, Func<Task> prepareMove, CancellationToken cancellationToken)
         {
             IDisposable entered;
             bool isWritten = false;
@@ -70,10 +85,9 @@ namespace UvfLib.Master.Common
 
             using (entered)
             {
-                bool isReplacing;
                 try
                 {
-                    isReplacing = await IsThereAsExpectedAsync(expected, cancellationToken).ConfigureAwait(false);
+                    await prepareMove().ConfigureAwait(false);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 catch (Exception error)
@@ -81,7 +95,7 @@ namespace UvfLib.Master.Common
                     throw await GiveUpAsync(error, expected, isWritten: true).ConfigureAwait(false);
                 }
 
-                await MoveIntoPlaceAsync(expected, overwrite: isReplacing).ConfigureAwait(false);
+                await MoveIntoPlaceAsync(expected, overwrite: expected is not null).ConfigureAwait(false);
             }
         }
 
@@ -95,21 +109,31 @@ namespace UvfLib.Master.Common
             }
         }
 
-        private async Task<bool> IsThereAsExpectedAsync(byte[]? expected, CancellationToken cancellationToken)
+        private async Task EnsureThereAsExpectedAsync(byte[] expected, CancellationToken cancellationToken)
         {
             byte[]? current = await store.TryReadAllBytesAsync(fileName, cancellationToken).ConfigureAwait(false);
-            if (expected is null)
-            {
-                return current is not null;
-            }
-
             if (current is null)
             {
                 // Another saver may be in the middle of a move. Don't interfere.
                 throw new IOException($"{fileName} is missing.");
             }
 
-            return current.AsSpan().SequenceEqual(expected) ? true : throw new VaultFileChangedException();
+            if (!current.AsSpan().SequenceEqual(expected))
+            {
+                throw new VaultFileChangedException();
+            }
+        }
+
+        private async Task PrepareRecoveryAsync(byte[]? previous)
+        {
+            byte[]? current = await store.TryReadAllBytesAsync(fileName, CancellationToken.None).ConfigureAwait(false);
+            bool isUnchanged = previous is null ? current is null : current is not null && current.AsSpan().SequenceEqual(previous);
+            if (!isUnchanged)
+            {
+                throw new VaultFileChangedException();
+            }
+
+            await store.SetAsideTemporaryFilesAsync(fileName, except: _temporaryName).ConfigureAwait(false);
         }
 
         // Before the move: deletes the temporary file if there is an undamaged vault file. Throws the error, or returns one

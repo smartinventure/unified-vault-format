@@ -10,6 +10,9 @@ namespace UvfLib.Master.Common
 
         public static string NewNameFor(string fileName) => $"{fileName}.{Guid.NewGuid():N}{Suffix}";
 
+        /// <summary>The name of such a file once it must not be used any more. It is not one of these names.</summary>
+        public static string SetAsideNameFor(string name) => name + ".bak";
+
         public static bool IsNameFor(string fileName, string name)
             => name.Length == fileName.Length + 1 + IdLength + Suffix.Length
                 && name.StartsWith(fileName + ".", StringComparison.Ordinal)
