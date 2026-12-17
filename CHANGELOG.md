@@ -1,0 +1,109 @@
+# Changelog
+
+## 2.0.0 (not released yet)
+
+TitanVault now writes vaults as the Unified Vault Format specifies them: spec v2 (draft, name shortening) for new
+vaults, and it reads spec v1 and v2. **UVF vaults created by TitanVault before 2.0 can no longer be opened, and their
+recovery keys can no longer be read.** Copy the files out with 1.x before you update. Cryptomator vaults (format 8)
+are not affected.
+
+### UVF format: old -> new
+
+| Area | 1.x | 2.0.0 |
+|---|---|---|
+| `vault.uvf` integrity | protected header not authenticated; a vault with a replaced header still unlocked | protected header authenticated as JWE AAD |
+| Truncated file | a file cut at a block boundary read short, without error | rejected; files whose length is a multiple of 32,740 bytes end in an empty EOF block |
+| Long names | names over 131 bytes cut irreversibly; the file was missing from listings | shortened reversibly above a threshold (spec v2, default 220 bytes), name kept in a sidecar |
+| Admin password change | silently removed every other user | keeps all users; a new seed is added |
+| Payload | own layout: `keys[]`, `seeds[]` with dates, `kdf` object, `rootDirId` | `fileFormat`, `nameFormat`, `seeds` map, `initialSeed`, `latestSeed`, `kdf`, `kdfSalt`, `recipientDetails` |
+| Seed ID | counter 1, 2, 3 ... | first 4 bytes of `kdf(seed, 32, "seedDigest")` |
+| Block size | cleartext 32,768 bytes, on disk 32,796 bytes | cleartext 32,740 bytes, on disk 32,768 bytes |
+| Block number in AD | int64 big-endian | uint32 big-endian |
+| Header version byte | 0 | the spec version (1 or 2) |
+| Header key | context `fileHeader` for files, directories and symlinks | separate contexts `fileHeader`, `dirHeader`, `symlinkHeader` |
+| Names | no normalization, no checks after decryption | NFC before encryption, strict checks after decryption |
+| `kid` | `uvflib.net.*` | reverse domain name `io.speedbits.uvf.*` |
+| PBES2 salt | `p2s` only | `alg` ‖ 0x00 ‖ `p2s` (RFC 7518, section 4.8.1.1) |
+| ECDH-ES+A256KW | Concat KDF AlgorithmID `A256KW`, `epk` as SPKI string | AlgorithmID `ECDH-ES+A256KW`, `epk` as JWK |
+| scrypt admin | invented `uvf.scrypt+A256KW` with an extra `crit` entry | `alg: A256KW` with vendor parameters |
+| Recipient public keys | in the clear (`uvf_user_pubkey`) | only inside the encrypted payload |
+| Add or remove a user | same CEK, no new seed | fresh CEK on every save; removing a user adds a seed |
+| Rollback protection | none | seed pins, stored by the application outside the vault |
+| Plain-names mode | `encryptFilenames: false` | removed; names are always encrypted |
+
+Every password change (admin or user), user removal, key rotation and recovery adds a new seed. The spec requires it
+only for a compromised password; the library cannot tell the difference.
+
+### Password costs
+
+- PBES2-HS512+A256KW (admin and password users): 210,000 iterations by default, 210,000 to 1,000,000 accepted when a
+  vault is created. **Other UVF applications must allow 210,000 iterations.** jose-jwt, for example, refuses more than
+  120,000 by default; its limit is configurable.
+- scrypt (admin only): N from 2^15 to 2^17, r = 8, p = 1.
+- A password user's `p2s` and `p2c` stay the same until that user's password changes. RFC 7518, section 4.8.1.1, asks
+  for a new `p2s` for every encryption; this is a deliberate deviation, see the README ("Password users").
+
+### C ABI (breaking; no compatibility shims)
+
+Changed signatures:
+
+- `titan_vault_create_uvf_vault`: the old `encrypt_filenames` argument is now `name_shortening_threshold`
+  (0 = recommended, 220; -1 = off; otherwise at least 46). The old value 1 is invalid and gives
+  `TITAN_VAULT_ERROR_INVALID_PARAMETER`.
+- `titan_vault_load_uvf_vault`, `titan_vault_load_uvf_vault_with_key`: two trailing parameters, the seed pins
+  (`const unsigned char* seed_pins, int seed_pin_count`, 32 bytes each; NULL/0 = none).
+- `titan_vault_add_user`, `titan_vault_add_user_by_public_key`, `titan_vault_remove_user`,
+  `titan_vault_change_uvf_user_password`, `titan_vault_change_uvf_admin_password`, `titan_vault_rotate_keys`: seed pins
+  in, the new seed digests out (`unsigned char** new_seed_digests, int* new_seed_digest_count`, freed with
+  `titan_vault_free_buffer`).
+- `titan_vault_rotate_keys`: the `vault_format` parameter is gone; it rotates the seed of a UVF vault.
+- `titan_vault_get_vault_users`: seed pins in, and an optional second array with the public key fingerprint of each
+  user (NULL for the admin and password users).
+
+New functions:
+
+- `titan_vault_get_last_error_code`: the code of the last failure on the calling thread.
+- `titan_vault_get_seed_digests`: the digests to pin after loading a vault.
+- `titan_vault_replace_compromised_uvf_admin_password`: changes an admin password that somebody else may know and
+  removes all password users.
+- `titan_vault_public_key_fingerprint`: the fingerprint of a user's own public key, to compare with the list of users.
+- `titan_vault_create_recovery_key`, `titan_vault_recover_uvf_vault` (returns the new recovery key).
+- `titan_vault_delete_empty_directory`: deletes a directory only if it is empty.
+- `titan_vault_free_buffer`.
+
+Removed: `titan_vault_rotate_keys_pubkey` (it did the same as `titan_vault_rotate_keys`).
+
+New error codes: `-8` VAULT_ROLLED_BACK, `-9` VAULT_FILE_CHANGED, `-10` VAULT_FILE_MISSING, `-11`
+RECOVERY_KEY_OUTDATED, `-12` DIRECTORY_NOT_EMPTY, `-13` INVALID_RECOVERY_KEY. A wrong password stays `-3`.
+
+Other ABI behavior:
+
+- The last error message and code are per thread. Read them on the thread that made the failing call.
+- `titan_vault_free_string` overwrites the string before freeing it.
+- `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
+  (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
+
+### .NET API (breaking)
+
+- `VaultManager.CreateUvfVaultAsync` takes `UvfVaultOptions` (spec version, name shortening threshold, KDF) instead of
+  `encryptFilenames`.
+- Loading and every edit of `vault.uvf` take `SeedPins`. The static edits (`AddUserToVaultAsync`, `RotateVaultKeysAsync`,
+  ...) return the digests to pin; on an open vault, `VaultManager.SeedDigests` gives them.
+- `ReplaceCompromisedAdminPasswordAsync` / `ReplaceCompromisedUvfAdminPasswordAsync` next to the routine
+  `ChangeAdminPasswordAsync`.
+- `RecoverUvfVaultAsync` takes the pins as last parameter and returns the new recovery key.
+- `GetVaultUsersAsync` returns `VaultRecipient` with a public key fingerprint; `VaultRecipient.FingerprintOf` computes a
+  user's own.
+- `DeleteEmptyDirectoryAsync` throws `DirectoryNotEmptyException` if the directory has any content, including entries
+  that listings hide (name sidecars, conflict copies, rejected names). The check and the deletion cannot race with a
+  file being created in the directory through the same vault. UVF and Cryptomator.
+- New exceptions: `VaultFileRolledBackException`, `VaultFileChangedException`, `VaultFileMissingException`,
+  `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
+
+### Behavior
+
+- Several handles on one file in one vault take turns: every write call is atomic for the other handles, unflushed
+  data is visible to them at once, and for overlapping bytes the last write wins, byte by byte. See the README.
+- Cryptomator: overwriting an existing file with a long name (stored in a `.c9s` folder) now truncates it first. Before,
+  blocks of the old, longer content stayed behind the new content. New files are written byte for byte as before.
+- The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
