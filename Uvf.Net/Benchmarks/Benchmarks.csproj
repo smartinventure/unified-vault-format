@@ -12,7 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\UvfLib\UvfLib.csproj" />
+    <ProjectReference Include="..\UvfLib.Master\UvfLib.Master.csproj" />
   </ItemGroup>
 
 </Project>

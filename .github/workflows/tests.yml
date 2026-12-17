@@ -1,0 +1,42 @@
+name: Tests
+
+# Runs the managed test suite on Linux and Windows for every push and pull request.
+#
+# Known failures on Linux (2026-12-17): four PKCS#12 tests (Pkcs12HelperTest.TestExport, TestImportWithInvalidPassphrase,
+# TestImportWithValidPassphrase; P384KeyPairTest.TestLoadWithValidPassphrase). They are bugs in the library, not
+# platform limits: Pkcs12Helper sets X509Certificate2.FriendlyName, which throws on Unix, and P384KeyPair.Load
+# recognizes P-384 by the curve's friendly name, which OpenSSL reports differently. They stay visible here until fixed.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: dotnet test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Test
+        run: dotnet test Uvf.Net/UvfLib.Tests/UvfLib.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+      - name: Build benchmarks
+        run: dotnet build Uvf.Net/Benchmarks/Benchmarks.csproj -c Release
