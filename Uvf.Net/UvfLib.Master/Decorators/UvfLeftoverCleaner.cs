@@ -38,7 +38,12 @@ namespace UvfLib.Master.Decorators
             return true;
         }
 
-        /// <summary>Like <see cref="IsEmptyAsync"/>, and not behind a link that the storage does not show.</summary>
+        /// <summary>
+        /// Like <see cref="IsEmptyAsync"/>, and not behind a link that the storage does not show. Only for directories that
+        /// are already being deleted with everything in them, or are no longer part of the vault: an orphan sidecar counts as
+        /// the directory's own here. A deletion that the caller asked for only if the directory is empty uses
+        /// <see cref="HoldsNothingToLoseAsync"/>.
+        /// </summary>
         /// <exception cref="IOException">The content directory is a link, or the storage failed.</exception>
         public async Task<bool> IsOwnAndEmptyAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
@@ -48,20 +53,35 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// Whether the content directory holds only dir.uvf and its temporary files, and is not behind a link that the
-        /// storage does not show. Stricter than <see cref="IsOwnAndEmptyAsync"/>: a sidecar, a conflict copy of one, any
-        /// other file and any folder count as content, so that deleting the directory on request never takes them along.
+        /// Whether deleting the directory loses nothing, for a deletion that was asked for only if it is empty. Like
+        /// <see cref="IsOwnAndEmptyAsync"/>, but a name sidecar counts as the directory's own only if it is what an
+        /// interrupted creation leaves: under its exact name, empty or with a complete name. A sync service's copy of one,
+        /// or one with other content, is content.
         /// </summary>
         /// <exception cref="IOException">The content directory is a link, or the storage failed.</exception>
-        public async Task<bool> HoldsOnlyDirectoryFileAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
+        public async Task<bool> HoldsNothingToLoseAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
-            FileObject[] found = await ReadContentAsync(resolver.ContentPath(metadata), cancellationToken).ConfigureAwait(false);
-            return await FindOwnerAsync(metadata, found, cancellationToken).ConfigureAwait(false) != ContentOwner.Other
-                && Array.TrueForAll(found, item => !item.IsDirectory && IsDirectoryFile(item.Filename));
-        }
+            string content = resolver.ContentPath(metadata);
+            FileObject[] found = await ReadContentAsync(content, cancellationToken).ConfigureAwait(false);
+            if (await FindOwnerAsync(metadata, found, cancellationToken).ConfigureAwait(false) == ContentOwner.Other)
+            {
+                return false;
+            }
 
-        private static bool IsDirectoryFile(string storedName) =>
-            storedName == UvfFolderFiles.Directory || UvfFolderFiles.IsTemporaryOf(storedName, UvfFolderFiles.Directory);
+            foreach (FileObject item in found)
+            {
+                bool isOwn = item.IsDirectory
+                    ? await IsEmptyLeftoverAsync(content, item, cancellationToken).ConfigureAwait(false)
+                    : item.Filename == UvfFolderFiles.Directory || UvfFolderFiles.IsTemporary(item.Filename)
+                        || await reader.IsSidecarOfInterruptedCreationAsync(content, item, cancellationToken).ConfigureAwait(false);
+                if (!isOwn)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
 
         /// <summary>
         /// Checks with the dir.uvf in a content directory that it is the one of this directory, before anything in it is

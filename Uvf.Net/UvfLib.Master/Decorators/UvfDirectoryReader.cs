@@ -75,6 +75,19 @@ namespace UvfLib.Master.Decorators
                 && TryDecryptName(directory, ciphertextName, item) is not null;
         }
 
+        /// <summary>
+        /// Whether a file is what creating an entry with a long name writes first, and leaves behind if it is interrupted:
+        /// a sidecar under its exact name (no copy of a sync service) that is empty or holds a name with its hash.
+        /// </summary>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public async Task<bool> IsSidecarOfInterruptedCreationAsync(string contentPath, FileObject item, CancellationToken cancellationToken)
+            => shortening.IsEnabled
+                && !item.IsDirectory
+                && NameShortening.NodeOfSidecar(item.Filename) is { } node
+                && NameShortening.TryParseShortened(node, out string? hash, out _)
+                && (item.Size == 0
+                    || await longNames.TryReadOriginalAsync(contentPath, hash, item, cancellationToken).ConfigureAwait(false) is not null);
+
         /// <summary>The sidecars in a content directory, by their names.</summary>
         public Dictionary<string, FileObject> FindSidecars(IEnumerable<FileObject> found) => shortening.IsEnabled
             ? found.Where(item => NameShortening.IsSidecar(item.Filename)).ToDictionary(item => item.Filename, StringComparer.Ordinal)

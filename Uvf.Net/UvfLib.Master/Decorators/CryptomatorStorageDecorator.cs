@@ -110,7 +110,13 @@ namespace UvfLib.Master.Decorators
         {
             (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             using IDisposable closed = _structure.Gates.CloseToRemove(content);
-            await EnsureEmptyAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+            // The raw content folder, not the listing: the folder is deleted with everything in it, so a file that the
+            // listing hides (a name it cannot decrypt, a conflict copy, a stray file) must stop the move.
+            if (!await IsContentEmptyAsync(content, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IOException($"Destination directory is not empty, also counting entries that a listing leaves out: {directoryPath}");
+            }
+
             await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken).ConfigureAwait(false);
         }
 

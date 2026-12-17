@@ -207,7 +207,8 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>
         /// Removes what the moved entry takes the place of, except a file or symlink: that one is replaced by the move. A
-        /// directory must be empty, also of entries that a listing leaves out.
+        /// directory must be empty, also of entries that a listing leaves out, such as sync copies of name sidecars (see
+        /// <see cref="UvfLeftoverCleaner.HoldsNothingToLoseAsync"/>).
         /// </summary>
         private async Task ClearTargetAsync(
             UvfNode target, UvfEntry existing, UvfEntryKind moved, ISet<string> passed, CancellationToken cancellationToken)
@@ -227,7 +228,7 @@ namespace UvfLib.Master.Decorators
                     bool isSameDirectory = passed.Contains(content);
                     using (IDisposable? closed = isSameDirectory ? null : _structure.Gates.CloseToRemove(content))
                     {
-                        if (!isSameDirectory && !await _leftovers.IsOwnAndEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
+                        if (!isSameDirectory && !await _leftovers.HoldsNothingToLoseAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
                         {
                             throw new IOException("The destination directory is not empty, or its content directory belongs to another one.");
                         }
