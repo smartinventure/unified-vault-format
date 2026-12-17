@@ -14,6 +14,13 @@ namespace UvfLib.Master.Decorators
         /// <summary>In a .c9s folder: the whole encrypted name.</summary>
         public const string InflatedName = "name.c9s";
 
+        /// <summary>
+        /// The largest <see cref="InflatedName"/> that is read, as in cryptofs (LongFileNameProvider,
+        /// MAX_FILENAME_BUFFER_SIZE): "no sane person gives a file a 10kb long name", and a hostile one must not fill the
+        /// memory. The listing and the deletion use the same limit, so that whatever is listed can be deleted.
+        /// </summary>
+        public const int MaxInflatedNameSize = 10 * 1024;
+
         /// <summary>In a .c9s folder of a file: its ciphertext.</summary>
         public const string Contents = "contents.c9r";
 

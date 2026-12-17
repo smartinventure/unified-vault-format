@@ -92,6 +92,29 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(new[] { Short + "=0102030405" }, await vault.TreeAsync());
         }
 
+        /// <summary>
+        /// A long-named directory whose name.c9s is larger than 4 KiB but within the limit is listed, and deleting its parent
+        /// deletes it with its content: no content directory is left behind.
+        /// </summary>
+        [TestMethod]
+        [DynamicData(nameof(Kinds))]
+        public async Task Deleting_DirectoryWithALargeNameFile_LeavesNoContentBehind(EnumStorageType type)
+        {
+            await using CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);
+            string[] empty = await vault.StoredAsync();
+            string directory = "/top/" + CryptomatorTree.LongName;
+            await vault.Manager.CreateDirectoryAsync(directory);
+            await vault.WriteAsync(directory + "/inner");
+            await PadNameFileAsync(vault, 6 * 1024);
+
+            CollectionAssert.AreEqual(new[] { directory + "/", $"{directory}/inner=0102030405" }, await vault.TreeAsync("/top"));
+            await vault.Manager.DeleteDirectoryAsync("/top");
+
+            // The two-letter folders of the content directories stay, as in any deletion; nothing is in them.
+            string[] left = (await vault.StoredAsync()).Except(empty).ToArray();
+            Assert.IsTrue(left.All(path => System.Text.RegularExpressions.Regex.IsMatch(path, "^/d/[A-Z2-7]{2}/$")), string.Join(" | ", left));
+        }
+
         private static async Task<CryptomatorTestVault> CreateAsync(EnumStorageType type)
         {
             CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);

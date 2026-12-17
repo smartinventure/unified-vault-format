@@ -13,8 +13,8 @@ namespace UvfLib.Master.Decorators
     /// <param name="vaultBasePath">The folder of the vault in the storage.</param>
     internal sealed class CryptomatorEntryInspector(IStorage storage, VaultHandler vault, string vaultBasePath)
     {
-        /// <summary>The largest name.c9s or dirid.c9r that is read. See <see cref="CryptomatorDirectoryFile"/> for dir.c9r.</summary>
-        private const long MaxSize = 4096;
+        /// <summary>The largest dirid.c9r that is read. See <see cref="CryptomatorDirectoryFile"/> for dir.c9r.</summary>
+        private const long MaxIdBackupSize = 4096;
 
         public string ContentPathOf(DirectoryMetadata metadata)
             => PathNormalizer.CombineWithMountPoint(vaultBasePath, PathNormalizer.NormalizeVaultDirectoryPath(vault.GetDirectoryPath(metadata)));
@@ -38,7 +38,7 @@ namespace UvfLib.Master.Decorators
                 return false;
             }
 
-            byte[]? longName = await TryReadSmallFileAsync(Path.Combine(folder, CryptomatorFolderFiles.InflatedName), cancellationToken).ConfigureAwait(false);
+            byte[]? longName = await TryReadSmallFileAsync(Path.Combine(folder, CryptomatorFolderFiles.InflatedName), CryptomatorFolderFiles.MaxInflatedNameSize, cancellationToken).ConfigureAwait(false);
             string? text = longName is null ? null : Encoding.UTF8.GetString(longName).Trim();
             return text is not null && NameShorteningHelper.ValidateShortenedName(name, text) && Decrypts(text, directory);
         }
@@ -72,7 +72,7 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="IOException">The storage failed.</exception>
         public async Task<bool> BelongsToAnotherAsync(string content, DirectoryMetadata directory, CancellationToken cancellationToken)
         {
-            byte[]? encrypted = await TryReadSmallFileAsync(Path.Combine(content, CryptomatorFolderFiles.DirectoryIdBackup), cancellationToken).ConfigureAwait(false);
+            byte[]? encrypted = await TryReadSmallFileAsync(Path.Combine(content, CryptomatorFolderFiles.DirectoryIdBackup), MaxIdBackupSize, cancellationToken).ConfigureAwait(false);
             if (encrypted is null)
             {
                 return false;
@@ -118,10 +118,10 @@ namespace UvfLib.Master.Decorators
 
         private bool Decrypts(string encryptedName, DirectoryMetadata directory) => TryDecryptName(encryptedName, directory) is not null;
 
-        private async Task<byte[]?> TryReadSmallFileAsync(string file, CancellationToken cancellationToken)
+        private async Task<byte[]?> TryReadSmallFileAsync(string file, long maxSize, CancellationToken cancellationToken)
         {
             FileObject? info = await storage.TryGetFileInfoAsync(file, cancellationToken).ConfigureAwait(false);
-            return info is { IsDirectory: false } && info.Size > 0 && info.Size <= MaxSize
+            return info is { IsDirectory: false } && info.Size > 0 && info.Size <= maxSize
                 ? await StorageFileContent.ReadAsync(storage, file, info.Size, cancellationToken).ConfigureAwait(false)
                 : null;
         }

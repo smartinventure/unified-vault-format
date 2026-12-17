@@ -14,11 +14,7 @@ namespace UvfLib.Master.Decorators
     {
         #region Name Shortening Support
 
-        /// <summary>
-        /// As in cryptofs (LongFileNameProvider, MAX_FILENAME_BUFFER_SIZE): a larger name.c9s is not read. "No sane person
-        /// gives a file a 10kb long name", and a hostile one must not fill the memory.
-        /// </summary>
-        private const int MaxInflatedNameSize = 10 * 1024;
+        private const int MaxInflatedNameSize = CryptomatorFolderFiles.MaxInflatedNameSize;
 
         /// <summary>
         /// Reads the original encrypted filename from a shortened directory's name.c9s file: all of it, at most
