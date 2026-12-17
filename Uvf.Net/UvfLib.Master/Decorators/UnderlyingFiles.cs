@@ -82,6 +82,7 @@ namespace UvfLib.Master.Decorators
             }
 
             OpenFileReference reference = Join(path, flags, file);
+            OpenFileReference presence = _storage is MemoryStorage ? _openFiles.Join(file, isWriter: false) : reference;
             try
             {
                 if (isTruncated)
@@ -89,14 +90,14 @@ namespace UvfLib.Master.Decorators
                     file.Content.Replace();
                 }
 
-                return new OpenedFile(
-                    new UnderlyingFile(_storage, path, handle),
-                    await GetStreamAsync(new UnderlyingFile(_storage, path, handle), reference, isTruncated, cancellationToken).ConfigureAwait(false),
-                    reference);
+                var opened = new UnderlyingFile(_storage, path, handle);
+                Stream stream = await GetStreamAsync(opened, reference, isTruncated, cancellationToken).ConfigureAwait(false);
+                return new OpenedFile(opened, stream, reference, presence, DetachedHandleRules.For(_storage, stream, CloseAwayAsync));
             }
             catch
             {
                 reference.Dispose();
+                presence.Dispose();
                 await _storage.CloseAsync(path, handle, CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
@@ -151,6 +152,23 @@ namespace UvfLib.Master.Decorators
             }
 
             _openFiles.Detach(path);
+        }
+
+        /// <summary>
+        /// Closes a handle whose file is no longer at the path it was opened with, but only while nothing else is there: the
+        /// storage would copy the handle's content to it. Otherwise the handle stays open, see <see cref="DetachedHandleRules"/>.
+        /// </summary>
+        private async Task CloseAwayAsync(UnderlyingFile file, CancellationToken cancellationToken)
+        {
+            using FileReservation? reserved = TryReserve([file.Path]);
+            if (reserved is null
+                || await _storage.FileExistsAsync(file.Path, cancellationToken).ConfigureAwait(false)
+                || await _storage.DirectoryExistsAsync(file.Path, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            await _storage.CloseAsync(file.Path, file.Handle, cancellationToken).ConfigureAwait(false);
         }
 
         private static async Task EnterAllAsync(IReadOnlyCollection<OpenFileReference> files, CancellationToken cancellationToken)
@@ -254,7 +272,7 @@ namespace UvfLib.Master.Decorators
                 await reference.LookUpLengthAsync(_storage, cancellationToken).ConfigureAwait(false);
             }
 
-            return new StorageHandleStream(file, reference, Guard);
+            return new StorageHandleStream(file, reference, Guard, DetachedHandleRules.RefusesWritesWhenGoneOn(_storage));
         }
     }
 }

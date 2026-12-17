@@ -103,6 +103,7 @@ namespace UvfLib.Master.Decorators
             EnterCall();
             try
             {
+                EnsureWritable();
                 _turns.Enter();
                 try
                 {
@@ -123,13 +124,32 @@ namespace UvfLib.Master.Decorators
         /// <param name="data">The cleartext.</param>
         /// <param name="cancellationToken">Ends the waiting; then nothing was written.</param>
         public ValueTask WriteAsync(long? offset, ReadOnlyMemory<byte> data, CancellationToken cancellationToken) =>
-            ChangeAsync(() => _streams.Write(offset, data.Span, cancellationToken), CallMode.Async(cancellationToken));
+            ChangeAsync(
+                () =>
+                {
+                    EnsureWritable();
+                    _streams.Write(offset, data.Span, cancellationToken);
+                },
+                CallMode.Async(cancellationToken));
 
         public ValueTask SetLengthAsync(long length, CallMode call) =>
-            ChangeAsync(() => _streams.SetLength(length, call.Token), call);
+            ChangeAsync(
+                () =>
+                {
+                    EnsureWritable();
+                    _streams.SetLength(length, call.Token);
+                },
+                call);
 
         /// <summary>Writes the content that is still in memory to the storage's handle. Later writes keep working.</summary>
-        public ValueTask FlushAsync(CallMode call) => ChangeAsync(() => _streams.Flush(call.Token), call);
+        public ValueTask FlushAsync(CallMode call) =>
+            ChangeAsync(
+                () =>
+                {
+                    EnsureWritable();
+                    _streams.Flush(call.Token);
+                },
+                call);
 
         /// <summary>The cleartext length, with what other handles have written.</summary>
         public async ValueTask<long> GetLengthAsync(CallMode call)
@@ -161,7 +181,7 @@ namespace UvfLib.Master.Decorators
                 await _turns.EnterAsync(call).ConfigureAwait(false);
                 try
                 {
-                    await call.RunAsync(() => _streams.Close(call.Token)).ConfigureAwait(false);
+                    await call.RunAsync(() => CloseStreams(call.Token)).ConfigureAwait(false);
                     return true;
                 }
                 finally
@@ -172,6 +192,28 @@ namespace UvfLib.Master.Decorators
             finally
             {
                 _calls.Exit();
+            }
+        }
+
+        /// <summary>A handle whose file is gone gives up what it holds instead of writing it, see <see cref="DetachedHandleRules"/>.</summary>
+        private void CloseStreams(CancellationToken cancellationToken)
+        {
+            if (_file.RefusesWrites)
+            {
+                _streams.Discard();
+            }
+            else
+            {
+                _streams.Close(cancellationToken);
+            }
+        }
+
+        /// <summary>Fails for a handle whose file is gone where the storage may write by path, see <see cref="DetachedHandleRules"/>.</summary>
+        private void EnsureWritable()
+        {
+            if (_file.RefusesWrites)
+            {
+                throw new IOException(StorageHandleStream.GoneMessage);
             }
         }
 

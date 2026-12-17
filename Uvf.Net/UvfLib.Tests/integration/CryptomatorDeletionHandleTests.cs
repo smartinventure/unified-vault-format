@@ -42,12 +42,7 @@ namespace UvfLib.Tests.integration
             await TryAsync(() => vault.Storage.CloseAsync("/a/f", old));
 
             CollectionAssert.AreEqual(CryptomatorTestVault.Content, seen, "while the old handle is open");
-            if (type != EnumStorageType.Memory)
-            {
-                // A MemoryStorage handle (StorageLib 2.2.1) writes its whole copy back to whatever file has its path when
-                // it is written or closed, also after that file was deleted and created anew. No vault can stop that.
-                CollectionAssert.AreEqual(new[] { "/a/", "/a/f=0102030405" }, await vault.TreeAsync());
-            }
+            CollectionAssert.AreEqual(new[] { "/a/", "/a/f=0102030405" }, await vault.TreeAsync(), "after it was closed");
         }
 
         [TestMethod]

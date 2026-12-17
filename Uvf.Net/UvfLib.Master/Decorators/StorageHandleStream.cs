@@ -11,14 +11,22 @@ namespace UvfLib.Master.Decorators
     /// </summary>
     internal sealed class StorageHandleStream : Stream, IRefreshableStream
     {
+        /// <summary>Why a write of a handle whose file is gone fails.</summary>
+        public const string GoneMessage = "The file was deleted or replaced while it was open; the handle writes nothing any more.";
+
         private readonly UnderlyingFile _file;
         private readonly OpenFileReference _reference;
         private readonly StorageCallGuard _guard;
+        private readonly bool _refusesWritesWhenGone;
         private long _position;
         private bool _isDisposed;
 
         /// <summary>Neither the handle nor the reference belongs to the stream.</summary>
-        public StorageHandleStream(UnderlyingFile file, OpenFileReference reference, StorageCallGuard guard)
+        /// <param name="file">The storage's handle.</param>
+        /// <param name="reference">The share in the file.</param>
+        /// <param name="guard">For the calls to the storage.</param>
+        /// <param name="refusesWritesWhenGone">Whether writes fail once the file is deleted or replaced, see <see cref="DetachedHandleRules"/>.</param>
+        public StorageHandleStream(UnderlyingFile file, OpenFileReference reference, StorageCallGuard guard, bool refusesWritesWhenGone)
         {
             ArgumentNullException.ThrowIfNull(file.Storage);
             ArgumentNullException.ThrowIfNull(file.Path);
@@ -26,6 +34,7 @@ namespace UvfLib.Master.Decorators
             _file = file;
             _reference = reference;
             _guard = guard;
+            _refusesWritesWhenGone = refusesWritesWhenGone;
         }
 
         public override bool CanRead => !_isDisposed;
@@ -69,6 +78,7 @@ namespace UvfLib.Master.Decorators
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
             ObjectDisposedException.ThrowIf(_isDisposed, this);
+            EnsureNotGone();
             Wait(TruncateAsync(value));
             _reference.File.SetLength(value);
         }
@@ -119,6 +129,7 @@ namespace UvfLib.Master.Decorators
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
+            EnsureNotGone();
             if (buffer.IsEmpty)
             {
                 return;
@@ -163,6 +174,15 @@ namespace UvfLib.Master.Decorators
         {
             _isDisposed = true;
             base.Dispose(disposing);
+        }
+
+        /// <summary>The storage may write by the path, which may lead to another file now.</summary>
+        private void EnsureNotGone()
+        {
+            if (_refusesWritesWhenGone && _reference.File.IsDetached)
+            {
+                throw new IOException(GoneMessage);
+            }
         }
 
         private async Task TruncateAsync(long length)

@@ -184,6 +184,15 @@ Other ABI behavior:
   leaves, or nothing, as an interrupted creation of a directory leaves) is removed like the leftover of a directory
   deletion: when a file or directory is created, moved or deleted at its name, unless a file is being created or moved
   there at that moment.
+- A handle whose file is deleted, or replaced by a move, while it is open never reaches the new file at its path
+  (both formats). On a `LocalStorage` it keeps reading and writing the deleted file, as POSIX does. On storages reached
+  through their own handle operations (SFTP, rclone and other storages whose handles are numbers) its writes, cuts and
+  flushes fail with an `IOException`, reading goes on, and closing it gives up what it still held instead of writing it.
+  On a `MemoryStorage` its writes stay in its own copy; as such a handle copies its content to whatever file has the
+  path it was opened with when it is closed, the vault closes a handle whose file was deleted, replaced or moved only
+  while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle
+  overwrote the new file on `MemoryStorage` and numbered-handle storages. A handle open on a file that is moved keeps
+  working as before.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
