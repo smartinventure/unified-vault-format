@@ -47,6 +47,38 @@ namespace UvfLib.Master.Common
             }
         }
 
+        /// <summary>
+        /// Reads a file from its start until its end, but at most <paramref name="limit"/> bytes, also from a storage that
+        /// reads fewer bytes per call than asked for. Returns only the bytes that were read.
+        /// </summary>
+        public static async Task<byte[]> ReadAtMostAsync(IStorage storage, string path, int limit, CancellationToken cancellationToken)
+        {
+            byte[] content = new byte[limit];
+            IntPtr fileHandle = await storage.OpenAsync(path, OpenFlags.ReadOnly, cancellationToken).ConfigureAwait(false);
+            GCHandle pin = GCHandle.Alloc(content, GCHandleType.Pinned);
+            try
+            {
+                int total = 0;
+                while (total < content.Length)
+                {
+                    int read = await storage.ReadAsync(path, fileHandle, total, content.Length - total, pin.AddrOfPinnedObject() + total, cancellationToken).ConfigureAwait(false);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    total += read;
+                }
+
+                return content[..total];
+            }
+            finally
+            {
+                pin.Free();
+                await storage.CloseAsync(path, fileHandle, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         /// <summary>Creates the file, or replaces its content.</summary>
         public static Task WriteAsync(IStorage storage, string path, byte[] content, CancellationToken cancellationToken = default) =>
             WriteAsync(storage, path, content, static (_, _) => Task.CompletedTask, cancellationToken);

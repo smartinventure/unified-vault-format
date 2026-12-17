@@ -170,19 +170,30 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// The cleartext name of a .c9s folder; null if its name.c9s is missing, empty or does not decrypt. Anything else
-        /// that goes wrong, such as a storage error of any type (SSH.NET's are no <see cref="IOException"/>), is thrown, as
-        /// for a .c9r folder: it says nothing about the entry.
+        /// The cleartext name of a .c9s folder; null if its name.c9s is missing, empty, larger than cryptofs reads, or does
+        /// not decrypt. Anything else that goes wrong while it is read, such as a storage error of any type (SSH.NET's are no
+        /// <see cref="IOException"/>, a storage may throw an <see cref="ArgumentException"/>), is thrown, as for a .c9r
+        /// folder: it says nothing about the entry.
         /// </summary>
         private async Task<string?> TryReadShortenedNameAsync(
             string content, string storedName, DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
+            string longName;
             try
             {
-                string longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
+                longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
+            {
+                _logger?.LogWarning(ex, "The name file of a shortened item is missing or unusable: {ShortenedName}", storedName);
+                return null;
+            }
+
+            try
+            {
                 return await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or CryptoException or ArgumentException or FormatException)
+            catch (Exception ex) when (ex is InvalidDataException or CryptoException or ArgumentException or FormatException)
             {
                 _logger?.LogWarning(ex, "Failed to decrypt shortened item name: {ShortenedName}", storedName);
                 return null;

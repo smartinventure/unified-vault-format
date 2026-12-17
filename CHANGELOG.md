@@ -237,7 +237,12 @@ Other ABI behavior:
   storage error of any type (also SSH.NET's, which are no `IOException`) while an entry with a long name is looked at,
   also while its `name.c9s` is read, fails the listing, as for a short name, instead of hiding the entry. Only a
   `name.c9s` that is missing, empty or does not decrypt makes the listing skip the entry. cryptofs skips such an entry
-  on any I/O error as well.
+  on any I/O error as well. A `name.c9s` larger than 10 KiB is not read and its entry is skipped, as cryptofs does
+  (`LongFileNameProvider.MAX_FILENAME_BUFFER_SIZE`); before, any size was read into memory, so one huge or hostile
+  file could exhaust the memory and make the whole folder unlistable. A `name.c9s` is read to its end even from a
+  storage that reads fewer bytes than asked for; before, only the first read counted and the rest of the buffer was
+  used uninitialized. An `ArgumentException` or `FormatException` skips the entry only when it comes from decrypting
+  the name, no longer when the storage throws it while the file is read.
 - Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
   `dirid.c9r` names the deleted directory; one that names another directory (as a link that cannot be recognized
   shows it) stays.

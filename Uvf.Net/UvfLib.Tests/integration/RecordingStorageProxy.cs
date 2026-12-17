@@ -40,6 +40,12 @@ namespace UvfLib.Tests.integration
         /// <summary>Runs before each ReadAsync, with the path and the number of bytes that are asked for.</summary>
         public Action<string, long>? BeforeRead { get; set; }
 
+        /// <summary>
+        /// Gets the path and the number of bytes a ReadAsync asks for, and returns how many to ask the storage for: a storage
+        /// may read fewer bytes than asked for.
+        /// </summary>
+        public Func<string, long, long>? LimitRead { get; set; }
+
         /// <summary>Runs before each call, with the name of the member.</summary>
         public Action<string>? BeforeCall { get; set; }
 
@@ -84,6 +90,10 @@ namespace UvfLib.Tests.integration
                 if (targetMethod.Name == nameof(IStorage.ReadAsync))
                 {
                     BeforeRead?.Invoke(path, (long)args[3]!);
+                    if (LimitRead != null)
+                    {
+                        args[3] = LimitRead(path, (long)args[3]!);
+                    }
                 }
 
                 if (targetMethod.Name == nameof(IStorage.MoveAsync))
