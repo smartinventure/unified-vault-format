@@ -50,7 +50,7 @@ namespace UvfLib.Master.Decorators
             _inspector = new CryptomatorEntryInspector(underlyingStorage, vault, _vaultBasePath);
             var planner = new CryptomatorDeletionPlanner(underlyingStorage, _links, _inspector, logger);
             _remover = new CryptomatorDirectoryRemover(underlyingStorage, _links, _inspector, planner, _underlyingFiles, _structure, logger);
-            _fileFolders = new CryptomatorFileFolders(underlyingStorage);
+            _fileFolders = new CryptomatorFileFolders(underlyingStorage, _links, _underlyingFiles);
         }
 
         #region Directory Operations
@@ -223,6 +223,11 @@ namespace UvfLib.Master.Decorators
                     throw new IOException($"Destination already exists and overwrite is false: {destinationFilePath}");
                 }
 
+                if (sourceIsFile && destIsDirectory)
+                {
+                    throw new IOException($"Cannot replace directory '{destinationFilePath}' with a file");
+                }
+
                 if (sourceIsFile)
                 {
                     // Moving a file
@@ -242,55 +247,10 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        /// <summary>Keeps the directory of a new file from being removed until the result is disposed.</summary>
-        /// <param name="virtualPath">The new file.</param>
-        /// <param name="storedPath">Where it was found to belong.</param>
-        /// <param name="removals">The <see cref="DirectoryGates.Removals"/> before that.</param>
-        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
-        /// <exception cref="IOException">The directory has been deleted meanwhile.</exception>
-        private async Task<IDisposable> KeepParentAsync(string virtualPath, string storedPath, long removals, CancellationToken cancellationToken)
-        {
-            IDisposable gate = _structure.Gates.EnterToCreate(Path.GetDirectoryName(storedPath)!);
-            try
-            {
-                if (_structure.Gates.Removals != removals
-                    && (await FindStoredFileAsync(virtualPath).ConfigureAwait(false)).Entry != storedPath)
-                {
-                    throw new DirectoryNotFoundException("The directory was deleted by somebody else.");
-                }
-
-                return gate;
-            }
-            catch
-            {
-                gate.Dispose();
-                throw;
-            }
-        }
-
         /// <summary>What an open file can be known by: its own path, and for a shortened name the file in its folder.</summary>
         private static string[] FilesOf(string storedPath) => storedPath.EndsWith(".c9s", StringComparison.Ordinal)
             ? [storedPath, Path.Combine(storedPath, "contents.c9r")]
             : [storedPath];
-
-        private async Task MoveFileAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken)
-        {
-            // Translate both paths to encrypted storage paths
-            long removals = _structure.Gates.Removals;
-            var sourcePathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(sourceFilePath).ConfigureAwait(false);
-            var destPathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(destinationFilePath).ConfigureAwait(false);
-            
-            string sourceEncryptedPath = sourcePathResult.StoragePath;
-            string destEncryptedPath = destPathResult.StoragePath;
-            await ClearLeftoverForFileAsync(destinationFilePath, destEncryptedPath, cancellationToken).ConfigureAwait(false);
-            
-            // Use underlying storage to move the encrypted file
-            using FileReservation reserved = await _underlyingFiles.ReserveAsync(
-                [.. FilesOf(sourceEncryptedPath), .. FilesOf(destEncryptedPath)], cancellationToken).ConfigureAwait(false);
-            using IDisposable gate = await KeepParentAsync(destinationFilePath, destEncryptedPath, removals, cancellationToken).ConfigureAwait(false);
-            await _underlyingFiles.SaveBeforeMoveAsync(sourceEncryptedPath, cancellationToken).ConfigureAwait(false);
-            await _underlyingFiles.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken).ConfigureAwait(false);
-        }
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
         {

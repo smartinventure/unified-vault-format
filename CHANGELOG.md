@@ -168,6 +168,13 @@ Other ABI behavior:
 - Cryptomator: a listing reports the times of a file with a long name from its `contents.c9r`, as `GetFileInfoAsync`
   does and `SetTimesAsync` sets them, and as Cryptomator does for both. Before, it reported those of the `.c9s` folder,
   so a time that was set did not show in a listing.
+- Cryptomator: moving a file to or from a long name moves only its ciphertext, as Cryptomator does: into a new
+  `<hash>.c9s` folder with its `name.c9s` when the new name is long, and the old `.c9s` folder is deleted when the old
+  name was long. Before, a move to a long name stored a plain file `<hash>.c9s`, a move from a long to a short name a
+  `.c9r` folder, and a move between long names kept the old `name.c9s`; each made the file invisible. A `name.c9s`
+  whose size is not that of the name it must hold (an interrupted write) is written again when the file is created or
+  moved there. Moving a file onto a directory throws an `IOException`, and moving a file to its own name does nothing.
+  Directories already moved correctly between short and long names.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
