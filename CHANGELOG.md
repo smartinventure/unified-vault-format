@@ -81,6 +81,12 @@ RECOVERY_KEY_OUTDATED, `-12` DIRECTORY_NOT_EMPTY, `-13` INVALID_RECOVERY_KEY. A 
 Other ABI behavior:
 
 - The last error message and code are per thread. Read them on the thread that made the failing call.
+- Every export that works on an entry of an open vault (open read/write/random-write/with flags, the stream calls,
+  `titan_vault_get_file_info`, the exists checks, `titan_vault_list_directory`, the deletes, `titan_vault_move`,
+  `titan_vault_create_directory`, read/write file and the text calls) maps a failure to its code by the same rules as
+  the vault-level exports. Before, most reported every failure as `INTERNAL` (`-100`). A missing entry is now
+  `VAULT_NOT_FOUND` (`-2`) for `titan_vault_get_file_info`, the open calls without `O_CREAT`, read file, the text read,
+  the deletes, `titan_vault_move` (missing source or destination directory) and `titan_vault_list_directory`.
 - `titan_vault_list_directory` follows the same size rule as `titan_vault_get_vault_users`: `*max_entries` gets the
   number of entries, and a too small array (or NULL while there are entries) gives `INSUFFICIENT_BUFFER` (`-6`) with
   nothing allocated. Before, the list was cut to the capacity without telling the caller.

@@ -456,13 +456,9 @@ namespace UvfLib.Master.Exports
                 }
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read file: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read file: {ex.Message}");
+                return Fail(ex, "Failed to read file");
             }
         }
 
@@ -503,13 +499,9 @@ namespace UvfLib.Master.Exports
                 vault.WriteAllBytesAsync(filePath, data).Wait();
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write file: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write file: {ex.Message}");
+                return Fail(ex, "Failed to write file");
             }
         }
 
@@ -544,13 +536,9 @@ namespace UvfLib.Master.Exports
                 bool exists = vault.FileExistsAsync(filePath).Result;
                 return exists ? 1 : 0;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check file existence: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check file existence: {ex.Message}");
+                return Fail(ex, "Failed to check file existence");
             }
         }
 
@@ -674,13 +662,9 @@ namespace UvfLib.Master.Exports
                 vault.CreateDirectoryAsync(directoryPath).Wait();
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create directory: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create directory: {ex.Message}");
+                return Fail(ex, "Failed to create directory");
             }
         }
 
@@ -716,13 +700,9 @@ namespace UvfLib.Master.Exports
                 var exists = vault.DirectoryExistsAsync(directoryPath).Result;
                 return exists ? 1 : 0;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check directory existence: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to check directory existence: {ex.Message}");
+                return Fail(ex, "Failed to check directory existence");
             }
         }
 
@@ -757,13 +737,9 @@ namespace UvfLib.Master.Exports
                 vault.DeleteDirectoryAsync(directoryPath).Wait();
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete directory: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete directory: {ex.Message}");
+                return Fail(ex, "Failed to delete directory");
             }
         }
 
@@ -798,13 +774,9 @@ namespace UvfLib.Master.Exports
                 vault.DeleteFileAsync(filePath).Wait();
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete file: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to delete file: {ex.Message}");
+                return Fail(ex, "Failed to delete file");
             }
         }
 
@@ -867,24 +839,9 @@ namespace UvfLib.Master.Exports
                 var stream = vault.OpenReadAsync(filePath).Result;
                 return CreateStreamHandle(stream);
             }
-            catch (AggregateException ex) when (ex.InnerException is FileNotFoundException)
-            {
-                Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "File not found");
-                return IntPtr.Zero;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open read stream: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
-            catch (FileNotFoundException)
-            {
-                Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "File not found");
-                return IntPtr.Zero;
-            }
             catch (Exception ex)
             {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open read stream: {ex.Message}");
+                Fail(ex, "Failed to open read stream");
                 return IntPtr.Zero;
             }
         }
@@ -924,14 +881,9 @@ namespace UvfLib.Master.Exports
                 var stream = vault.OpenWriteAsync(filePath).Result;
                 return CreateStreamHandle(stream);
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open write stream: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
             catch (Exception ex)
             {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open write stream: {ex.Message}");
+                Fail(ex, "Failed to open write stream");
                 return IntPtr.Zero;
             }
         }
@@ -974,14 +926,9 @@ namespace UvfLib.Master.Exports
                 var stream = vault.OpenWriteAsync(filePath, requestRandomWrite: true).Result;
                 return CreateStreamHandle(stream);
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open random-write stream: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
             catch (Exception ex)
             {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open random-write stream: {ex.Message}");
+                Fail(ex, "Failed to open random-write stream");
                 return IntPtr.Zero;
             }
         }
@@ -1025,14 +972,9 @@ namespace UvfLib.Master.Exports
                 var stream = vault.OpenAsync(filePath, flags).Result;
                 return CreateStreamHandle(stream);
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open stream with flags: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
             catch (Exception ex)
             {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to open stream with flags: {ex.Message}");
+                Fail(ex, "Failed to open stream with flags");
                 return IntPtr.Zero;
             }
         }
@@ -1065,7 +1007,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read from stream: {ex.Message}");
+                return Fail(ex, "Failed to read from stream");
             }
         }
 
@@ -1098,7 +1040,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write to stream: {ex.Message}");
+                return Fail(ex, "Failed to write to stream");
             }
         }
 
@@ -1142,7 +1084,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to seek stream: {ex.Message}");
+                return Fail(ex, "Failed to seek stream");
             }
         }
 
@@ -1170,7 +1112,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get stream position: {ex.Message}");
+                return Fail(ex, "Failed to get stream position");
             }
         }
 
@@ -1198,7 +1140,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get stream length: {ex.Message}");
+                return Fail(ex, "Failed to get stream length");
             }
         }
 
@@ -1233,7 +1175,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to set stream length: {ex.Message}");
+                return Fail(ex, "Failed to set stream length");
             }
         }
 
@@ -1261,7 +1203,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to flush stream: {ex.Message}");
+                return Fail(ex, "Failed to flush stream");
             }
         }
 
@@ -1292,7 +1234,7 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to close stream: {ex.Message}");
+                return Fail(ex, "Failed to close stream");
             }
         }
 
@@ -1351,13 +1293,9 @@ namespace UvfLib.Master.Exports
 
                 return entryList.Count;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to list directory: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to list directory: {ex.Message}");
+                return Fail(ex, "Failed to list directory");
             }
         }
 
@@ -1411,13 +1349,9 @@ namespace UvfLib.Master.Exports
 
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get file info: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to get file info: {ex.Message}");
+                return Fail(ex, "Failed to get file info");
             }
         }
 
@@ -1457,13 +1391,9 @@ namespace UvfLib.Master.Exports
                 vault.MoveAsync(sourcePath, destinationPath, true).Wait(); // overwrite = true
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to move entry: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to move entry: {ex.Message}");
+                return Fail(ex, "Failed to move entry");
             }
         }
 
@@ -1501,14 +1431,9 @@ namespace UvfLib.Master.Exports
                 var text = vault.ReadAllTextAsync(filePath).Result;
                 return AllocateUtf8String(text);
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read text file: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
             catch (Exception ex)
             {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to read text file: {ex.Message}");
+                Fail(ex, "Failed to read text file");
                 return IntPtr.Zero;
             }
         }
@@ -1549,13 +1474,9 @@ namespace UvfLib.Master.Exports
                 vault.WriteAllTextAsync(filePath, text).Wait();
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write text file: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to write text file: {ex.Message}");
+                return Fail(ex, "Failed to write text file");
             }
         }
 
@@ -1595,13 +1516,9 @@ namespace UvfLib.Master.Exports
                 vault.AppendAllTextAsync(filePath, text).Wait();
                 return TITAN_VAULT_SUCCESS;
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to append text file: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to append text file: {ex.Message}");
+                return Fail(ex, "Failed to append text file");
             }
         }
 
