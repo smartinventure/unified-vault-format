@@ -81,6 +81,8 @@ namespace UvfLib.Master.Decorators
                 throw notEmpty();
             }
 
+            // Before the first change: a retired directory whose folder cannot be deleted would be left half deleted.
+            await _links.EnsureFolderCanBeDeletedAsync(found.Folder, CryptomatorFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
             await _remover.RetireAsync(found.Folder, content, cancellationToken).ConfigureAwait(false);
         }
 

@@ -200,6 +200,9 @@ Other ABI behavior:
 - Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
   `dirid.c9r` names the deleted directory; one that names another directory (as a link that cannot be recognized
   shows it) stays.
+- Cryptomator: deleting an empty directory, or replacing one by a move, on a storage where links cannot be recognized
+  (rclone) throws before the first change if its folder holds a file that is not the vault's. Before, the directory
+  was taken out of the vault first and its folder then left behind.
 - Cryptomator: creating a directory with its parents clears what an interrupted deletion left at every level on the
   way, not only at the last one.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
