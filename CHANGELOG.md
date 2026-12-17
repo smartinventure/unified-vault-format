@@ -175,6 +175,15 @@ Other ABI behavior:
   whose size is not that of the name it must hold (an interrupted write) is written again when the file is created or
   moved there. Moving a file onto a directory throws an `IOException`, and moving a file to its own name does nothing.
   Directories already moved correctly between short and long names.
+- Cryptomator: deleting a file with a long name works on storages that delete only empty folders (`MemoryStorage`,
+  SFTP). Its `contents.c9r` goes first, which takes the file out of the vault, then its `.c9s` folder with everything
+  in it, also files of others, as Cryptomator deletes it; where links cannot be recognized (rclone), a file there that
+  neither this library nor Cryptomator writes stops the deletion before the first change. After an interruption,
+  deleting the file again finishes the work and succeeds. A `.c9r` or `.c9s` folder that holds nothing but files of
+  the vault format and no entry (a `name.c9s` alone, as an interrupted deletion, move or creation of a long-named file
+  leaves, or nothing, as an interrupted creation of a directory leaves) is removed like the leftover of a directory
+  deletion: when a file or directory is created, moved or deleted at its name, unless a file is being created or moved
+  there at that moment.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

@@ -85,15 +85,16 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// Finishes a deletion that was interrupted after the directory at a path left the vault, so that the name can be
-        /// used again. Does nothing if there is no such leftover. The caller holds the change lock.
+        /// Finishes a deletion or move that was interrupted after the directory or file at a path left the vault, so that
+        /// the name can be used again. Does nothing if there is no such leftover. The caller holds the change lock.
         /// </summary>
+        /// <returns>Whether there was a leftover, which is gone now.</returns>
         /// <exception cref="IOException">The storage failed.</exception>
-        private async Task ClearLeftoverAtAsync(string virtualPath, CancellationToken cancellationToken)
+        private async Task<bool> ClearLeftoverAtAsync(string virtualPath, CancellationToken cancellationToken)
         {
             if (virtualPath == CryptomatorPath.Root)
             {
-                return;
+                return false;
             }
 
             CryptomatorStoredDirectory found;
@@ -103,30 +104,32 @@ namespace UvfLib.Master.Decorators
             }
             catch (DirectoryNotFoundException)
             {
-                return; // a directory on the way is missing; the caller reports that
+                return false; // a directory on the way is missing; the caller reports that
             }
 
-            if (found.Metadata is null)
-            {
-                await _remover.TryFinishLeftoverAsync(found.Folder, found.Parents, cancellationToken).ConfigureAwait(false);
-            }
+            return found.Metadata is null
+                && await _remover.TryFinishLeftoverAsync(found.Folder, found.Parents, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
-        /// For a file that is created or moved to a path: finishes the interrupted deletion of a directory of the same name,
-        /// whose folder would be in the way. Costs one call to the storage if there is no folder.
+        /// For a file that is created, moved or deleted at a path: finishes the interrupted deletion of a directory of the
+        /// same name, whose folder would be in the way, or of a file with a long name. Costs one call to the storage if
+        /// there is no folder. The caller has reserved nothing.
         /// </summary>
         /// <param name="virtualPath">The path of the file.</param>
-        /// <param name="stored">Where it is stored.</param>
+        /// <param name="stored">Where it is stored: the .c9r file or the .c9s folder.</param>
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <returns>Whether there was a leftover, which is gone now.</returns>
         /// <exception cref="IOException">The storage failed.</exception>
-        private async Task ClearLeftoverForFileAsync(string virtualPath, string stored, CancellationToken cancellationToken)
+        private async Task<bool> ClearLeftoverForFileAsync(string virtualPath, string stored, CancellationToken cancellationToken)
         {
-            if (await _underlyingStorage.DirectoryExistsAsync(stored, cancellationToken).ConfigureAwait(false))
+            if (!await _underlyingStorage.DirectoryExistsAsync(stored, cancellationToken).ConfigureAwait(false))
             {
-                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-                await ClearLeftoverAtAsync(CryptomatorPath.Normalize(virtualPath), cancellationToken).ConfigureAwait(false);
+                return false;
             }
+
+            using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+            return await ClearLeftoverAtAsync(CryptomatorPath.Normalize(virtualPath), cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>The folder of the entry at a path, the directory ID in its dir.c9r, and the content directories above.</summary>

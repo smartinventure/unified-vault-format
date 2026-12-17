@@ -43,16 +43,17 @@ namespace UvfLib.Master.Decorators
             return text is not null && NameShorteningHelper.ValidateShortenedName(name, text) && Decrypts(text, directory);
         }
 
-        /// <summary>What a folder holds: a directory, an interrupted deletion of one, or something else.</summary>
+        /// <summary>What a folder holds: a directory, what an interrupted change left, or something else.</summary>
         /// <exception cref="IOException">The storage failed.</exception>
         public async Task<CryptomatorEntry> LookIntoFolderAsync(string folder, CancellationToken cancellationToken)
         {
-            string[] names = (await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false))
-                .Where(item => !item.IsDirectory).Select(CryptomatorFolderFiles.NameOf).ToArray();
+            FileObject[] items = (await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false)).ToArray();
+            string[] names = items.Where(item => !item.IsDirectory).Select(CryptomatorFolderFiles.NameOf).ToArray();
             if (!names.Contains(CryptomatorFolderFiles.Directory))
             {
-                CryptomatorEntryKind kind = names.Any(CryptomatorFolderFiles.IsRetired) ? CryptomatorEntryKind.Leftover : CryptomatorEntryKind.Other;
-                return new CryptomatorEntry(folder, kind, null, names);
+                bool isLeftover = names.Any(CryptomatorFolderFiles.IsRetired)
+                    || (names.All(CryptomatorFolderFiles.IsOwn) && !items.Any(item => item.IsDirectory));
+                return new CryptomatorEntry(folder, isLeftover ? CryptomatorEntryKind.Leftover : CryptomatorEntryKind.Other, null, names);
             }
 
             DirectoryMetadata? metadata = await TryReadDirectoryIdAsync(Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);

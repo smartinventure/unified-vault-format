@@ -83,50 +83,6 @@ namespace UvfLib.Master.Decorators
 
         #region File Operations
 
-        public override async Task DeleteAsync(string filePath, CancellationToken cancellationToken = default)
-        {
-            await CallerContext.LeaveAsync();
-
-            try
-            {
-                filePath = CryptomatorPath.Normalize(filePath);
-                // Translate the virtual file path to the physical encrypted file path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
-                string encryptedFilePath = pathResult.StoragePath;
-                
-                // Check if this is a shortened file
-                using FileReservation reserved = await _underlyingFiles.ReserveAsync(FilesOf(encryptedFilePath), cancellationToken).ConfigureAwait(false);
-                if (encryptedFilePath.EndsWith(".c9s"))
-                {
-                    // For shortened files, delete the entire .c9s directory
-                    if (!await _underlyingStorage.DirectoryExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false))
-                    {
-                        throw new FileNotFoundException($"File not found: {filePath}");
-                    }
-                    
-                    // Delete the entire shortened directory structure
-                    await _underlyingFiles.DeleteDirectoryAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    // Regular file - verify the file exists before attempting deletion
-                    if (!await _underlyingStorage.FileExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false))
-                    {
-                        throw new FileNotFoundException($"File not found: {filePath}");
-                    }
-                    
-                    // Delete the encrypted .c9r file
-                    await _underlyingFiles.DeleteAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false);
-                }
-                
-            }
-            catch (Exception ex) when (!(ex is FileNotFoundException || ex is ArgumentException))
-            {
-                _logger?.LogError(ex, "Error deleting Cryptomator file: {FilePath}", filePath);
-                throw new IOException($"Failed to delete file '{filePath}': {ex.Message}", ex);
-            }
-        }
-
         public override async Task<FileObject?> TryGetFileInfoAsync(string filePath, CancellationToken cancellationToken = default)
         {
             try
@@ -246,11 +202,6 @@ namespace UvfLib.Master.Decorators
                 throw new IOException($"Failed to move '{sourceFilePath}' to '{destinationFilePath}': {ex.Message}", ex);
             }
         }
-
-        /// <summary>What an open file can be known by: its own path, and for a shortened name the file in its folder.</summary>
-        private static string[] FilesOf(string storedPath) => storedPath.EndsWith(".c9s", StringComparison.Ordinal)
-            ? [storedPath, Path.Combine(storedPath, "contents.c9r")]
-            : [storedPath];
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
         {

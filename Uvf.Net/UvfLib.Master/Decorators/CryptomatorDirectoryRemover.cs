@@ -63,10 +63,11 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// Finishes interrupted deletions in a folder at the place of an entry: deletes the content directories that its
-        /// retired dir.c9r files point to if they hold only their ID backup, then the folder.
+        /// Finishes interrupted changes in a folder at the place of an entry: deletes the content directories that its
+        /// retired dir.c9r files point to if they hold only their ID backup, then the folder. A file with a shortened name
+        /// that is being created or moved there at the same moment keeps its folder.
         /// </summary>
-        /// <returns>False if the folder holds an entry, or something else, and stays.</returns>
+        /// <returns>False if the folder holds an entry, or something else, or is in use, and stays.</returns>
         /// <exception cref="IOException">The storage failed.</exception>
         public async Task<bool> TryFinishLeftoverAsync(string folder, IEnumerable<string> parents, CancellationToken cancellationToken)
         {
@@ -76,8 +77,9 @@ namespace UvfLib.Master.Decorators
                 return false;
             }
 
+            using FileReservation? reserved = files.TryReserve([folder, Path.Combine(folder, CryptomatorFolderFiles.Contents)]);
             CryptomatorEntry entry = await inspector.LookIntoFolderAsync(folder, cancellationToken).ConfigureAwait(false);
-            if (entry.Kind != CryptomatorEntryKind.Leftover || entry.HoldsData)
+            if (reserved is null || entry.Kind != CryptomatorEntryKind.Leftover || entry.HoldsData)
             {
                 return false;
             }
@@ -93,7 +95,7 @@ namespace UvfLib.Master.Decorators
                 }
             }
 
-            await links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
+            await files.DeleteAsync(folder, () => links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken)).ConfigureAwait(false);
             return true;
         }
 

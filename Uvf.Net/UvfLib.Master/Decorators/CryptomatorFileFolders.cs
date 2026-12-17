@@ -43,7 +43,7 @@ namespace UvfLib.Master.Decorators
         /// <summary>
         /// Moves the file with the ciphertext to the other name, into a new .c9s folder if that one is shortened, then
         /// deletes the .c9s folder of a shortened old name. An interruption leaves the file at one of the names, and at
-        /// most a .c9s folder without contents.c9r, which no listing shows.
+        /// most a .c9s folder without contents.c9r, which no listing shows and the next use of its name removes.
         /// </summary>
         /// <exception cref="IOException">The storage failed.</exception>
         public async Task MoveAsync(CryptomatorStoredFile source, CryptomatorStoredFile destination, bool overwrite, CancellationToken cancellationToken)
@@ -54,6 +54,32 @@ namespace UvfLib.Master.Decorators
             {
                 await DeleteFolderAsync(source.Entry, CancellationToken.None).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// Deletes a file that exists. For a shortened name, contents.c9r goes first: that takes the file out of the vault.
+        /// Its folder goes afterwards with everything in it, also files of others, as Cryptomator deletes it; where links
+        /// can't be recognized, a file there that this library does not write stops the deletion before the first change.
+        /// A folder that is a link of the file system is deleted as a link.
+        /// </summary>
+        /// <exception cref="IOException">The storage failed, or something in the folder can't be deleted safely.</exception>
+        public async Task DeleteAsync(CryptomatorStoredFile file, CancellationToken cancellationToken)
+        {
+            if (!file.IsShortened)
+            {
+                await files.DeleteAsync(file.Entry, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (await links.IsLinkedFolderAsync(file.Entry, cancellationToken).ConfigureAwait(false))
+            {
+                await files.DeleteAsync(file.Entry, () => links.DeleteLinkedFolderAsync(file.Entry, cancellationToken)).ConfigureAwait(false);
+                return;
+            }
+
+            await links.EnsureFolderCanBeDeletedAsync(file.Entry, CryptomatorFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
+            await files.DeleteAsync(file.File, cancellationToken).ConfigureAwait(false);
+            await DeleteFolderAsync(file.Entry, CancellationToken.None).ConfigureAwait(false);
         }
 
         /// <summary>Deletes a .c9s folder with everything in it, as Cryptomator does, without following links.</summary>
