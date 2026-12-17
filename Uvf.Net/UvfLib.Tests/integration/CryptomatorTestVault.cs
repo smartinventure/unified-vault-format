@@ -120,7 +120,8 @@ namespace UvfLib.Tests.integration
 
         /// <summary>The d/XX/YYYY folders.</summary>
         public async Task<string[]> ContentDirectoriesAsync()
-            => (await StoredAsync()).Where(path => path.StartsWith("/d/", StringComparison.Ordinal) && path.Count(c => c == '/') == 4).ToArray();
+            => (await StoredAsync())
+                .Where(path => path.StartsWith("/d/", StringComparison.Ordinal) && path.EndsWith('/') && path.Count(c => c == '/') == 4).ToArray();
 
         /// <summary>The content directory that a directory created now gets.</summary>
         public async Task<string> CreateDirectoryAsync(string path)

@@ -116,59 +116,6 @@ namespace UvfLib.Master.Decorators
             await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken).ConfigureAwait(false);
         }
 
-        public override async Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
-        {
-            try
-            {
-                directoryPath = CryptomatorPath.Normalize(directoryPath);
-                // Handle root directory - it should always exist if vault is initialized
-                if (directoryPath == PathNormalizer.VirtualRoot)
-                {
-                    string rootDirPath = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-                    string rootDirectory = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPath);
-                    return await _underlyingStorage.DirectoryExistsAsync(rootDirectory, cancellationToken).ConfigureAwait(false);
-                }
-
-                // For other directories, check if the reference directory exists and contains dir.c9r
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(directoryPath).ConfigureAwait(false);
-                string referenceDirectory = pathResult.StoragePath;
-                
-                // Check if reference directory exists
-                if (!await _underlyingStorage.DirectoryExistsAsync(referenceDirectory, cancellationToken).ConfigureAwait(false))
-                {
-                    return false;
-                }
-                
-                // Check if dir.c9r file exists in the reference directory
-                string dirC9rPath = Path.Combine(referenceDirectory, "dir.c9r");
-                if (!await _underlyingStorage.FileExistsAsync(dirC9rPath, cancellationToken).ConfigureAwait(false))
-                {
-                    return false;
-                }
-                
-                // Optionally verify that the content directory also exists
-                try
-                {
-                    var directoryMetadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(referenceDirectory, cancellationToken).ConfigureAwait(false);
-                    string vaultDirPath = _vault.GetDirectoryPath(directoryMetadata);
-                    string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
-                    string contentDirectory = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                    
-                    return await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // If we can't load metadata, assume directory doesn't exist properly
-                    return false;
-                }
-            }
-            catch (Exception ex) when (!(ex is ArgumentException))
-            {
-                _logger?.LogError(ex, "Error checking Cryptomator directory existence: {DirectoryPath}", directoryPath);
-                return false;
-            }
-        }
-
         /// <summary>
         /// Reads directory contents and returns decrypted file/directory names.
         /// This method translates virtual vault paths to storage paths and decrypts the contents.
@@ -372,40 +319,6 @@ namespace UvfLib.Master.Decorators
 
         #region File Operations
 
-        public override async Task<bool> FileExistsAsync(string filePath, CancellationToken cancellationToken = default)
-        {
-            try
-            {
-                filePath = CryptomatorPath.Normalize(filePath);
-                // Translate the virtual file path to the physical encrypted file path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
-                string encryptedFilePath = pathResult.StoragePath;
-                
-                // Check if this is a shortened file (stored as directory with contents.c9r)
-                if (encryptedFilePath.EndsWith(".c9s"))
-                {
-                    // For shortened files, check if the .c9s directory exists and contains contents.c9r
-                    if (!await _underlyingStorage.DirectoryExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false))
-                    {
-                        return false;
-                    }
-                    
-                    string contentsFilePath = Path.Combine(encryptedFilePath, "contents.c9r");
-                    return await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    // Regular file - check if the encrypted file exists in underlying storage
-                    return await _underlyingStorage.FileExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex) when (!(ex is ArgumentException))
-            {
-                _logger?.LogError(ex, "Error checking Cryptomator file existence: {FilePath}", filePath);
-                return false;
-            }
-        }
-
         public override async Task DeleteAsync(string filePath, CancellationToken cancellationToken = default)
         {
             await CallerContext.LeaveAsync();
@@ -504,7 +417,7 @@ namespace UvfLib.Master.Decorators
             }
             // A missing parent directory surfaces from path translation. It is still "not found": a wrapped
             // IOException here would make a FUSE layer report EIO, which fails "stat a not-yet-existing path".
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UvfLib.Core.Api.InvalidNameException)
             {
                 return null;
             }

@@ -127,6 +127,9 @@ Other ABI behavior:
   directory, the content directory of the root) instead of passing the cleartext path to the storage. A missing entry
   throws `FileNotFoundException`.
 - Cryptomator: listing and moving directories work on storages that list a file by its whole path (`MemoryStorage`).
+- Cryptomator: `FileExistsAsync` and `DirectoryExistsAsync` throw an `IOException` when the storage fails, as they do
+  for UVF vaults, instead of answering false. "No" means that there is no such entry, or that a directory on the way is
+  missing or damaged.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
