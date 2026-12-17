@@ -24,7 +24,7 @@ namespace UvfLib.Tests.integration
             await vault.Manager.CreateDirectoryAsync("/src");
             var before = Snapshot(vault);
 
-            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.MoveAsync("/src", "/dst", overwrite: true));
+            await Assert.ThrowsExceptionAsync<UvfLib.Core.Api.DirectoryNotEmptyException>(() => vault.Manager.MoveAsync("/src", "/dst", overwrite: true));
 
             AssertUnchanged(before, vault);
         }
