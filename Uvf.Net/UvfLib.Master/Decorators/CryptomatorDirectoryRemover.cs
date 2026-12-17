@@ -19,9 +19,20 @@ namespace UvfLib.Master.Decorators
     /// Cryptomator hides such a directory, this library would list it without being able to enter it.
     /// </para>
     /// </summary>
-    /// <remarks>The callers hold the change lock of the vault for the whole deletion.</remarks>
+    /// <remarks>
+    /// The callers hold the change lock of the vault for the whole deletion. Files that may be open are deleted through
+    /// <see cref="UnderlyingFiles"/>, so that a new file at the same path is another one than the open one. They are
+    /// reserved without waiting: the change lock comes last in the order of locks, and whoever has it waits for no file.
+    /// A file that a call is using at the moment stops the deletion.
+    /// </remarks>
     internal sealed class CryptomatorDirectoryRemover(
-        IStorage storage, StorageLinks links, CryptomatorEntryInspector inspector, CryptomatorDeletionPlanner planner, StructureLocks structure, ILogger? logger)
+        IStorage storage,
+        StorageLinks links,
+        CryptomatorEntryInspector inspector,
+        CryptomatorDeletionPlanner planner,
+        UnderlyingFiles files,
+        StructureLocks structure,
+        ILogger? logger)
     {
         /// <summary>Deletes a directory and everything below it.</summary>
         /// <param name="folder">The folder with its dir.c9r, which is no link.</param>
@@ -105,13 +116,14 @@ namespace UvfLib.Master.Decorators
 
             foreach (string folder in plan.Folders)
             {
-                await links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
+                await DeleteEntryFolderAsync(folder, cancellationToken).ConfigureAwait(false);
             }
 
             foreach ((string path, FileObject listed) in plan.Files)
             {
+                using FileReservation reserved = Reserve([path]);
                 await links.EnsureFileCanBeDeletedAsync(path, listed, cancellationToken).ConfigureAwait(false);
-                await storage.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+                await files.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
             }
 
             await DeleteRejectedAsync(plan, cancellationToken).ConfigureAwait(false);
@@ -130,15 +142,26 @@ namespace UvfLib.Master.Decorators
             foreach (string folder in plan.Rejected)
             {
                 logger?.LogWarning("A folder that the listing does not accept is deleted, what it points to stays: {CiphertextName}", Path.GetFileName(folder));
-                await links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken).ConfigureAwait(false);
+                await DeleteEntryFolderAsync(folder, cancellationToken).ConfigureAwait(false);
             }
 
             foreach (string link in plan.Links)
             {
                 logger?.LogWarning("A link of the file system is deleted, what it points to stays: {CiphertextName}", Path.GetFileName(link));
-                await links.DeleteLinkedFolderAsync(link, cancellationToken).ConfigureAwait(false);
+                await files.DeleteAsync(link, () => links.DeleteLinkedFolderAsync(link, cancellationToken)).ConfigureAwait(false);
             }
         }
+
+        /// <summary>The folder of an entry that is no directory, e.g. a file with a shortened name and its contents.c9r.</summary>
+        private async Task DeleteEntryFolderAsync(string folder, CancellationToken cancellationToken)
+        {
+            using FileReservation reserved = Reserve([folder, Path.Combine(folder, CryptomatorFolderFiles.Contents)]);
+            await files.DeleteAsync(folder, () => links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken)).ConfigureAwait(false);
+        }
+
+        /// <exception cref="IOException">A call is using one of the files.</exception>
+        private FileReservation Reserve(IReadOnlyCollection<string> paths)
+            => files.TryReserve(paths) ?? throw new IOException("A file in the directory is being read or written at the moment.");
 
         /// <summary>Deletes the content directory of a directory that is out of the vault, if it holds nothing but its ID backup.</summary>
         private async Task DeleteRetiredContentAsync(string content)

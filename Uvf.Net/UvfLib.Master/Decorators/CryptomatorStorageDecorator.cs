@@ -48,7 +48,7 @@ namespace UvfLib.Master.Decorators
             _links = new StorageLinks(underlyingStorage, _vaultBasePath);
             _inspector = new CryptomatorEntryInspector(underlyingStorage, vault, _vaultBasePath);
             var planner = new CryptomatorDeletionPlanner(underlyingStorage, _links, _inspector, logger);
-            _remover = new CryptomatorDirectoryRemover(underlyingStorage, _links, _inspector, planner, _structure, logger);
+            _remover = new CryptomatorDirectoryRemover(underlyingStorage, _links, _inspector, planner, _underlyingFiles, _structure, logger);
         }
 
         /// <inheritdoc/>

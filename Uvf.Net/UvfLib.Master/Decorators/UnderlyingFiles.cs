@@ -133,7 +133,11 @@ namespace UvfLib.Master.Decorators
         public Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken)
             => DeleteAsync(path, () => _storage.DeleteDirectoryAsync(path, cancellationToken));
 
-        private async Task DeleteAsync(string path, Func<Task> delete)
+        /// <summary>
+        /// Deletes a file or folder in a way of the caller's, e.g. without following links. Afterwards a new file at the path,
+        /// or below it, is another one than those open now. The caller has reserved the files.
+        /// </summary>
+        public async Task DeleteAsync(string path, Func<Task> delete)
         {
             try
             {

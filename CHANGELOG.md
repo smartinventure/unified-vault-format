@@ -144,7 +144,8 @@ Other ABI behavior:
   the directory either still exists with fewer entries, or it is gone and only unused files are left; deleting it
   again, deleting its parent, or creating or moving a directory or file to its name finishes the work. Listings no
   longer show a `.c9r` folder with neither a `dir.c9r` nor a `symlink.c9r`. `DeleteEmptyDirectoryAsync` and a move
-  onto an empty directory delete the same way.
+  onto an empty directory delete the same way. A file that is being read or written at that moment stops the deletion
+  with an `IOException`; a handle that stays open on a deleted file never reaches a new file of the same name.
 - Cryptomator: deleting a directory never follows a link of the file system: a link inside is deleted as a link (on a
   `LocalStorage`; storages that cannot delete a link without following it refuse with an `IOException`), and a content
   directory that is a link, or holds the ID of another directory, stops the deletion before the first change. A
