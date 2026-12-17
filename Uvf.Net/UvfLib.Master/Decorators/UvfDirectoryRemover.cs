@@ -196,9 +196,16 @@ namespace UvfLib.Master.Decorators
         {
             UvfEntry entry = await inspector.LookIntoFolderAsync(folder, cancellationToken).ConfigureAwait(false);
             string? content = entry.Metadata is null ? null : resolver.ContentPath(entry.Metadata);
-            if (content is not null && !passed.Contains(content) && plan.Directories.TryGetValue(content, out var planned))
+            if (content is not null && !passed.Contains(content))
             {
-                await DeleteAsync(planned.Folder, planned.Metadata, passed, plan, cancellationToken).ConfigureAwait(false);
+                if (plan.Directories.TryGetValue(content, out var planned))
+                {
+                    await DeleteAsync(planned.Folder, planned.Metadata, passed, plan, cancellationToken).ConfigureAwait(false);
+                }
+                else if (plan.Retired.TryGetValue(content, out string? retired))
+                {
+                    await DeleteListedFolderAsync(retired, UvfEntryKind.Leftover, passed, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (!plan.Rejected.Contains(folder)

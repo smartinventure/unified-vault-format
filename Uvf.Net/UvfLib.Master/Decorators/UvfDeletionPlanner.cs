@@ -33,7 +33,7 @@ namespace UvfLib.Master.Decorators
             }
 
             return new UvfDeletionPlan(
-                survey.Directories, survey.Rejected.Select(item => item.Path).ToHashSet(StringComparer.Ordinal));
+                survey.Directories, survey.Retired, survey.Rejected.Select(item => item.Path).ToHashSet(StringComparer.Ordinal));
         }
 
         private async Task LookIntoDirectoryAsync(
@@ -71,6 +71,14 @@ namespace UvfLib.Master.Decorators
                 {
                     survey.Symlinks.Add(entryFolder);
                 }
+
+                if (entry.Kind == UvfEntryKind.Leftover)
+                {
+                    foreach (string retired in await leftovers.FindRetiredContentAsync(entryFolder, path, cancellationToken).ConfigureAwait(false))
+                    {
+                        survey.Retired.TryAdd(retired, entryFolder);
+                    }
+                }
             }
         }
 
@@ -87,7 +95,7 @@ namespace UvfLib.Master.Decorators
                 UvfEntryKind.Leftover => true,
                 UvfEntryKind.Symlink => await IsCopyOfAnyAsync(folder, survey.Symlinks, cancellationToken).ConfigureAwait(false),
                 UvfEntryKind.Directory => resolver.ContentPath(entry.Metadata!) is var content
-                    && ((survey.Directories.ContainsKey(content) && !parents.Contains(content))
+                    && (((survey.Directories.ContainsKey(content) || survey.Retired.ContainsKey(content)) && !parents.Contains(content))
                         || !await inspector.ExistsAsync(content, cancellationToken).ConfigureAwait(false)),
                 _ => false,
             };
@@ -125,6 +133,8 @@ namespace UvfLib.Master.Decorators
         private sealed class Survey
         {
             public Dictionary<string, (string Folder, DirectoryMetadata Metadata)> Directories { get; } = new(StringComparer.Ordinal);
+
+            public Dictionary<string, string> Retired { get; } = new(StringComparer.Ordinal);
 
             public List<(string Path, string[] Parents)> Rejected { get; } = new();
 

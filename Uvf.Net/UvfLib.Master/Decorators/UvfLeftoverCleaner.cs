@@ -71,11 +71,30 @@ namespace UvfLib.Master.Decorators
         {
             string content = resolver.ContentPath(metadata);
             DirectoryMetadata? stored = found.FirstOrDefault(item => item.Filename == UvfFolderFiles.Directory) is { } copy
-                ? await inspector.TryReadMetadataAsync(Path.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
+                ? await TryReadCopyAsync(Path.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
                 : null;
             return stored is null ? ContentOwner.Unknown
                 : resolver.ContentPath(stored) == content ? ContentOwner.This
                 : ContentOwner.Other;
+        }
+
+        /// <summary>
+        /// Reads the dir.uvf in a content directory. Where links are recognized, it proves nothing that is needed, so one
+        /// that cannot be read is like a missing one. If the storage is not there at all, the next call to it shows that.
+        /// </summary>
+        private async Task<DirectoryMetadata?> TryReadCopyAsync(string path, FileObject copy, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await inspector.TryReadMetadataAsync(path, copy, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (links.AreRecognized && ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(
+                    "The dir.uvf in a content directory cannot be read: {CiphertextName} ({ErrorType})",
+                    Path.GetFileName(Path.GetDirectoryName(path)), ex.GetType().Name);
+                return null;
+            }
         }
 
         /// <summary>
@@ -121,6 +140,29 @@ namespace UvfLib.Master.Decorators
                 await links.EnsureFileCanBeDeletedAsync(path, item, cancellationToken).ConfigureAwait(false);
                 await storage.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// The content directories that <see cref="DeleteTemporaryFilesAsync"/> would delete with the temporary files of a folder.
+        /// </summary>
+        /// <param name="folder">See there.</param>
+        /// <param name="parents">Content directories that stay.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        public async Task<List<string>> FindRetiredContentAsync(string folder, string[] parents, CancellationToken cancellationToken)
+        {
+            var retired = new List<string>();
+            var found = await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false);
+            foreach (FileObject item in found.Where(item => !item.IsDirectory && UvfFolderFiles.IsTemporaryOf(item.Filename, UvfFolderFiles.Directory)))
+            {
+                if (await inspector.TryReadMetadataAsync(Path.Combine(folder, item.Filename), item, cancellationToken).ConfigureAwait(false) is { } metadata
+                    && !parents.Contains(resolver.ContentPath(metadata))
+                    && await IsOwnAndEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
+                {
+                    retired.Add(resolver.ContentPath(metadata));
+                }
+            }
+
+            return retired;
         }
 
         /// <summary>Deletes a folder that a listing does not accept, but not what a dir.uvf in it points at.</summary>
