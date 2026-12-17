@@ -103,18 +103,23 @@ namespace UvfLib.Master.Decorators
             => (await storage.ReadDirAsync(content, readOnly: true, cancellationToken).ConfigureAwait(false))
                 .All(item => !item.IsDirectory && CryptomatorFolderFiles.NameOf(item) == CryptomatorFolderFiles.DirectoryIdBackup);
 
-        private bool Decrypts(string encryptedName, DirectoryMetadata directory)
+        /// <summary>
+        /// The cleartext of an encrypted name in a directory; null if it does not decrypt, as the name of a copy that a sync
+        /// service made (<c>name (1).c9r</c>, <c>dirid (1).c9r</c>).
+        /// </summary>
+        public string? TryDecryptName(string encryptedName, DirectoryMetadata directory)
         {
             try
             {
-                vault.DecryptFilename(encryptedName, directory);
-                return true;
+                return vault.DecryptFilename(encryptedName, directory);
             }
             catch (Exception ex) when (ex is CryptoException or ArgumentException)
             {
-                return false;
+                return null;
             }
         }
+
+        private bool Decrypts(string encryptedName, DirectoryMetadata directory) => TryDecryptName(encryptedName, directory) is not null;
 
         private async Task<byte[]?> TryReadSmallFileAsync(string file, CancellationToken cancellationToken)
         {

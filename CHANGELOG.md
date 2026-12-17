@@ -154,6 +154,9 @@ Other ABI behavior:
 - Cryptomator: creating a directory that exists but has lost its content directory (Cryptomator deletes that first, so
   an interrupted deletion leaves this) gives it an empty one. Before, the directory stayed listed but could not be
   entered.
+- Cryptomator: a listing leaves out a `.c9r` name that does not decrypt, such as the copies a sync service makes when
+  two versions meet (`dirid (1).c9r`, `name (1).c9r`), and logs its ciphertext name, as Cryptomator does. Before, one
+  such name made the whole listing fail.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

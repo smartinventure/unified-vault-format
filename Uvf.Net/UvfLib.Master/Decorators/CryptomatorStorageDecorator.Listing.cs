@@ -93,11 +93,18 @@ namespace UvfLib.Master.Decorators
             };
         }
 
-        /// <summary>A .c9r file or folder: the name it decrypts to, and whether it is a directory.</summary>
+        /// <summary>A .c9r file or folder: the name it decrypts to, and whether it is a directory; null if it is no entry.</summary>
         private async Task<(string Name, bool IsDirectory)?> TryDescribeEncryptedAsync(
             string content, string storedName, DirectoryMetadata metadata, FileObject item, CancellationToken cancellationToken)
         {
-            string name = _vault.DecryptFilename(storedName, metadata);
+            string? name = _inspector.TryDecryptName(storedName, metadata);
+            if (name is null)
+            {
+                // As Cryptomator, which logs such a name and leaves it out.
+                _logger?.LogWarning("A name that does not decrypt is left out of the listing: {CiphertextName}", storedName);
+                return null;
+            }
+
             if (item.IsDirectory && !await HoldsEntryAsync(Path.Combine(content, storedName), cancellationToken).ConfigureAwait(false))
             {
                 return null;
