@@ -34,6 +34,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -97,7 +98,8 @@ struct Api {
     MEMBER(create_cryptomator_vault); MEMBER(load_cryptomator_vault); MEMBER(change_cryptomator_password);
     MEMBER(create_uvf_vault); MEMBER(load_uvf_vault); MEMBER(change_uvf_admin_password); MEMBER(change_uvf_user_password);
     MEMBER(add_user); MEMBER(remove_user); MEMBER(get_vault_users); MEMBER(rotate_keys);
-    MEMBER(generate_user_keypair); MEMBER(add_user_by_public_key); MEMBER(load_uvf_vault_with_key); MEMBER(rotate_keys_pubkey);
+    MEMBER(generate_user_keypair); MEMBER(add_user_by_public_key); MEMBER(load_uvf_vault_with_key); MEMBER(public_key_fingerprint);
+    MEMBER(get_seed_digests); MEMBER(free_buffer); MEMBER(delete_empty_directory);
     MEMBER(write_file); MEMBER(read_file); MEMBER(file_exists); MEMBER(delete_file); MEMBER(move);
     MEMBER(write_all_text); MEMBER(append_all_text); MEMBER(read_all_text);
     MEMBER(create_directory); MEMBER(directory_exists); MEMBER(delete_directory); MEMBER(list_directory); MEMBER(get_file_info);
@@ -119,7 +121,8 @@ static Api bindApi(LibHandle h) {
     LOAD(create_cryptomator_vault); LOAD(load_cryptomator_vault); LOAD(change_cryptomator_password);
     LOAD(create_uvf_vault); LOAD(load_uvf_vault); LOAD(change_uvf_admin_password); LOAD(change_uvf_user_password);
     LOAD(add_user); LOAD(remove_user); LOAD(get_vault_users); LOAD(rotate_keys);
-    LOAD(generate_user_keypair); LOAD(add_user_by_public_key); LOAD(load_uvf_vault_with_key); LOAD(rotate_keys_pubkey);
+    LOAD(generate_user_keypair); LOAD(add_user_by_public_key); LOAD(load_uvf_vault_with_key); LOAD(public_key_fingerprint);
+    LOAD(get_seed_digests); LOAD(free_buffer); LOAD(delete_empty_directory);
     LOAD(write_file); LOAD(read_file); LOAD(file_exists); LOAD(delete_file); LOAD(move);
     LOAD(write_all_text); LOAD(append_all_text); LOAD(read_all_text);
     LOAD(create_directory); LOAD(directory_exists); LOAD(delete_directory); LOAD(list_directory); LOAD(get_file_info);
@@ -150,6 +153,37 @@ static std::string version(const Api& api) {
     char* p = api.get_version();
     if (!p) return "(unknown)";
     std::string s(p); api.free_string(p); return s;
+}
+
+// Seed pins: the digests of the seeds this program has seen in each UVF vault, by vault folder. With them the
+// library refuses an older (rolled back) vault.uvf. A real application stores them where nobody with access to
+// the vault's storage can change them, and passes them on every load and change.
+static std::map<std::string, std::vector<unsigned char>> seedPins;
+constexpr int SEED_DIGEST_LENGTH = 32;
+
+static const unsigned char* pinsOf(const std::string& vaultDir) {
+    auto& pins = seedPins[vaultDir];
+    return pins.empty() ? nullptr : pins.data();
+}
+static int pinCountOf(const std::string& vaultDir) { return (int)seedPins[vaultDir].size() / SEED_DIGEST_LENGTH; }
+
+// After a load: store the vault's seed digests as the pins for the next load.
+static void rememberSeedDigests(const Api& api, const std::string& vaultDir, TitanVaultHandle h) {
+    int count = 0;
+    int rc = api.get_seed_digests(h, nullptr, &count);
+    if (rc != TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER) check(api, rc, "get_seed_digests (size)");
+    std::vector<unsigned char> digests((size_t)count * SEED_DIGEST_LENGTH);
+    check(api, api.get_seed_digests(h, digests.data(), &count), "get_seed_digests");
+    seedPins[vaultDir] = digests;
+}
+
+// Runs a change of vault.uvf with the stored pins and stores the digests it hands back.
+using EditCall = std::function<int(const unsigned char*, int, unsigned char**, int*)>;
+static void uvfEdit(const Api& api, const std::string& vaultDir, const std::string& what, const EditCall& call) {
+    unsigned char* digests = nullptr; int count = 0;
+    check(api, call(pinsOf(vaultDir), pinCountOf(vaultDir), &digests, &count), what);
+    seedPins[vaultDir].assign(digests, digests + (size_t)count * SEED_DIGEST_LENGTH);
+    api.free_buffer(digests);
 }
 
 static std::vector<std::string> readStringArray(const Api& api, std::array<char*, 256>& entries, int n) {
@@ -189,8 +223,11 @@ static TitanVaultHandle openVault(const Api& api, const std::string& format, con
                                   const std::string& userPassword = "") {
     if (format == "uvf") {
         const std::string& pw = userPassword.empty() ? password : userPassword;
-        return api.load_uvf_vault(b(vaultDir), len(vaultDir), b(pw), len(pw),
-                                  userId.empty() ? nullptr : b(userId), userId.empty() ? 0 : len(userId));
+        TitanVaultHandle h = api.load_uvf_vault(b(vaultDir), len(vaultDir), b(pw), len(pw),
+                                                userId.empty() ? nullptr : b(userId), userId.empty() ? 0 : len(userId),
+                                                pinsOf(vaultDir), pinCountOf(vaultDir));
+        if (h) rememberSeedDigests(api, vaultDir, h);
+        return h;
     }
     return api.load_cryptomator_vault(b(vaultDir), len(vaultDir), b(password), len(password));
 }
@@ -214,8 +251,9 @@ static void runDemo(const Api& api, const std::string& format, const std::string
     std::cout << "\n========== " << upper(format) << " ==========\n";
     fs::remove_all(vaultDir);
     fs::create_directories(vaultDir);
+    seedPins.erase(vaultDir);
 
-    if (format == "uvf") check(api, api.create_uvf_vault(b(vaultDir), len(vaultDir), b(password), len(password), 1, 0, 0), "create_uvf_vault");
+    if (format == "uvf") check(api, api.create_uvf_vault(b(vaultDir), len(vaultDir), b(password), len(password), TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), "create_uvf_vault");
     else check(api, api.create_cryptomator_vault(b(vaultDir), len(vaultDir), b(password), len(password)), "create_cryptomator_vault");
 
     TitanVaultHandle handle = openVault(api, format, vaultDir, password);
@@ -273,6 +311,14 @@ static void runDemo(const Api& api, const std::string& format, const std::string
         names = listDir(api, handle, dir);
         if (std::find(names.begin(), names.end(), "renamed.txt") == names.end()) throw std::runtime_error("rename not reflected (got " + jsonList(names) + ")");
         std::cout << "    /docs now contains: " << jsonList(names) << " (size of note was " << sz << " bytes)\n";
+
+        // delete_empty_directory refuses a directory with content (like rmdir); delete_directory doesn't.
+        std::string empty = "/docs/empty";
+        check(api, api.create_directory(handle, b(empty), len(empty)), "create_directory /docs/empty");
+        int rc = api.delete_empty_directory(handle, b(dir), len(dir));
+        if (rc != TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY) throw std::runtime_error("delete_empty_directory /docs gave " + std::to_string(rc));
+        check(api, api.delete_empty_directory(handle, b(empty), len(empty)), "delete_empty_directory");
+        std::cout << "    delete_empty_directory refused /docs (not empty) and removed /docs/empty\n";
     });
 
     // 3. Streaming: multi-chunk write, then random-access read; plus the fuller stream API.
@@ -357,11 +403,15 @@ static void runDemo(const Api& api, const std::string& format, const std::string
 
     // 5/6. UVF-only: key rotation, public-key multi-user, password multi-user.
     if (format == "uvf") {
-        int rc = api.rotate_keys(b(vaultDir), len(vaultDir), b(password), len(password), TITAN_VAULT_FORMAT_UVF);
-        if (rc == TITAN_VAULT_SUCCESS) std::cout << "  Key rotation tests for UVF: PASSED\n";
-        else { std::string e = lastError(api);
-            if (e.find("not implemented") != std::string::npos) std::cout << "  Key rotation tests for UVF: SKIPPED (not implemented)\n";
-            else { st.failed++; std::cout << "  Key rotation tests for UVF: FAILED — " << e << "\n"; } }
+        auto rotate = [&] {
+            uvfEdit(api, vaultDir, "rotate_keys", [&](const unsigned char* p, int c, unsigned char** o, int* oc) {
+                return api.rotate_keys(b(vaultDir), len(vaultDir), b(password), len(password), p, c, o, oc); });
+        };
+        section(st, "Key rotation", format, [&] {
+            int before = pinCountOf(vaultDir);
+            rotate();  // adds a seed for everything created from now on
+            if (pinCountOf(vaultDir) != before + 1) throw std::runtime_error("expected one more seed digest");
+        });
 
         section(st, "Public-key multi-user", format, [&] {
             std::string bob = "bob", keyPw = "bob-key-pass-123";
@@ -369,9 +419,28 @@ static void runDemo(const Api& api, const std::string& format, const std::string
             check(api, api.generate_user_keypair(b(keyPw), len(keyPw), pub.data(), &pubSize, priv.data(), &privSize), "generate_user_keypair");
             pub.resize(pubSize); priv.resize(privSize);
             std::cout << "    generated bob key pair (public " << pubSize << "B, encrypted private " << privSize << "B)\n";
-            check(api, api.add_user_by_public_key(b(vaultDir), len(vaultDir), b(password), len(password), b(bob), len(bob), pub.data(), (int)pub.size()), "add_user_by_public_key");
+            uvfEdit(api, vaultDir, "add_user_by_public_key", [&](const unsigned char* p, int c, unsigned char** o, int* oc) {
+                return api.add_user_by_public_key(b(vaultDir), len(vaultDir), b(password), len(password), b(bob), len(bob),
+                                                  pub.data(), (int)pub.size(), p, c, o, oc); });
+
+            // Bob reads the fingerprint of his own key to the admin, who compares it with the list of users.
+            char* fp = api.public_key_fingerprint(pub.data(), (int)pub.size());
+            if (!fp) throw std::runtime_error("public_key_fingerprint: " + lastError(api));
+            std::string bobsFingerprint(fp); api.free_string(fp);
+            std::array<char*, 256> ub{}, fb{}; int um = (int)ub.size();
+            int n = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password),
+                                        pinsOf(vaultDir), pinCountOf(vaultDir), ub.data(), fb.data(), &um);
+            if (n < 0) throw std::runtime_error("get_vault_users rc=" + std::to_string(n) + ": " + lastError(api));
+            auto users = readStringArray(api, ub, n);
+            auto fingerprints = readStringArray(api, fb, n);
+            auto bobAt = std::find(users.begin(), users.end(), bob);
+            if (bobAt == users.end() || fingerprints[bobAt - users.begin()] != bobsFingerprint)
+                throw std::runtime_error("bob's key in the vault is not the one bob has");
+            std::cout << "    bob's key fingerprint matches: " << bobsFingerprint.substr(0, 16) << "...\n";
+
             auto readAsBob = [&] {
-                TitanVaultHandle h = api.load_uvf_vault_with_key(b(vaultDir), len(vaultDir), priv.data(), (int)priv.size(), b(keyPw), len(keyPw), b(bob), len(bob));
+                TitanVaultHandle h = api.load_uvf_vault_with_key(b(vaultDir), len(vaultDir), priv.data(), (int)priv.size(), b(keyPw), len(keyPw), b(bob), len(bob),
+                                                                 pinsOf(vaultDir), pinCountOf(vaultDir));
                 if (!h) throw std::runtime_error("load as bob failed: " + lastError(api));
                 try { if (readFileFull(api, h, pp) != persist) throw std::runtime_error("bob read mismatch"); }
                 catch (...) { api.close_vault(h); throw; }
@@ -379,39 +448,38 @@ static void runDemo(const Api& api, const std::string& format, const std::string
             };
             readAsBob();
             std::cout << "    opened as bob (public-key user) and read the admin file OK\n";
-            check(api, api.rotate_keys_pubkey(b(vaultDir), len(vaultDir), b(password), len(password)), "rotate_keys_pubkey");
+            rotate();
             readAsBob();
             std::cout << "    rotated keys (no member password) and bob still reads OK\n";
         });
 
         section(st, "Multi-user", format, [&] {
             std::string alice = "alice", alicePw = "alice-passphrase-123";
-            check(api, api.add_user(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice), b(alicePw), len(alicePw)), "add_user");
+            uvfEdit(api, vaultDir, "add_user", [&](const unsigned char* p, int c, unsigned char** o, int* oc) {
+                return api.add_user(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice), b(alicePw), len(alicePw), p, c, o, oc); });
             std::array<char*, 256> ub{}; int um = (int)ub.size();
-            int n = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password), ub.data(), &um);
+            int n = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password), pinsOf(vaultDir), pinCountOf(vaultDir), ub.data(), nullptr, &um);
             if (n < 0) throw std::runtime_error("get_vault_users rc=" + std::to_string(n) + ": " + lastError(api));
             auto users = readStringArray(api, ub, n);
             std::cout << "    vault users: " << jsonList(users) << "\n";
             if (std::find(users.begin(), users.end(), alice) == users.end()) throw std::runtime_error("added user not listed (got " + jsonList(users) + ")");
 
-            // Best-effort: open as the new user (a known library limitation — reported, not failed).
-            try {
-                TitanVaultHandle ah = openVault(api, "uvf", vaultDir, password, alice, alicePw);
-                if (!ah) throw std::runtime_error(lastError(api));
-                try { if (readFileFull(api, ah, pp) != persist) throw std::runtime_error("alice read mismatch");
-                      std::cout << "    opened as second user and read the admin-written file OK\n"; }
-                catch (...) { api.close_vault(ah); throw; }
-                api.close_vault(ah);
-            } catch (const std::exception& e) {
-                std::cout << "    ⚠ opening as a secondary user is not yet supported by the library: " << e.what() << "\n";
-            }
+            // Open as the new user and read the admin-written file.
+            TitanVaultHandle ah = openVault(api, "uvf", vaultDir, password, alice, alicePw);
+            if (!ah) throw std::runtime_error("load as alice failed: " + lastError(api));
+            try { if (readFileFull(api, ah, pp) != persist) throw std::runtime_error("alice read mismatch");
+                  std::cout << "    opened as second user and read the admin-written file OK\n"; }
+            catch (...) { api.close_vault(ah); throw; }
+            api.close_vault(ah);
 
             // Change a member's password (admin-driven), then remove the member and confirm they're gone.
             std::string aliceNewPw = "alice-passphrase-456";
-            check(api, api.change_uvf_user_password(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice), b(aliceNewPw), len(aliceNewPw)), "change_uvf_user_password");
-            check(api, api.remove_user(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice)), "remove_user");
+            uvfEdit(api, vaultDir, "change_uvf_user_password", [&](const unsigned char* p, int c, unsigned char** o, int* oc) {
+                return api.change_uvf_user_password(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice), b(aliceNewPw), len(aliceNewPw), p, c, o, oc); });
+            uvfEdit(api, vaultDir, "remove_user", [&](const unsigned char* p, int c, unsigned char** o, int* oc) {
+                return api.remove_user(b(vaultDir), len(vaultDir), b(password), len(password), b(alice), len(alice), p, c, o, oc); });
             std::array<char*, 256> ub2{}; int um2 = (int)ub2.size();
-            int n2 = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password), ub2.data(), &um2);
+            int n2 = api.get_vault_users(b(vaultDir), len(vaultDir), b(password), len(password), pinsOf(vaultDir), pinCountOf(vaultDir), ub2.data(), nullptr, &um2);
             auto users2 = readStringArray(api, ub2, n2 < 0 ? 0 : n2);
             if (std::find(users2.begin(), users2.end(), alice) != users2.end()) throw std::runtime_error("removed user still listed (got " + jsonList(users2) + ")");
             std::cout << "    changed alice's password, then removed alice; users now: " << jsonList(users2) << "\n";
@@ -430,7 +498,8 @@ static void runDemo(const Api& api, const std::string& format, const std::string
         for (auto c : secret) if (c != 0) throw std::runtime_error("secure_zero_memory did not zero the buffer");
 
         std::string newPw = password + "-rotated";
-        if (format == "uvf") check(api, api.change_uvf_admin_password(b(vaultDir), len(vaultDir), b(password), len(password), b(newPw), len(newPw)), "change_uvf_admin_password");
+        if (format == "uvf") uvfEdit(api, vaultDir, "change_uvf_admin_password", [&](const unsigned char* p, int c, unsigned char** o, int* oc) {
+            return api.change_uvf_admin_password(b(vaultDir), len(vaultDir), b(password), len(password), b(newPw), len(newPw), p, c, o, oc); });
         else check(api, api.change_cryptomator_password(b(vaultDir), len(vaultDir), b(password), len(password), b(newPw), len(newPw)), "change_cryptomator_password");
         TitanVaultHandle h3 = openVault(api, format, vaultDir, newPw);
         if (!h3) throw std::runtime_error("reopen after password change failed: " + lastError(api));
@@ -518,10 +587,10 @@ static void benchOne(const Api& api, const std::string& format, long long sizeBy
         report("create file (disk write, may be cached)", elapsedMs(t));
 
         std::string vd = vaultDir.string();
-        if (format == "uvf") check(api, api.create_uvf_vault(b(vd), len(vd), b(password), len(password), 1, 0, 0), "create_uvf_vault");
+        if (format == "uvf") check(api, api.create_uvf_vault(b(vd), len(vd), b(password), len(password), TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), "create_uvf_vault");
         else check(api, api.create_cryptomator_vault(b(vd), len(vd), b(password), len(password)), "create_cryptomator_vault");
         TitanVaultHandle handle = format == "uvf"
-            ? api.load_uvf_vault(b(vd), len(vd), b(password), len(password), nullptr, 0)
+            ? api.load_uvf_vault(b(vd), len(vd), b(password), len(password), nullptr, 0, nullptr, 0)
             : api.load_cryptomator_vault(b(vd), len(vd), b(password), len(password));
         if (!handle) throw std::runtime_error("load failed: " + lastError(api));
 

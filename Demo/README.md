@@ -54,12 +54,18 @@ This Native-AOT-publishes `UvfLib.Master` and writes the library to **`Dist/Nati
 ## ABI conventions (every binding follows these)
 
 - **Strings cross as a UTF-8 byte pointer + an explicit byte length** — never NUL-terminated input.
-- **`0` = success; negative = error** (codes in the header); call `titan_vault_get_last_error()` for the
-  message. Functions returning a handle return `NULL` on failure.
+- **`0` = success; negative = error** (codes in the header); `titan_vault_get_last_error()` gives the
+  message and `titan_vault_get_last_error_code()` the code, both for the **calling thread**. Functions
+  returning a handle return `NULL` on failure.
+- **Seed pins (UVF):** loads take the stored pins (32 bytes each, `NULL`/0 = none); every change of
+  `vault.uvf` hands back the new digests (free with `titan_vault_free_buffer`). Store them outside the vault
+  and pass them next time, or a rolled-back `vault.uvf` is not detected. The Python and C++ demos keep pins;
+  the others pass none.
 - **In/out size args** (`int*`): pass the buffer capacity; on `INSUFFICIENT_BUFFER` the required size is
   written back — grow and retry (`read_file`, `generate_user_keypair`).
-- **`list_directory` / `get_vault_users`** fill a caller-allocated `char*[]`; the count is the return
-  value; **free each returned string** with `titan_vault_free_string`.
+- **`list_directory` / `get_vault_users`** fill a caller-allocated `char*[]` (`get_vault_users`
+  optionally a second one with public key fingerprints); the count is the return value; **free each
+  returned string** with `titan_vault_free_string`.
 - **Heap strings** (`get_version`, `get_last_error`, `read_all_text`) and all the array entries above
   must be released with `titan_vault_free_string`. **Handles** are closed with `close_vault` /
   `close_stream`. **Stream offsets/lengths are 64-bit.**
@@ -98,17 +104,20 @@ In order, first hit wins:
 `<rid>` is your OS + the **process** architecture (e.g. `win-x64`); the binary must match it (an x64
 runtime needs the `win-x64` build, not `win-arm64` — relevant under Windows-on-ARM emulation).
 
-## The full native C ABI — all 47 functions
+## The full native C ABI — all 54 functions
 
 "Demoed" = exercised by [`NodeJs/vault-demo.js`](NodeJs/vault-demo.js) (the reference); the
-Python/Java/… ports mirror it.
+Python/Java/… ports mirror it. Seed pins, key fingerprints and `delete_empty_directory` are shown in the
+Python and C++ demos (`delete_empty_directory` also in Rust and Go). "–" = not in any demo; see the header.
 
 ### Library & utility
 | Function | Purpose | Demoed |
 |----------|---------|:------:|
 | `titan_vault_get_version` | Library version string (heap; free it) | ✓ |
 | `titan_vault_get_last_error` | Last error message for the calling thread | ✓ |
-| `titan_vault_free_string` | Release a heap string returned by the library | ✓ |
+| `titan_vault_get_last_error_code` | Last error code for the calling thread | – |
+| `titan_vault_free_string` | Release a heap string returned by the library (overwrites it first) | ✓ |
+| `titan_vault_free_buffer` | Release a byte buffer returned by the library (seed digests) | ✓ |
 | `titan_vault_secure_zero_memory` | Wipe a sensitive buffer (passwords/keys) | ✓ |
 | `titan_vault_detect_vault_format` | Detect UVF vs Cryptomator at a path | ✓ |
 
@@ -122,17 +131,19 @@ Python/Java/… ports mirror it.
 ### Vault lifecycle — UVF
 | Function | Purpose | Demoed |
 |----------|---------|:------:|
-| `titan_vault_create_uvf_vault` | Create a UVF vault (filename-enc + KDF options) | ✓ |
-| `titan_vault_load_uvf_vault` | Open a UVF vault (admin or, with userId, a member) → handle | ✓ |
-| `titan_vault_change_uvf_admin_password` | Change the admin password | ✓ |
+| `titan_vault_create_uvf_vault` | Create a UVF vault (name shortening threshold + KDF options) | ✓ |
+| `titan_vault_load_uvf_vault` | Open a UVF vault (admin or, with userId, a member) with seed pins → handle | ✓ |
+| `titan_vault_get_seed_digests` | The seed digests of an open vault, to store as pins | ✓ |
+| `titan_vault_change_uvf_admin_password` | Change the admin password (routine; users stay) | ✓ |
+| `titan_vault_replace_compromised_uvf_admin_password` | Change an admin password somebody else may know; removes all password users | – |
 
 ### Multi-user — password recipients (UVF)
 | Function | Purpose | Demoed |
 |----------|---------|:------:|
 | `titan_vault_add_user` | Add a password-based member | ✓ |
-| `titan_vault_remove_user` | Remove a member (revoke future access) | ✓ |
+| `titan_vault_remove_user` | Remove a member (adds a seed: no access to what is created from then on) | ✓ |
 | `titan_vault_change_uvf_user_password` | Change a member's password (admin-driven) | ✓ |
-| `titan_vault_get_vault_users` | List members | ✓ |
+| `titan_vault_get_vault_users` | List members ("admin" first), optionally with key fingerprints | ✓ |
 
 ### Multi-user — public-key recipients (UVF, Cryptomator Hub-style)
 | Function | Purpose | Demoed |
@@ -140,12 +151,14 @@ Python/Java/… ports mirror it.
 | `titan_vault_generate_user_keypair` | Generate a key pair (public + password-wrapped private) | ✓ |
 | `titan_vault_add_user_by_public_key` | Grant access by public key (no member password) | ✓ |
 | `titan_vault_load_uvf_vault_with_key` | Open the vault with a private key | ✓ |
-| `titan_vault_rotate_keys_pubkey` | Rotate keys for public-key members (admin alone) | ✓ |
+| `titan_vault_public_key_fingerprint` | Fingerprint of a user's own public key, to compare with the list | ✓ |
 
-### Key management
+### Key management and recovery
 | Function | Purpose | Demoed |
 |----------|---------|:------:|
-| `titan_vault_rotate_keys` | Add a new key generation (admin-only vault) | ✓ |
+| `titan_vault_rotate_keys` | Add a new seed (admin alone; all users keep access) | ✓ |
+| `titan_vault_create_recovery_key` | Create a recovery key (words) for a UVF or Cryptomator vault | – |
+| `titan_vault_recover_uvf_vault` | Set a new admin password with a recovery key; returns the new key | – |
 
 ### File operations
 | Function | Purpose | Demoed |
@@ -168,7 +181,8 @@ Python/Java/… ports mirror it.
 |----------|---------|:------:|
 | `titan_vault_create_directory` | Create a directory (and parents) | ✓ |
 | `titan_vault_directory_exists` | Test directory existence | ✓ |
-| `titan_vault_delete_directory` | Delete a directory | ✓ |
+| `titan_vault_delete_directory` | Delete a directory with everything below it | ✓ |
+| `titan_vault_delete_empty_directory` | Delete a directory only if it is empty (like `rmdir`) | ✓ |
 | `titan_vault_list_directory` | List entries (→ `char*[]`) | ✓ |
 | `titan_vault_get_file_info` | Size + last-modified for an entry | ✓ |
 
@@ -203,5 +217,5 @@ Python/Java/… ports mirror it.
 **real Cryptomator vault** and byte-verifies 3 files, and runs a quick throughput **benchmark**. See
 each folder's `README.md` for run commands and flags (`--format`, `--benchmark`, `--cryptomator-interop`).
 
-> Known library limitation surfaced by the demo: opening a vault as a *secondary* (non-admin) UVF user
-> is not yet supported (reported, not failed). `rotate_keys` works for admin-only vaults.
+> The Dart demo's source (`Dart/bin/`) is not in the repository: the root `.gitignore` excludes every
+> `bin/` folder.

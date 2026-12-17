@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const TITAN_VAULT_SUCCESS = 0;
 const TITAN_VAULT_FORMAT_CRYPTOMATOR = 0;
 const TITAN_VAULT_FORMAT_UVF = 1;
+const TITAN_VAULT_NAME_SHORTENING_RECOMMENDED = 0;
 const MAX_LIST = 256;
 
 // Resolve the native library when neither --lib nor TITANVAULT_LIB is given. Search order:
@@ -68,8 +69,9 @@ function load(libPath) {
 
     createUvf: lib.func('titan_vault_create_uvf_vault', 'int',
       ['char *', 'int', 'char *', 'int', 'int', 'int', 'int']),
+    // The two trailing parameters are the seed pins (32 bytes each); this demo passes none.
     loadUvf: lib.func('titan_vault_load_uvf_vault', 'void *',
-      ['char *', 'int', 'char *', 'int', 'char *', 'int']),
+      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int']),
     createCryptomator: lib.func('titan_vault_create_cryptomator_vault', 'int',
       ['char *', 'int', 'char *', 'int']),
     loadCryptomator: lib.func('titan_vault_load_cryptomator_vault', 'void *',
@@ -103,21 +105,22 @@ function load(libPath) {
     closeStream: lib.func('titan_vault_close_stream', 'int', ['void *']),
 
     // UVF multi-user / key management — these operate on the vault PATH (vault need not be open).
+    // Every change of vault.uvf ends in: seed pins in, new seed digests out. This demo keeps no pins
+    // (null in, null out); see the Python or C++ demo for how to keep them.
     addUser: lib.func('titan_vault_add_user', 'int',
-      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'char *', 'int']),
+      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'void *']),
     getVaultUsers: lib.func('titan_vault_get_vault_users', 'int',
-      ['char *', 'int', 'char *', 'int', 'void *', 'void *']),
-    rotateKeys: lib.func('titan_vault_rotate_keys', 'int', ['char *', 'int', 'char *', 'int', 'int']),
+      ['char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'void *', 'void *']),
+    rotateKeys: lib.func('titan_vault_rotate_keys', 'int', ['char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'void *']),
 
     // UVF public-key (asymmetric) membership.
     // pub/priv buffers + in/out int* sizes (set to required length).
     generateUserKeyPair: lib.func('titan_vault_generate_user_keypair', 'int',
       ['void *', 'int', 'void *', '_Inout_ int *', 'void *', '_Inout_ int *']),
     addUserByPublicKey: lib.func('titan_vault_add_user_by_public_key', 'int',
-      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int']),
+      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'int', 'void *', 'void *']),
     loadUvfWithKey: lib.func('titan_vault_load_uvf_vault_with_key', 'void *',
-      ['char *', 'int', 'void *', 'int', 'char *', 'int', 'char *', 'int']),
-    rotateKeysPubKey: lib.func('titan_vault_rotate_keys_pubkey', 'int', ['char *', 'int', 'char *', 'int']),
+      ['char *', 'int', 'void *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int']),
 
     // Library / maintenance utilities.
     detectVaultFormat: lib.func('titan_vault_detect_vault_format', 'int', ['char *', 'int']),
@@ -126,10 +129,10 @@ function load(libPath) {
     changeCryptomatorPassword: lib.func('titan_vault_change_cryptomator_password', 'int',
       ['char *', 'int', 'char *', 'int', 'char *', 'int']),
     changeUvfAdminPassword: lib.func('titan_vault_change_uvf_admin_password', 'int',
-      ['char *', 'int', 'char *', 'int', 'char *', 'int']),
+      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'void *']),
     changeUvfUserPassword: lib.func('titan_vault_change_uvf_user_password', 'int',
-      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'char *', 'int']),
-    removeUser: lib.func('titan_vault_remove_user', 'int', ['char *', 'int', 'char *', 'int', 'char *', 'int']),
+      ['char *', 'int', 'char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'void *']),
+    removeUser: lib.func('titan_vault_remove_user', 'int', ['char *', 'int', 'char *', 'int', 'char *', 'int', 'void *', 'int', 'void *', 'void *']),
 
     // Text convenience (UTF-8). read_all_text returns a heap char* that must be freed.
     writeAllText: lib.func('titan_vault_write_all_text', 'int', ['void *', 'char *', 'int', 'char *', 'int']),
@@ -177,7 +180,7 @@ function openVault(lib, format, vaultDir, password, userId, userPassword) {
   const vlen = u8(vaultDir);
   if (format === 'uvf') {
     const pw = userPassword || password;
-    return lib.loadUvf(vaultDir, vlen, pw, u8(pw), userId || null, userId ? u8(userId) : 0);
+    return lib.loadUvf(vaultDir, vlen, pw, u8(pw), userId || null, userId ? u8(userId) : 0, null, 0);
   }
   return lib.loadCryptomator(vaultDir, vlen, password, u8(password));
 }
@@ -192,7 +195,7 @@ function runDemo(lib, format, vaultDir, password, state) {
   const plen = u8(password);
 
   // Create the vault.
-  if (format === 'uvf') check(lib, lib.createUvf(vaultDir, vlen, password, plen, 1, 0, 0), 'create_uvf_vault');
+  if (format === 'uvf') check(lib, lib.createUvf(vaultDir, vlen, password, plen, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), 'create_uvf_vault');
   else check(lib, lib.createCryptomator(vaultDir, vlen, password, plen), 'create_cryptomator_vault');
 
   let handle = openVault(lib, format, vaultDir, password);
@@ -360,16 +363,12 @@ function runDemo(lib, format, vaultDir, password, state) {
 
   // 5/6. UVF-only: key rotation, then multi-user (all operate on the vault path).
   if (format === 'uvf') {
-    // Key rotation must run while the vault is admin-only (the lib refuses to rotate a vault that
-    // has extra users, since it would need every user's password to re-wrap the keys).
-    const rc = lib.rotateKeys(vaultDir, vlen, password, plen, TITAN_VAULT_FORMAT_UVF);
-    if (rc === TITAN_VAULT_SUCCESS) console.log('  Key rotation tests for UVF: PASSED');
-    else if (/not implemented/i.test(lib.getLastError())) console.log('  Key rotation tests for UVF: SKIPPED (not implemented)');
-    else { state.failed++; console.log(`  Key rotation tests for UVF: FAILED — ${lib.getLastError()}`); }
+    // Key rotation adds a seed for everything created from then on.
+    const rotate = () => check(lib, lib.rotateKeys(vaultDir, vlen, password, plen, null, 0, null, null), 'rotate_keys');
+    section('Key rotation', rotate);
 
     // Public-key (asymmetric) membership: admin grants access to a public key, the user opens with
-    // their private key, and the admin can rotate the key without the member's password. Runs before
-    // the password Multi-user section so only admin + the public-key user exist at rotation time.
+    // their private key, and the admin can rotate the key without the member's password.
     section('Public-key multi-user', () => {
       const bob = 'bob', keyPw = 'bob-key-pass-123';
 
@@ -383,11 +382,11 @@ function runDemo(lib, format, vaultDir, password, state) {
       console.log(`    generated bob key pair (public ${pubSize[0]}B, encrypted private ${privSize[0]}B)`);
 
       // 2. Grant bob access by PUBLIC key (admin needs no password from bob).
-      check(lib, lib.addUserByPublicKey(vaultDir, vlen, password, plen, bob, u8(bob), publicKey, publicKey.length), 'add_user_by_public_key');
+      check(lib, lib.addUserByPublicKey(vaultDir, vlen, password, plen, bob, u8(bob), publicKey, publicKey.length, null, 0, null, null), 'add_user_by_public_key');
 
       // 3. Open the vault as bob with his PRIVATE key and read the admin-written file.
       const readAsBob = () => {
-        const h = lib.loadUvfWithKey(vaultDir, vlen, encryptedPrivateKey, encryptedPrivateKey.length, keyPw, u8(keyPw), bob, u8(bob));
+        const h = lib.loadUvfWithKey(vaultDir, vlen, encryptedPrivateKey, encryptedPrivateKey.length, keyPw, u8(keyPw), bob, u8(bob), null, 0);
         if (!h) throw new Error(`load as bob failed: ${lib.getLastError()}`);
         try {
           const buf = Buffer.alloc(4096), size = [buf.length];
@@ -398,46 +397,40 @@ function runDemo(lib, format, vaultDir, password, state) {
       readAsBob();
       console.log('    opened as bob (public-key user) and read the admin file OK');
 
-      // 4. Rotate the key for public-key members — admin alone, no bob password — then bob still reads.
-      check(lib, lib.rotateKeysPubKey(vaultDir, vlen, password, plen), 'rotate_keys_pubkey');
+      // 4. Rotate the key — admin alone, no bob password — then bob still reads.
+      rotate();
       readAsBob();
       console.log('    rotated keys (no member password) and bob still reads OK');
     });
 
     section('Multi-user', () => {
       const alice = 'alice', alicePw = 'alice-passphrase-123';
-      check(lib, lib.addUser(vaultDir, vlen, password, plen, alice, u8(alice), alicePw, u8(alicePw)), 'add_user');
+      check(lib, lib.addUser(vaultDir, vlen, password, plen, alice, u8(alice), alicePw, u8(alicePw), null, 0, null, null), 'add_user');
       const usersBuf = koffi.alloc('void *', MAX_LIST);
       const maxBuf = koffi.alloc('int', 1); koffi.encode(maxBuf, 'int', MAX_LIST);
-      const n = lib.getVaultUsers(vaultDir, vlen, password, plen, usersBuf, maxBuf);
+      const n = lib.getVaultUsers(vaultDir, vlen, password, plen, null, 0, usersBuf, null, maxBuf);
       if (n < 0) throw new Error(`get_vault_users rc=${n}: ${lib.getLastError()}`);
       const users = readStringArray(lib, usersBuf, n);
       console.log(`    vault users: ${JSON.stringify(users)}`);
       if (!users.includes(alice)) throw new Error(`added user not listed (got ${JSON.stringify(users)})`);
 
-      // Best-effort: open as the new user and read the admin-written file. This currently fails
-      // because LoadMultiUserUvfVaultAsync runs filename-encryption detection without the userId
-      // (VaultManager.cs) — a known library limitation, reported (not failed) here.
+      // Open as the new user and read the admin-written file.
+      const ah = openVault(lib, 'uvf', vaultDir, password, alice, alicePw);
+      if (!ah) throw new Error(`load as alice failed: ${lib.getLastError()}`);
       try {
-        const ah = openVault(lib, 'uvf', vaultDir, password, alice, alicePw);
-        if (!ah) throw new Error(lib.getLastError());
-        try {
-          const buf = Buffer.alloc(4096), size = [buf.length];
-          check(lib, lib.readFile(ah, '/persist.txt', u8('/persist.txt'), buf, size), 'read as alice');
-          if (!buf.subarray(0, size[0]).equals(persistPayload)) throw new Error('alice read mismatch');
-          console.log('    opened as second user and read the admin-written file OK');
-        } finally { lib.closeVault(ah); }
-      } catch (e) {
-        console.log(`    ⚠ opening as a secondary user is not yet supported by the library: ${e.message}`);
-      }
+        const buf = Buffer.alloc(4096), size = [buf.length];
+        check(lib, lib.readFile(ah, '/persist.txt', u8('/persist.txt'), buf, size), 'read as alice');
+        if (!buf.subarray(0, size[0]).equals(persistPayload)) throw new Error('alice read mismatch');
+        console.log('    opened as second user and read the admin-written file OK');
+      } finally { lib.closeVault(ah); }
 
       // Change a member's password (admin-driven), then remove the member and confirm they're gone.
       const aliceNewPw = 'alice-passphrase-456';
-      check(lib, lib.changeUvfUserPassword(vaultDir, vlen, password, plen, alice, u8(alice), aliceNewPw, u8(aliceNewPw)), 'change_uvf_user_password');
-      check(lib, lib.removeUser(vaultDir, vlen, password, plen, alice, u8(alice)), 'remove_user');
+      check(lib, lib.changeUvfUserPassword(vaultDir, vlen, password, plen, alice, u8(alice), aliceNewPw, u8(aliceNewPw), null, 0, null, null), 'change_uvf_user_password');
+      check(lib, lib.removeUser(vaultDir, vlen, password, plen, alice, u8(alice), null, 0, null, null), 'remove_user');
       const usersBuf2 = koffi.alloc('void *', MAX_LIST);
       const maxBuf2 = koffi.alloc('int', 1); koffi.encode(maxBuf2, 'int', MAX_LIST);
-      const n2 = lib.getVaultUsers(vaultDir, vlen, password, plen, usersBuf2, maxBuf2);
+      const n2 = lib.getVaultUsers(vaultDir, vlen, password, plen, null, 0, usersBuf2, null, maxBuf2);
       const users2 = readStringArray(lib, usersBuf2, Math.max(n2, 0));
       if (users2.includes(alice)) throw new Error(`removed user still listed (got ${JSON.stringify(users2)})`);
       console.log(`    changed alice's password, then removed alice; users now: ${JSON.stringify(users2)}`);
@@ -457,7 +450,7 @@ function runDemo(lib, format, vaultDir, password, state) {
     if (secret.some((b) => b !== 0)) throw new Error('secure_zero_memory did not zero the buffer');
 
     const newPw = password + '-rotated';
-    if (format === 'uvf') check(lib, lib.changeUvfAdminPassword(vaultDir, vlen, password, plen, newPw, u8(newPw)), 'change_uvf_admin_password');
+    if (format === 'uvf') check(lib, lib.changeUvfAdminPassword(vaultDir, vlen, password, plen, newPw, u8(newPw), null, 0, null, null), 'change_uvf_admin_password');
     else check(lib, lib.changeCryptomatorPassword(vaultDir, vlen, password, plen, newPw, u8(newPw)), 'change_cryptomator_password');
     const h3 = openVault(lib, format, vaultDir, newPw);
     if (!h3) throw new Error(`reopen after password change failed: ${lib.getLastError()}`);
@@ -575,10 +568,10 @@ function benchOne(lib, format, sizeBytes, CHUNK) {
     report('create file (disk write, may be cached)', elapsedMs(t));
 
     const vlen = u8(vaultDir), plen = u8(password);
-    if (format === 'uvf') check(lib, lib.createUvf(vaultDir, vlen, password, plen, 1, 0, 0), 'create_uvf_vault');
+    if (format === 'uvf') check(lib, lib.createUvf(vaultDir, vlen, password, plen, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), 'create_uvf_vault');
     else check(lib, lib.createCryptomator(vaultDir, vlen, password, plen), 'create_cryptomator_vault');
     const handle = format === 'uvf'
-      ? lib.loadUvf(vaultDir, vlen, password, plen, null, 0)
+      ? lib.loadUvf(vaultDir, vlen, password, plen, null, 0, null, 0)
       : lib.loadCryptomator(vaultDir, vlen, password, plen);
     if (!handle) throw new Error(`load failed: ${lib.getLastError()}`);
 

@@ -38,7 +38,16 @@ for _stream in (sys.stdout, sys.stderr):
 TITAN_VAULT_SUCCESS = 0
 TITAN_VAULT_FORMAT_CRYPTOMATOR = 0
 TITAN_VAULT_FORMAT_UVF = 1
+TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER = -6
+TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY = -12
+TITAN_VAULT_NAME_SHORTENING_RECOMMENDED = 0
+SEED_DIGEST_LENGTH = 32
 MAX_LIST = 256
+
+# Seed pins: the digests of the seeds this program has seen in each UVF vault, by vault folder. With them,
+# the library refuses an older (rolled back) vault.uvf. A real application stores them where nobody with
+# access to the vault's storage can change them, and passes them on every load and change.
+SEED_PINS = {}
 
 # StorageLib.Abstractions.OpenFlags values (for open_stream_with_flags).
 OPEN_READONLY = 0x0000
@@ -139,7 +148,13 @@ class Lib:
         d.titan_vault_create_uvf_vault.restype = ci
         d.titan_vault_create_uvf_vault.argtypes = [cp, ci, cp, ci, ci, ci, ci]
         d.titan_vault_load_uvf_vault.restype = vp
-        d.titan_vault_load_uvf_vault.argtypes = [cp, ci, cp, ci, cp, ci]
+        d.titan_vault_load_uvf_vault.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci]
+        d.titan_vault_get_seed_digests.restype = ci
+        d.titan_vault_get_seed_digests.argtypes = [vp, vp, ip]
+        d.titan_vault_free_buffer.restype = None
+        d.titan_vault_free_buffer.argtypes = [vp]
+        d.titan_vault_get_last_error_code.restype = ci
+        d.titan_vault_get_last_error_code.argtypes = []
         d.titan_vault_create_cryptomator_vault.restype = ci
         d.titan_vault_create_cryptomator_vault.argtypes = [cp, ci, cp, ci]
         d.titan_vault_load_cryptomator_vault.restype = vp
@@ -162,6 +177,8 @@ class Lib:
         d.titan_vault_directory_exists.argtypes = [vp, cp, ci]
         d.titan_vault_delete_directory.restype = ci
         d.titan_vault_delete_directory.argtypes = [vp, cp, ci]
+        d.titan_vault_delete_empty_directory.restype = ci
+        d.titan_vault_delete_empty_directory.argtypes = [vp, cp, ci]
         # entriesBuffer = char*[maxEntries]; maxEntries = int* (in). Returns count; each entry freed.
         d.titan_vault_list_directory.restype = ci
         d.titan_vault_list_directory.argtypes = [vp, cp, ci, vp, vp]
@@ -190,21 +207,22 @@ class Lib:
 
         # UVF multi-user / key management — these operate on the vault PATH (vault need not be open).
         d.titan_vault_add_user.restype = ci
-        d.titan_vault_add_user.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci]
+        d.titan_vault_add_user.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci, cp, ci, ctypes.POINTER(ctypes.c_void_p), ip]
         d.titan_vault_get_vault_users.restype = ci
-        d.titan_vault_get_vault_users.argtypes = [cp, ci, cp, ci, vp, vp]
+        d.titan_vault_get_vault_users.argtypes = [cp, ci, cp, ci, cp, ci, vp, vp, vp]
         d.titan_vault_rotate_keys.restype = ci
-        d.titan_vault_rotate_keys.argtypes = [cp, ci, cp, ci, ci]
+        d.titan_vault_rotate_keys.argtypes = [cp, ci, cp, ci, cp, ci, ctypes.POINTER(ctypes.c_void_p), ip]
 
         # UVF public-key (asymmetric) membership.
         d.titan_vault_generate_user_keypair.restype = ci
         d.titan_vault_generate_user_keypair.argtypes = [vp, ci, vp, ip, vp, ip]
         d.titan_vault_add_user_by_public_key.restype = ci
-        d.titan_vault_add_user_by_public_key.argtypes = [cp, ci, cp, ci, cp, ci, vp, ci]
+        d.titan_vault_add_user_by_public_key.argtypes = [cp, ci, cp, ci, cp, ci, vp, ci, cp, ci, ctypes.POINTER(ctypes.c_void_p), ip]
         d.titan_vault_load_uvf_vault_with_key.restype = vp
-        d.titan_vault_load_uvf_vault_with_key.argtypes = [cp, ci, vp, ci, cp, ci, cp, ci]
-        d.titan_vault_rotate_keys_pubkey.restype = ci
-        d.titan_vault_rotate_keys_pubkey.argtypes = [cp, ci, cp, ci]
+        d.titan_vault_load_uvf_vault_with_key.argtypes = [cp, ci, vp, ci, cp, ci, cp, ci, cp, ci]
+        # Fingerprint of a user's own public key, to compare with the one get_vault_users lists.
+        d.titan_vault_public_key_fingerprint.restype = vp
+        d.titan_vault_public_key_fingerprint.argtypes = [vp, ci]
 
         # Library / maintenance utilities.
         d.titan_vault_detect_vault_format.restype = ci
@@ -216,11 +234,11 @@ class Lib:
         d.titan_vault_change_cryptomator_password.restype = ci
         d.titan_vault_change_cryptomator_password.argtypes = [cp, ci, cp, ci, cp, ci]
         d.titan_vault_change_uvf_admin_password.restype = ci
-        d.titan_vault_change_uvf_admin_password.argtypes = [cp, ci, cp, ci, cp, ci]
+        d.titan_vault_change_uvf_admin_password.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci, ctypes.POINTER(ctypes.c_void_p), ip]
         d.titan_vault_change_uvf_user_password.restype = ci
-        d.titan_vault_change_uvf_user_password.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci]
+        d.titan_vault_change_uvf_user_password.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci, cp, ci, ctypes.POINTER(ctypes.c_void_p), ip]
         d.titan_vault_remove_user.restype = ci
-        d.titan_vault_remove_user.argtypes = [cp, ci, cp, ci, cp, ci]
+        d.titan_vault_remove_user.argtypes = [cp, ci, cp, ci, cp, ci, cp, ci, ctypes.POINTER(ctypes.c_void_p), ip]
 
         # Text convenience (UTF-8). read_all_text returns a heap char* that must be freed.
         d.titan_vault_write_all_text.restype = ci
@@ -272,6 +290,51 @@ def version(lib):
     return s
 
 
+def pins_of(vault_dir):
+    """The stored seed pins of a vault as (buffer, count) arguments; (None, 0) the first time."""
+    pins = SEED_PINS.get(vault_dir, b"")
+    return (pins or None), len(pins) // SEED_DIGEST_LENGTH
+
+
+def remember_seed_digests(lib, vault_dir, handle):
+    """After a load: store the digests of the vault's seeds as the pins for the next load."""
+    count = ctypes.c_int(0)
+    rc = lib.titan_vault_get_seed_digests(handle, None, ctypes.byref(count))
+    if rc != TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER:
+        check(lib, rc, "get_seed_digests (size)")
+    buf = ctypes.create_string_buffer(count.value * SEED_DIGEST_LENGTH)
+    check(lib, lib.titan_vault_get_seed_digests(handle, buf, ctypes.byref(count)), "get_seed_digests")
+    SEED_PINS[vault_dir] = buf.raw[:count.value * SEED_DIGEST_LENGTH]
+
+
+def uvf_edit(lib, vault_dir, what, fn, *args):
+    """Run a function that changes vault.uvf with the stored pins, and store the digests it hands back."""
+    pins, pin_count = pins_of(vault_dir)
+    digests = ctypes.c_void_p()
+    digest_count = ctypes.c_int(0)
+    check(lib, fn(*args, pins, pin_count, ctypes.byref(digests), ctypes.byref(digest_count)), what)
+    try:
+        SEED_PINS[vault_dir] = ctypes.string_at(digests, digest_count.value * SEED_DIGEST_LENGTH)
+    finally:
+        lib.titan_vault_free_buffer(digests)
+
+
+def get_vault_users(lib, vault_dir, password):
+    """The user IDs ("admin" first) and their public key fingerprints (None for passwords)."""
+    pins, pin_count = pins_of(vault_dir)
+    users_buf = (ctypes.c_void_p * MAX_LIST)()
+    fingerprints_buf = (ctypes.c_void_p * MAX_LIST)()
+    max_buf = ctypes.c_int(MAX_LIST)
+    n = lib.titan_vault_get_vault_users(b8(vault_dir), u8(vault_dir), b8(password), u8(password), pins, pin_count,
+                                        users_buf, fingerprints_buf, ctypes.byref(max_buf))
+    if n < 0:
+        raise RuntimeError(f"get_vault_users rc={n}: {lib.get_last_error()}")
+    users = read_string_array(lib, users_buf, n)
+    fingerprints = [None if not fingerprints_buf[i] else read_string_array(lib, fingerprints_buf[i:i + 1], 1)[0]
+                    for i in range(n)]
+    return users, fingerprints
+
+
 def read_string_array(lib, buffer, count):
     """Decode a returned char*[] of `count` entries into strings, freeing each native string."""
     if count <= 0:
@@ -290,8 +353,12 @@ def open_vault(lib, fmt, vault_dir, password, user_id=None, user_password=None):
     if fmt == "uvf":
         pw = user_password or password
         uid = b8(user_id) if user_id else None
-        return lib.titan_vault_load_uvf_vault(b8(vault_dir), vlen, b8(pw), u8(pw),
-                                              uid, u8(user_id) if user_id else 0)
+        pins, pin_count = pins_of(vault_dir)
+        handle = lib.titan_vault_load_uvf_vault(b8(vault_dir), vlen, b8(pw), u8(pw),
+                                                uid, u8(user_id) if user_id else 0, pins, pin_count)
+        if handle:
+            remember_seed_digests(lib, vault_dir, handle)
+        return handle
     return lib.titan_vault_load_cryptomator_vault(b8(vault_dir), vlen, b8(password), u8(password))
 
 
@@ -301,12 +368,14 @@ def run_demo(lib, fmt, vault_dir, password, state):
     print(f"\n========== {fmt.upper()} ==========")
     shutil.rmtree(vault_dir, ignore_errors=True)
     os.makedirs(vault_dir, exist_ok=True)
+    SEED_PINS.pop(vault_dir, None)
     vlen = u8(vault_dir)
     plen = u8(password)
 
     # Create the vault.
     if fmt == "uvf":
-        check(lib, lib.titan_vault_create_uvf_vault(b8(vault_dir), vlen, b8(password), plen, 1, 0, 0),
+        check(lib, lib.titan_vault_create_uvf_vault(b8(vault_dir), vlen, b8(password), plen,
+                                                    TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0),
               "create_uvf_vault")
     else:
         check(lib, lib.titan_vault_create_cryptomator_vault(b8(vault_dir), vlen, b8(password), plen),
@@ -418,6 +487,16 @@ def run_demo(lib, fmt, vault_dir, password, state):
             if "renamed.txt" not in names:
                 raise RuntimeError(f"rename not reflected (got {names})")
             print(f"    /docs now contains: {json_list(names)} (size of note was {sz} bytes)")
+
+            # delete_empty_directory refuses a directory with content (like rmdir), delete_directory doesn't.
+            check(lib, lib.titan_vault_create_directory(handle, b"/docs/empty", u8("/docs/empty")),
+                  "create_directory /docs/empty")
+            rc = lib.titan_vault_delete_empty_directory(handle, b"/docs", u8("/docs"))
+            if rc != TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY:
+                raise RuntimeError(f"delete_empty_directory of /docs gave {rc}, expected DIRECTORY_NOT_EMPTY")
+            check(lib, lib.titan_vault_delete_empty_directory(handle, b"/docs/empty", u8("/docs/empty")),
+                  "delete_empty_directory")
+            print("    delete_empty_directory refused /docs (not empty) and removed /docs/empty")
         section("Directory", directory_section)
 
         # 3. Streaming: write a multi-chunk file, then random-access read with seek.
@@ -563,20 +642,17 @@ def run_demo(lib, fmt, vault_dir, password, state):
 
     # 5/6. UVF-only: key rotation, then multi-user (all operate on the vault path).
     if fmt == "uvf":
-        # Key rotation must run while the vault is admin-only (the lib refuses to rotate a vault that
-        # has extra users, since it would need every user's password to re-wrap the keys).
-        rc = lib.titan_vault_rotate_keys(b8(vault_dir), vlen, b8(password), plen, TITAN_VAULT_FORMAT_UVF)
-        if rc == TITAN_VAULT_SUCCESS:
-            print("  Key rotation tests for UVF: PASSED")
-        elif "not implemented" in lib.get_last_error().lower():
-            print("  Key rotation tests for UVF: SKIPPED (not implemented)")
-        else:
-            state["failed"] += 1
-            print(f"  Key rotation tests for UVF: FAILED — {lib.get_last_error()}")
+        # Key rotation adds a seed for everything created from then on; the stored pins grow by one.
+        def rotation_section():
+            before = pins_of(vault_dir)[1]
+            uvf_edit(lib, vault_dir, "rotate_keys", lib.titan_vault_rotate_keys,
+                     b8(vault_dir), vlen, b8(password), plen)
+            if pins_of(vault_dir)[1] != before + 1:
+                raise RuntimeError(f"expected {before + 1} seed digests, got {pins_of(vault_dir)[1]}")
+        section("Key rotation", rotation_section)
 
         # Public-key (asymmetric) membership: admin grants access to a public key, the user opens with
-        # their private key, and the admin can rotate the key without the member's password. Runs before
-        # the password Multi-user section so only admin + the public-key user exist at rotation time.
+        # their private key, the admin checks the key's fingerprint, and rotates without the member.
         def public_key_section():
             bob, key_pw = "bob", "bob-key-pass-123"
 
@@ -595,15 +671,27 @@ def run_demo(lib, fmt, vault_dir, password, state):
                   f"encrypted private {priv_size.value}B)")
 
             # 2. Grant bob access by PUBLIC key (admin needs no password from bob).
-            check(lib, lib.titan_vault_add_user_by_public_key(
-                b8(vault_dir), vlen, b8(password), plen, b8(bob), u8(bob),
-                public_key, len(public_key)), "add_user_by_public_key")
+            uvf_edit(lib, vault_dir, "add_user_by_public_key", lib.titan_vault_add_user_by_public_key,
+                     b8(vault_dir), vlen, b8(password), plen, b8(bob), u8(bob), public_key, len(public_key))
+
+            # Bob computes the fingerprint of his own key and tells the admin by another channel; the
+            # admin compares it with the one in the list of users.
+            fp_ptr = lib.titan_vault_public_key_fingerprint(public_key, len(public_key))
+            if not fp_ptr:
+                raise RuntimeError(f"public_key_fingerprint: {lib.get_last_error()}")
+            bobs_fingerprint = ctypes.cast(fp_ptr, ctypes.c_char_p).value.decode("utf-8")
+            lib.titan_vault_free_string(fp_ptr)
+            users, fingerprints = get_vault_users(lib, vault_dir, password)
+            if dict(zip(users, fingerprints)).get(bob) != bobs_fingerprint:
+                raise RuntimeError("bob's key in the vault is not the one bob has")
+            print(f"    bob's key fingerprint matches: {bobs_fingerprint[:16]}...")
 
             # 3. Open the vault as bob with his PRIVATE key and read the admin-written file.
             def read_as_bob():
+                pins, pin_count = pins_of(vault_dir)
                 h = lib.titan_vault_load_uvf_vault_with_key(
                     b8(vault_dir), vlen, encrypted_private_key, len(encrypted_private_key),
-                    b8(key_pw), u8(key_pw), b8(bob), u8(bob))
+                    b8(key_pw), u8(key_pw), b8(bob), u8(bob), pins, pin_count)
                 if not h:
                     raise RuntimeError(f"load as bob failed: {lib.get_last_error()}")
                 try:
@@ -618,61 +706,45 @@ def run_demo(lib, fmt, vault_dir, password, state):
             read_as_bob()
             print("    opened as bob (public-key user) and read the admin file OK")
 
-            # 4. Rotate the key for public-key members — admin alone, no bob password — then bob still reads.
-            check(lib, lib.titan_vault_rotate_keys_pubkey(b8(vault_dir), vlen, b8(password), plen),
-                  "rotate_keys_pubkey")
+            # 4. Rotate the key — admin alone, no bob password — then bob still reads.
+            uvf_edit(lib, vault_dir, "rotate_keys", lib.titan_vault_rotate_keys,
+                     b8(vault_dir), vlen, b8(password), plen)
             read_as_bob()
             print("    rotated keys (no member password) and bob still reads OK")
         section("Public-key multi-user", public_key_section)
 
         def multi_user_section():
             alice, alice_pw = "alice", "alice-passphrase-123"
-            check(lib, lib.titan_vault_add_user(b8(vault_dir), vlen, b8(password), plen,
-                                                b8(alice), u8(alice), b8(alice_pw), u8(alice_pw)),
-                  "add_user")
-            users_buf = (ctypes.c_void_p * MAX_LIST)()
-            max_buf = ctypes.c_int(MAX_LIST)
-            n = lib.titan_vault_get_vault_users(b8(vault_dir), vlen, b8(password), plen,
-                                                users_buf, ctypes.byref(max_buf))
-            if n < 0:
-                raise RuntimeError(f"get_vault_users rc={n}: {lib.get_last_error()}")
-            users = read_string_array(lib, users_buf, n)
+            uvf_edit(lib, vault_dir, "add_user", lib.titan_vault_add_user,
+                     b8(vault_dir), vlen, b8(password), plen, b8(alice), u8(alice), b8(alice_pw), u8(alice_pw))
+            users, _ = get_vault_users(lib, vault_dir, password)
             print(f"    vault users: {json_list(users)}")
             if alice not in users:
                 raise RuntimeError(f"added user not listed (got {users})")
 
-            # Best-effort: open as the new user and read the admin-written file. This currently fails
-            # because LoadMultiUserUvfVaultAsync runs filename-encryption detection without the userId
-            # (VaultManager.cs) — a known library limitation, reported (not failed) here.
+            # Open as the new user and read the admin-written file.
+            ah = open_vault(lib, "uvf", vault_dir, password, alice, alice_pw)
+            if not ah:
+                raise RuntimeError(f"load as alice failed: {lib.get_last_error()}")
             try:
-                ah = open_vault(lib, "uvf", vault_dir, password, alice, alice_pw)
-                if not ah:
-                    raise RuntimeError(lib.get_last_error())
-                try:
-                    size = ctypes.c_int(4096)
-                    buf = ctypes.create_string_buffer(size.value)
-                    check(lib, lib.titan_vault_read_file(ah, b"/persist.txt", u8("/persist.txt"),
-                                                         buf, ctypes.byref(size)), "read as alice")
-                    if buf.raw[:size.value] != persist_payload:
-                        raise RuntimeError("alice read mismatch")
-                    print("    opened as second user and read the admin-written file OK")
-                finally:
-                    lib.titan_vault_close_vault(ah)
-            except Exception as e:
-                print(f"    ⚠ opening as a secondary user is not yet supported by the library: {e}")
+                size = ctypes.c_int(4096)
+                buf = ctypes.create_string_buffer(size.value)
+                check(lib, lib.titan_vault_read_file(ah, b"/persist.txt", u8("/persist.txt"),
+                                                     buf, ctypes.byref(size)), "read as alice")
+                if buf.raw[:size.value] != persist_payload:
+                    raise RuntimeError("alice read mismatch")
+                print("    opened as second user and read the admin-written file OK")
+            finally:
+                lib.titan_vault_close_vault(ah)
 
             # Change a member's password (admin-driven), then remove the member and confirm they're gone.
             alice_new_pw = "alice-passphrase-456"
-            check(lib, lib.titan_vault_change_uvf_user_password(
-                b8(vault_dir), vlen, b8(password), plen, b8(alice), u8(alice),
-                b8(alice_new_pw), u8(alice_new_pw)), "change_uvf_user_password")
-            check(lib, lib.titan_vault_remove_user(b8(vault_dir), vlen, b8(password), plen,
-                                                   b8(alice), u8(alice)), "remove_user")
-            users_buf2 = (ctypes.c_void_p * MAX_LIST)()
-            max_buf2 = ctypes.c_int(MAX_LIST)
-            n2 = lib.titan_vault_get_vault_users(b8(vault_dir), vlen, b8(password), plen,
-                                                 users_buf2, ctypes.byref(max_buf2))
-            users2 = read_string_array(lib, users_buf2, max(n2, 0))
+            uvf_edit(lib, vault_dir, "change_uvf_user_password", lib.titan_vault_change_uvf_user_password,
+                     b8(vault_dir), vlen, b8(password), plen, b8(alice), u8(alice),
+                     b8(alice_new_pw), u8(alice_new_pw))
+            uvf_edit(lib, vault_dir, "remove_user", lib.titan_vault_remove_user,
+                     b8(vault_dir), vlen, b8(password), plen, b8(alice), u8(alice))
+            users2, _ = get_vault_users(lib, vault_dir, password)
             if alice in users2:
                 raise RuntimeError(f"removed user still listed (got {users2})")
             print(f"    changed alice's password, then removed alice; users now: {json_list(users2)}")
@@ -696,9 +768,8 @@ def run_demo(lib, fmt, vault_dir, password, state):
 
         new_pw = password + "-rotated"
         if fmt == "uvf":
-            check(lib, lib.titan_vault_change_uvf_admin_password(
-                b8(vault_dir), vlen, b8(password), plen, b8(new_pw), u8(new_pw)),
-                "change_uvf_admin_password")
+            uvf_edit(lib, vault_dir, "change_uvf_admin_password", lib.titan_vault_change_uvf_admin_password,
+                     b8(vault_dir), vlen, b8(password), plen, b8(new_pw), u8(new_pw))
         else:
             check(lib, lib.titan_vault_change_cryptomator_password(
                 b8(vault_dir), vlen, b8(password), plen, b8(new_pw), u8(new_pw)),
@@ -851,9 +922,10 @@ def bench_one(lib, fmt, size_bytes, CHUNK):
 
         vlen, plen = u8(vault_dir), u8(password)
         if fmt == "uvf":
-            check(lib, lib.titan_vault_create_uvf_vault(b8(vault_dir), vlen, b8(password), plen, 1, 0, 0),
+            check(lib, lib.titan_vault_create_uvf_vault(b8(vault_dir), vlen, b8(password), plen,
+                                                    TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0),
                   "create_uvf_vault")
-            handle = lib.titan_vault_load_uvf_vault(b8(vault_dir), vlen, b8(password), plen, None, 0)
+            handle = lib.titan_vault_load_uvf_vault(b8(vault_dir), vlen, b8(password), plen, None, 0, None, 0)
         else:
             check(lib, lib.titan_vault_create_cryptomator_vault(b8(vault_dir), vlen, b8(password), plen),
                   "create_cryptomator_vault")
