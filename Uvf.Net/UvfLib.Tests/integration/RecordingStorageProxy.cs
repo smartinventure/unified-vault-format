@@ -43,6 +43,9 @@ namespace UvfLib.Tests.integration
         /// <summary>Runs after each call has taken effect, with the name of the member. An exception looks like a lost reply.</summary>
         public Action<string>? AfterCall { get; set; }
 
+        /// <summary>Whether calls end through the synchronization context of the caller, as in a storage without ConfigureAwait(false).</summary>
+        public bool ReturnsToCaller { get; set; }
+
         private long _bytesWritten;
 
         /// <summary>Bytes passed to <see cref="IStorage.WriteAsync"/> on the underlying storage.</summary>
@@ -95,7 +98,7 @@ namespace UvfLib.Tests.integration
                     AfterCall(targetMethod.Name);
                 }
 
-                return result;
+                return ReturnsToCaller ? ReturnToCaller(result) : result;
             }
             catch (TargetInvocationException exception) when (exception.InnerException is not null)
             {
@@ -134,6 +137,37 @@ namespace UvfLib.Tests.integration
             {
                 _handleTable.ExitWriteLock();
             }
+        }
+
+        private static object? ReturnToCaller(object? result)
+        {
+            if (result is not Task task)
+            {
+                return result;
+            }
+
+            Type type = task.GetType();
+            while (type != typeof(Task) && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Task<>)))
+            {
+                type = type.BaseType!;
+            }
+
+            return type == typeof(Task) || type.GetGenericArguments()[0].Name == "VoidTaskResult"
+                ? EndInContextAsync(task)
+                : typeof(RecordingStorageProxy).GetMethod(nameof(EndWithResultInContextAsync), BindingFlags.NonPublic | BindingFlags.Static)!
+                    .MakeGenericMethod(type.GetGenericArguments()).Invoke(null, [task]);
+        }
+
+        private static async Task EndInContextAsync(Task task)
+        {
+            await Task.Yield();
+            await task;
+        }
+
+        private static async Task<T> EndWithResultInContextAsync<T>(Task<T> task)
+        {
+            await Task.Yield();
+            return await task;
         }
 
         private void RecordChange(string member, string path, object?[] args)

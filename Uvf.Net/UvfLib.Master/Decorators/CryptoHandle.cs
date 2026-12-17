@@ -53,14 +53,23 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>
         /// Writes what is still in memory and closes the crypto streams, also if writing fails, but not the underlying
-        /// handle. Returns false if that was done before.
+        /// handle. Returns false if that was done before. The number of the handle stays taken until
+        /// <see cref="FreeContext"/>.
         /// </summary>
         /// <exception cref="OperationCanceledException">The handle is still open and usable.</exception>
-        internal async Task<bool> CloseStreamsAsync(CallMode call)
+        internal Task<bool> CloseStreamsAsync(CallMode call) => _file.CloseAsync(call).AsTask();
+
+        internal Task CloseUnderlyingHandleAsync(CancellationToken cancellationToken) => _file.File.CloseAsync(cancellationToken);
+
+        /// <summary>Gives up the share in what the vault knows about the open file, when the storage closes the handle itself.</summary>
+        internal void LeaveOpenFile() => _file.File.Leave();
+
+        /// <exception cref="IOException">What the streams still held could not be written.</exception>
+        public void Dispose()
         {
             try
             {
-                return await _file.CloseAsync(call).ConfigureAwait(false);
+                CloseStreamsAsync(CallMode.Blocking).GetAwaiter().GetResult();
             }
             finally
             {
@@ -71,15 +80,11 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        internal Task CloseUnderlyingHandleAsync(CancellationToken cancellationToken) => _file.File.CloseAsync(cancellationToken);
-
-        /// <summary>Gives up the share in what the vault knows about the open file, when the storage closes the handle itself.</summary>
-        internal void LeaveOpenFile() => _file.File.Leave();
-
-        /// <exception cref="IOException">What the streams still held could not be written.</exception>
-        public void Dispose() => CloseStreamsAsync(CallMode.Blocking).GetAwaiter().GetResult();
-
-        private void FreeContext()
+        /// <summary>
+        /// Frees the number of the handle. The next handle can get the same one at once, so nobody may find this handle by
+        /// its number any more.
+        /// </summary>
+        internal void FreeContext()
         {
             lock (_file)
             {

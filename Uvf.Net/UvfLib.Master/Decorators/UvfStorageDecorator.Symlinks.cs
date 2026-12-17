@@ -18,6 +18,7 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="IOException">The name is in use, or the storage failed.</exception>
         public async Task CreateSymlinkAsync(string symlinkPath, string targetPath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             ArgumentException.ThrowIfNullOrEmpty(symlinkPath);
             ArgumentException.ThrowIfNullOrEmpty(targetPath);
             try

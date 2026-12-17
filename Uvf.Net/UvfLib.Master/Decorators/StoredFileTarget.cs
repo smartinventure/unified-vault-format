@@ -12,7 +12,10 @@ namespace UvfLib.Master.Decorators
 
         public OpenFileState File => file.At(path);
 
-        /// <summary>Takes over the change lock, which is released with this object.</summary>
+        /// <summary>
+        /// Takes over the change lock, which is released with this object. Only for a file that does not exist and that no
+        /// handle has open, as opening another one can wait for its readers.
+        /// </summary>
         public void Hold(IDisposable change) => _change = change;
 
         public void Dispose()

@@ -16,6 +16,7 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="FileNotFoundException">There is neither.</exception>
         public override async Task DeleteAsync(string filePath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             try
             {
                 if (IsRoot(filePath))
@@ -105,8 +106,8 @@ namespace UvfLib.Master.Decorators
         }
 
         /// <summary>
-        /// Writes the sidecar of a long name and removes the folder of an interrupted operation. With a long name, no other
-        /// change may delete the sidecar until the file exists.
+        /// Writes the sidecar of a long name and removes the folder of an interrupted operation. For a new file with a long
+        /// name, the change lock is kept, as no other change may delete the sidecar until the file exists.
         /// </summary>
         private protected override async Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
         {
@@ -133,7 +134,27 @@ namespace UvfLib.Master.Decorators
                     return target;
                 }
 
-                target.Hold(await _changes.EnterAsync(cancellationToken).ConfigureAwait(false));
+                await PrepareNameAsync(node, passed, target, cancellationToken).ConfigureAwait(false);
+                return target;
+            }
+            catch
+            {
+                target.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// The target takes the change lock only if opening the file cannot wait any more. For a file that exists or is still
+        /// open, it waits for readers and saves content. That needs no lock: nobody deletes the sidecar of an existing file,
+        /// and the file itself is reserved.
+        /// </summary>
+        private async Task PrepareNameAsync(UvfNode node, ISet<string> passed, StoredFileTarget target, CancellationToken cancellationToken)
+        {
+            IDisposable change = await _changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+            bool isHeld = false;
+            try
+            {
                 UvfEntry existing = await _inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);
                 if (existing.Kind == UvfEntryKind.Leftover)
                 {
@@ -145,12 +166,18 @@ namespace UvfLib.Master.Decorators
                 }
 
                 await _longNames.WriteSidecarAsync(node, cancellationToken).ConfigureAwait(false);
-                return target;
+                if (existing.Kind != UvfEntryKind.File && !target.File.Content.HasHandles)
+                {
+                    target.Hold(change);
+                    isHeld = true;
+                }
             }
-            catch
+            finally
             {
-                target.Dispose();
-                throw;
+                if (!isHeld)
+                {
+                    change.Dispose();
+                }
             }
         }
 

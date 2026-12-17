@@ -13,9 +13,10 @@ namespace UvfLib.Master.Decorators
     /// 1. the lock of a handle, for one call at a time (<see cref="VaultFileAccess"/>);
     /// 2. <see cref="Turns"/> of the file; whoever needs several files takes them in the order of <see cref="Id"/>;
     /// 3. blocks of that file, closed by the one who has the turn, or registered by a reader that has no turn;
-    /// 4. the <see cref="ChangeLock"/>.
+    /// 4. the <see cref="ChangeLock"/>. Content is saved and blocks are closed before it is taken.
     /// The objects used with the lock statement are held for a few instructions and never while something is awaited. While
-    /// the storage is called, locks may be held; if it calls back, <see cref="StorageCallGuard"/> forbids to wait.
+    /// the storage is called, locks may be held; if it calls back, <see cref="StorageCallGuard"/> forbids to wait. Whoever has
+    /// a lock does not need the thread of the caller to go on, see <see cref="CallerContext"/>.
     /// </remarks>
     internal sealed class OpenFileState(string path, StorageCallGuard guard)
     {

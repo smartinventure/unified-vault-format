@@ -59,13 +59,15 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         public override async Task CreateDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
+
             // Normalize virtual path
             directoryPath = PathNormalizer.NormalizeVirtualPath(directoryPath);
             
             try
             {
-                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken);
-                await _cryptomatorTranslator.CreateDirectoryAsync(directoryPath, cancellationToken);
+                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+                await _cryptomatorTranslator.CreateDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -82,17 +84,19 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         public override async Task DeleteDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
+
             // Normalize virtual path
             directoryPath = PathNormalizer.NormalizeVirtualPath(directoryPath);
             
             try
             {
-                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken);
-                (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken);
+                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+                (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
 
                 // Everything in the content folder is deleted at once, so nobody may be creating a file there.
                 using IDisposable closed = _structure.Gates.CloseToRemove(content);
-                await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken);
+                await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -104,10 +108,10 @@ namespace UvfLib.Master.Decorators
         /// <inheritdoc/>
         private protected override async Task DeleteEmptyDirectoryAsync(string directoryPath, CancellationToken cancellationToken)
         {
-            (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken);
+            (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             using IDisposable closed = _structure.Gates.CloseToRemove(content);
-            await EnsureEmptyAsync(directoryPath, cancellationToken);
-            await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken);
+            await EnsureEmptyAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+            await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken).ConfigureAwait(false);
         }
 
         public override async Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
@@ -122,22 +126,22 @@ namespace UvfLib.Master.Decorators
                 {
                     string rootDirPath = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
                     string rootDirectory = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPath);
-                    return await _underlyingStorage.DirectoryExistsAsync(rootDirectory, cancellationToken);
+                    return await _underlyingStorage.DirectoryExistsAsync(rootDirectory, cancellationToken).ConfigureAwait(false);
                 }
 
                 // For other directories, check if the reference directory exists and contains dir.c9r
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(directoryPath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(directoryPath).ConfigureAwait(false);
                 string referenceDirectory = pathResult.StoragePath;
                 
                 // Check if reference directory exists
-                if (!await _underlyingStorage.DirectoryExistsAsync(referenceDirectory, cancellationToken))
+                if (!await _underlyingStorage.DirectoryExistsAsync(referenceDirectory, cancellationToken).ConfigureAwait(false))
                 {
                     return false;
                 }
                 
                 // Check if dir.c9r file exists in the reference directory
                 string dirC9rPath = Path.Combine(referenceDirectory, "dir.c9r");
-                if (!await _underlyingStorage.FileExistsAsync(dirC9rPath, cancellationToken))
+                if (!await _underlyingStorage.FileExistsAsync(dirC9rPath, cancellationToken).ConfigureAwait(false))
                 {
                     return false;
                 }
@@ -145,12 +149,12 @@ namespace UvfLib.Master.Decorators
                 // Optionally verify that the content directory also exists
                 try
                 {
-                    var directoryMetadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(referenceDirectory, cancellationToken);
+                    var directoryMetadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(referenceDirectory, cancellationToken).ConfigureAwait(false);
                     string vaultDirPath = _vault.GetDirectoryPath(directoryMetadata);
                     string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
                     string contentDirectory = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
                     
-                    return await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken);
+                    return await _underlyingStorage.DirectoryExistsAsync(contentDirectory, cancellationToken).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -177,7 +181,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // Translate virtual path to storage path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
                 
                 // For directories, we need to read from the content directory, not the reference directory
                 // The pathResult.StoragePath for directories points to the reference directory
@@ -196,7 +200,7 @@ namespace UvfLib.Master.Decorators
                     // For subdirectories, we need to load the directory metadata from dir.c9r
                     // and then get the actual content directory
                     string referenceDirectory = pathResult.StoragePath;
-                    directoryMetadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(referenceDirectory, cancellationToken);
+                    directoryMetadata = await _cryptomatorTranslator.LoadDirectoryMetadataFromDirC9rAsync(referenceDirectory, cancellationToken).ConfigureAwait(false);
                     
                     // Get the actual content directory where files are stored
                     string vaultDirPath = _vault.GetDirectoryPath(directoryMetadata);
@@ -205,13 +209,13 @@ namespace UvfLib.Master.Decorators
                 }
 
                 // Check if the content directory exists
-                if (!await _underlyingStorage.DirectoryExistsAsync(contentDirectoryPath, cancellationToken))
+                if (!await _underlyingStorage.DirectoryExistsAsync(contentDirectoryPath, cancellationToken).ConfigureAwait(false))
                 {
                     throw new DirectoryNotFoundException($"Content directory not found: {contentDirectoryPath}");
                 }
 
                 // Read the encrypted directory contents using IStorage
-                var encryptedItems = await _underlyingStorage.ReadDirAsync(contentDirectoryPath, readOnly, cancellationToken);
+                var encryptedItems = await _underlyingStorage.ReadDirAsync(contentDirectoryPath, readOnly, cancellationToken).ConfigureAwait(false);
                 
                 var fileObjects = new List<FileObject>();
 
@@ -242,22 +246,22 @@ namespace UvfLib.Master.Decorators
                         try
                         {
                             string originalEncryptedFilename = await ReadOriginalFilenameFromShortenedDirectoryAsync(
-                                contentDirectoryPath, encryptedItem.Filename, cancellationToken);
+                                contentDirectoryPath, encryptedItem.Filename, cancellationToken).ConfigureAwait(false);
                             
                             decryptedName = await DecryptShortenedFilenameAsync(
-                                encryptedItem.Filename, originalEncryptedFilename, directoryMetadata, cancellationToken);
+                                encryptedItem.Filename, originalEncryptedFilename, directoryMetadata, cancellationToken).ConfigureAwait(false);
                             
                             // Determine if this shortened item is a file or directory
                             string shortenedDirPath = Path.Combine(contentDirectoryPath, encryptedItem.Filename);
                             string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
                             string dirFilePath = Path.Combine(shortenedDirPath, "dir.c9r");
                             
-                            if (await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken))
+                            if (await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken).ConfigureAwait(false))
                             {
                                 // Contains contents.c9r -> it's a shortened file
                                 isDirectory = false;
                             }
-                            else if (await _underlyingStorage.FileExistsAsync(dirFilePath, cancellationToken))
+                            else if (await _underlyingStorage.FileExistsAsync(dirFilePath, cancellationToken).ConfigureAwait(false))
                             {
                                 // Contains dir.c9r -> it's a shortened directory
                                 isDirectory = true;
@@ -317,7 +321,7 @@ namespace UvfLib.Master.Decorators
                             // For shortened files, get size from contents.c9r
                             string shortenedDirPath = Path.Combine(contentDirectoryPath, encryptedItem.Filename);
                             string contentsFilePath = Path.Combine(shortenedDirPath, "contents.c9r");
-                            var contentsFileInfo = await _underlyingStorage.GetFileInfoAsync(contentsFilePath, cancellationToken);
+                            var contentsFileInfo = await _underlyingStorage.GetFileInfoAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
                             expectedDecryptedSize = _vault.CalculateExpectedDecryptedSize(contentsFileInfo.Size);
                         }
                         else
@@ -375,25 +379,25 @@ namespace UvfLib.Master.Decorators
             try
             {
                 // Translate the virtual file path to the physical encrypted file path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
                 string encryptedFilePath = pathResult.StoragePath;
                 
                 // Check if this is a shortened file (stored as directory with contents.c9r)
                 if (encryptedFilePath.EndsWith(".c9s"))
                 {
                     // For shortened files, check if the .c9s directory exists and contains contents.c9r
-                    if (!await _underlyingStorage.DirectoryExistsAsync(encryptedFilePath, cancellationToken))
+                    if (!await _underlyingStorage.DirectoryExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false))
                     {
                         return false;
                     }
                     
                     string contentsFilePath = Path.Combine(encryptedFilePath, "contents.c9r");
-                    return await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken);
+                    return await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
                     // Regular file - check if the encrypted file exists in underlying storage
-                    return await _underlyingStorage.FileExistsAsync(encryptedFilePath, cancellationToken);
+                    return await _underlyingStorage.FileExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception ex) when (!(ex is ArgumentException))
@@ -405,38 +409,40 @@ namespace UvfLib.Master.Decorators
 
         public override async Task DeleteAsync(string filePath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
+
             // Normalize virtual path
             filePath = PathNormalizer.NormalizeVirtualPath(filePath);
             
             try
             {
                 // Translate the virtual file path to the physical encrypted file path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
                 string encryptedFilePath = pathResult.StoragePath;
                 
                 // Check if this is a shortened file
-                using FileReservation reserved = await _underlyingFiles.ReserveAsync(FilesOf(encryptedFilePath), cancellationToken);
+                using FileReservation reserved = await _underlyingFiles.ReserveAsync(FilesOf(encryptedFilePath), cancellationToken).ConfigureAwait(false);
                 if (encryptedFilePath.EndsWith(".c9s"))
                 {
                     // For shortened files, delete the entire .c9s directory
-                    if (!await _underlyingStorage.DirectoryExistsAsync(encryptedFilePath, cancellationToken))
+                    if (!await _underlyingStorage.DirectoryExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false))
                     {
                         throw new FileNotFoundException($"File not found: {filePath}");
                     }
                     
                     // Delete the entire shortened directory structure
-                    await _underlyingFiles.DeleteDirectoryAsync(encryptedFilePath, cancellationToken);
+                    await _underlyingFiles.DeleteDirectoryAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
                     // Regular file - verify the file exists before attempting deletion
-                    if (!await _underlyingStorage.FileExistsAsync(encryptedFilePath, cancellationToken))
+                    if (!await _underlyingStorage.FileExistsAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false))
                     {
                         throw new FileNotFoundException($"File not found: {filePath}");
                     }
                     
                     // Delete the encrypted .c9r file
-                    await _underlyingFiles.DeleteAsync(encryptedFilePath, cancellationToken);
+                    await _underlyingFiles.DeleteAsync(encryptedFilePath, cancellationToken).ConfigureAwait(false);
                 }
                 
             }
@@ -456,7 +462,7 @@ namespace UvfLib.Master.Decorators
             {
                 // Directories (incl. root) must report as a directory — the rest of this method is
                 // file-oriented and would otherwise treat a directory as a missing file.
-                if (filePath == PathNormalizer.VirtualRoot || await DirectoryExistsAsync(filePath, cancellationToken))
+                if (filePath == PathNormalizer.VirtualRoot || await DirectoryExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
                 {
                     return new FileObject(filePath)
                     {
@@ -470,7 +476,7 @@ namespace UvfLib.Master.Decorators
                 }
 
                 // Translate the virtual file path to the physical encrypted file path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
                 string encryptedFilePath = pathResult.StoragePath;
 
                 // A shortened file keeps its ciphertext in contents.c9r inside the .c9s directory.
@@ -516,6 +522,7 @@ namespace UvfLib.Master.Decorators
 
         public override async Task MoveAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             try
             {
                 // Validate input paths
@@ -530,8 +537,8 @@ namespace UvfLib.Master.Decorators
                 }
 
                 // Check if source exists (could be file or directory)
-                bool sourceIsFile = await FileExistsAsync(sourceFilePath, cancellationToken);
-                bool sourceIsDirectory = !sourceIsFile && await DirectoryExistsAsync(sourceFilePath, cancellationToken);
+                bool sourceIsFile = await FileExistsAsync(sourceFilePath, cancellationToken).ConfigureAwait(false);
+                bool sourceIsDirectory = !sourceIsFile && await DirectoryExistsAsync(sourceFilePath, cancellationToken).ConfigureAwait(false);
                 
                 if (!sourceIsFile && !sourceIsDirectory)
                 {
@@ -539,8 +546,8 @@ namespace UvfLib.Master.Decorators
                 }
 
                 // Check if destination already exists
-                bool destIsFile = await FileExistsAsync(destinationFilePath, cancellationToken);
-                bool destIsDirectory = !destIsFile && await DirectoryExistsAsync(destinationFilePath, cancellationToken);
+                bool destIsFile = await FileExistsAsync(destinationFilePath, cancellationToken).ConfigureAwait(false);
+                bool destIsDirectory = !destIsFile && await DirectoryExistsAsync(destinationFilePath, cancellationToken).ConfigureAwait(false);
                 
                 if ((destIsFile || destIsDirectory) && !overwrite)
                 {
@@ -550,12 +557,12 @@ namespace UvfLib.Master.Decorators
                 if (sourceIsFile)
                 {
                     // Moving a file
-                    await MoveFileAsync(sourceFilePath, destinationFilePath, overwrite, cancellationToken);
+                    await MoveFileAsync(sourceFilePath, destinationFilePath, overwrite, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
                     // Moving a directory - this is complex for Cryptomator due to the 4-component structure
-                    await MoveDirectoryAsync(sourceFilePath, destinationFilePath, overwrite, cancellationToken);
+                    await MoveDirectoryAsync(sourceFilePath, destinationFilePath, overwrite, cancellationToken).ConfigureAwait(false);
                 }
                 
             }
@@ -578,7 +585,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 if (_structure.Gates.Removals != removals
-                    && await GetStoredPathAsync(virtualPath, cancellationToken) != storedPath)
+                    && await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false) != storedPath)
                 {
                     throw new DirectoryNotFoundException("The directory was deleted by somebody else.");
                 }
@@ -601,23 +608,24 @@ namespace UvfLib.Master.Decorators
         {
             // Translate both paths to encrypted storage paths
             long removals = _structure.Gates.Removals;
-            var sourcePathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(sourceFilePath);
-            var destPathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(destinationFilePath);
+            var sourcePathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(sourceFilePath).ConfigureAwait(false);
+            var destPathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(destinationFilePath).ConfigureAwait(false);
             
             string sourceEncryptedPath = sourcePathResult.StoragePath;
             string destEncryptedPath = destPathResult.StoragePath;
             
             // Use underlying storage to move the encrypted file
             using FileReservation reserved = await _underlyingFiles.ReserveAsync(
-                [.. FilesOf(sourceEncryptedPath), .. FilesOf(destEncryptedPath)], cancellationToken);
-            using IDisposable gate = await KeepParentAsync(destinationFilePath, destEncryptedPath, removals, cancellationToken);
-            await _underlyingFiles.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken);
+                [.. FilesOf(sourceEncryptedPath), .. FilesOf(destEncryptedPath)], cancellationToken).ConfigureAwait(false);
+            using IDisposable gate = await KeepParentAsync(destinationFilePath, destEncryptedPath, removals, cancellationToken).ConfigureAwait(false);
+            await _underlyingFiles.SaveBeforeMoveAsync(sourceEncryptedPath, cancellationToken).ConfigureAwait(false);
+            await _underlyingFiles.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
         {
-            using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken);
-            if (!await DirectoryExistsAsync(sourceDirectoryPath, cancellationToken))
+            using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+            if (!await DirectoryExistsAsync(sourceDirectoryPath, cancellationToken).ConfigureAwait(false))
             {
                 throw new FileNotFoundException($"Source not found: {sourceDirectoryPath}"); // moved or deleted meanwhile
             }
@@ -625,12 +633,12 @@ namespace UvfLib.Master.Decorators
             // A Cryptomator directory is a reference folder (<encrypted name>.c9r or <hash>.c9s, holding dir.c9r)
             // in the parent's content directory, plus a content directory d/XX/YYYY derived from its id. Only the
             // reference folder depends on the name and parent, so only it moves; the content stays where it is.
-            if (!await PrepareDirectoryMoveAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken))
+            if (!await PrepareDirectoryMoveAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken).ConfigureAwait(false))
             {
                 return;
             }
 
-            await _cryptomatorTranslator.MoveDirectoryReferenceAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken);
+            await _cryptomatorTranslator.MoveDirectoryReferenceAsync(sourceDirectoryPath, destinationDirectoryPath, cancellationToken).ConfigureAwait(false);
         }
 
         #endregion
@@ -642,33 +650,34 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         public override async Task<Stream> OpenWriteAsync(string virtualPath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             if (_disposed) throw new ObjectDisposedException(nameof(CryptomatorStorageDecorator));
             
             try
             {
                 // 1. Ensure parent directory exists for the virtual path
                 string? parentDir = Path.GetDirectoryName(virtualPath);
-                if (!string.IsNullOrEmpty(parentDir) && parentDir != "/" && !await DirectoryExistsAsync(parentDir, cancellationToken))
+                if (!string.IsNullOrEmpty(parentDir) && parentDir != "/" && !await DirectoryExistsAsync(parentDir, cancellationToken).ConfigureAwait(false))
                 {
-                    await CreateDirectoryAsync(parentDir, cancellationToken);
+                    await CreateDirectoryAsync(parentDir, cancellationToken).ConfigureAwait(false);
                 }
                 
                 // 2. Translate virtual path to physical path
                 long removals = _structure.Gates.Removals;
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
                 string physicalPath = pathResult.StoragePath;
                 
                 // 3. Check if this is a shortened filename (path ends with .c9s and requires directory creation)
                 if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
                 {
                     // This is a shortened filename - create the proper directory structure
-                    using IDisposable gate = await KeepParentAsync(virtualPath, physicalPath, removals, cancellationToken);
-                    return await CreateShortenedFileStreamAsync(virtualPath, physicalPath, pathResult, cancellationToken);
+                    using IDisposable gate = await KeepParentAsync(virtualPath, physicalPath, removals, cancellationToken).ConfigureAwait(false);
+                    return await CreateShortenedFileStreamAsync(virtualPath, physicalPath, pathResult, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
                     // Regular file - use base implementation
-                    return await base.OpenWriteAsync(virtualPath, cancellationToken);
+                    return await base.OpenWriteAsync(virtualPath, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -697,24 +706,25 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         public override async Task<Stream> OpenReadAsync(string virtualPath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             if (_disposed) throw new ObjectDisposedException(nameof(CryptomatorStorageDecorator));
             
             try
             {
                 // 1. Translate virtual path to physical path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath);
+                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
                 string physicalPath = pathResult.StoragePath;
                 
                 // 2. Check if this is a shortened filename (path ends with .c9s and requires directory creation)
                 if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
                 {
                     // This is a shortened filename - read from the contents.c9r file
-                    return await OpenShortenedFileStreamAsync(physicalPath, pathResult, cancellationToken);
+                    return await OpenShortenedFileStreamAsync(physicalPath, pathResult, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
                     // Regular file - use base implementation
-                    return await base.OpenReadAsync(virtualPath, cancellationToken);
+                    return await base.OpenReadAsync(virtualPath, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -737,15 +747,15 @@ namespace UvfLib.Master.Decorators
             
             // Open the contents.c9r file for reading
             string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
-            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken);
+            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
             
-            if (!await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken))
+            if (!await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken).ConfigureAwait(false))
             {
                 throw new FileNotFoundException($"Shortened file contents not found: {contentsFilePath}");
             }
             
             // Get underlying stream and wrap with decryption
-            return await OpenStreamAsync(target, OpenFlags.ReadOnly, VaultFileUse.Read, cancellationToken);
+            return await OpenStreamAsync(target, OpenFlags.ReadOnly, VaultFileUse.Read, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task<StoredFileTarget> ReserveShortenedFileAsync(string contentsFilePath, CancellationToken cancellationToken)
@@ -763,25 +773,25 @@ namespace UvfLib.Master.Decorators
             // The shortenedDirectoryPath already points to the .c9s directory
             // No need to remove extension - it's already the directory path
             string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
-            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken);
+            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
             
             // 1. Create the shortened directory (.c9s directory)
-            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken))
+            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false))
             {
-                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken);
+                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false);
             }
             
             // 2. Create the name.c9s file with the original encrypted filename
             string nameFilePath = Path.Combine(shortenedDirectoryPath, "name.c9s");
-            if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken))
+            if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken).ConfigureAwait(false))
             {
                 // Get the original encrypted filename from the path translator
-                string originalEncryptedFilename = await GetOriginalEncryptedFilenameAsync(virtualPath, pathResult, cancellationToken);
-                await WriteOriginalFilenameToNameFileAsync(nameFilePath, originalEncryptedFilename, cancellationToken);
+                string originalEncryptedFilename = await GetOriginalEncryptedFilenameAsync(virtualPath, pathResult, cancellationToken).ConfigureAwait(false);
+                await WriteOriginalFilenameToNameFileAsync(nameFilePath, originalEncryptedFilename, cancellationToken).ConfigureAwait(false);
             }
             
             // 3. Open the contents.c9r file for writing. It replaces an existing one, whose blocks have another key.
-            return await OpenStreamAsync(target, OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, VaultFileUse.WriteSequential, cancellationToken);
+            return await OpenStreamAsync(target, OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, VaultFileUse.WriteSequential, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -879,7 +889,7 @@ namespace UvfLib.Master.Decorators
             CancellationToken cancellationToken)
         {
             // Use the full encrypted filename method
-            return await GetFullEncryptedFilenameAsync(virtualPath, pathResult, cancellationToken);
+            return await GetFullEncryptedFilenameAsync(virtualPath, pathResult, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -895,7 +905,7 @@ namespace UvfLib.Master.Decorators
             byte[] originalFilenameBytes = System.Text.Encoding.UTF8.GetBytes(originalEncryptedFilename);
             
             // Open the name.c9s file for writing and write as plaintext
-            var nameFileHandle = await _underlyingStorage.OpenAsync(nameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
+            var nameFileHandle = await _underlyingStorage.OpenAsync(nameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
             
             try
             {
@@ -904,7 +914,7 @@ namespace UvfLib.Master.Decorators
                 try
                 {
                     System.Runtime.InteropServices.Marshal.Copy(originalFilenameBytes, 0, dataPtr, originalFilenameBytes.Length);
-                    await _underlyingStorage.WriteAsync(nameFilePath, nameFileHandle, 0, originalFilenameBytes.Length, dataPtr, cancellationToken);
+                    await _underlyingStorage.WriteAsync(nameFilePath, nameFileHandle, 0, originalFilenameBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -913,7 +923,7 @@ namespace UvfLib.Master.Decorators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(nameFilePath, nameFileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(nameFilePath, nameFileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 

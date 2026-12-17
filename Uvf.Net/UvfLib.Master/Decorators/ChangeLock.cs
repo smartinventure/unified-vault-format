@@ -3,7 +3,8 @@ namespace UvfLib.Master.Decorators
     /// <summary>
     /// Lets one change of the directory structure run at a time: looking for what exists and creating, moving or deleting
     /// it belong together, also a node and its sidecar. Not reentrant. Other processes are not kept out.
-    /// It comes last in the order of locks: whoever has it waits for no other one.
+    /// It comes last in the order of locks: whoever has it waits for no other one, nor for a reader, and does not save what a
+    /// handle holds. It does wait for the storage, and is kept while that creates or moves a file with a long name.
     /// </summary>
     internal sealed class ChangeLock(StorageCallGuard guard)
     {

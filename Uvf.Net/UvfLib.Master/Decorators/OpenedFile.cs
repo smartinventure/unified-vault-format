@@ -19,6 +19,7 @@ namespace UvfLib.Master.Decorators
         /// <summary>Closes the storage's handle. The streams on top must have written everything before.</summary>
         public async Task CloseAsync(CancellationToken cancellationToken)
         {
+            CallerContext.Hide();
             try
             {
                 if (file.Handle != IntPtr.Zero)

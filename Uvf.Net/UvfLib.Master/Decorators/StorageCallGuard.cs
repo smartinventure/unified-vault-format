@@ -11,10 +11,12 @@ namespace UvfLib.Master.Decorators
 
         /// <summary>
         /// Begins a call to the storage, for the calling method and what it calls. An async method that uses this must do so
-        /// itself, as the mark ends with the method.
+        /// itself, as the mark ends with the method. The storage does not see the context of the caller, see
+        /// <see cref="CallerContext"/>.
         /// </summary>
         public IDisposable Begin()
         {
+            CallerContext.Hide();
             var scope = new Scope();
             _current.Value = scope;
             return scope;

@@ -29,17 +29,17 @@ namespace UvfLib.Master.Decorators
             string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedDirectoryName);
             string nameFilePath = Path.Combine(shortenedDirectoryPath, "name.c9s");
 
-            if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken))
+            if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken).ConfigureAwait(false))
             {
                 throw new FileNotFoundException($"Name file not found in shortened directory: {nameFilePath}");
             }
 
             // Read the original filename from the name.c9s file as PLAINTEXT
             // According to Cryptomator spec, name.c9s contains the original encrypted filename as plaintext
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(nameFilePath, OpenFlags.ReadOnly, cancellationToken);
+            IntPtr fileHandle = await _underlyingStorage.OpenAsync(nameFilePath, OpenFlags.ReadOnly, cancellationToken).ConfigureAwait(false);
             try
             {
-                var fileInfo = await _underlyingStorage.GetFileInfoAsync(nameFilePath, cancellationToken);
+                var fileInfo = await _underlyingStorage.GetFileInfoAsync(nameFilePath, cancellationToken).ConfigureAwait(false);
                 long fileSize = fileInfo.Size;
 
                 if (fileSize <= 0)
@@ -51,7 +51,7 @@ namespace UvfLib.Master.Decorators
                 IntPtr dataPtr = System.Runtime.InteropServices.Marshal.AllocHGlobal((int)fileSize);
                 try
                 {
-                    await _underlyingStorage.ReadAsync(nameFilePath, fileHandle, 0, fileSize, dataPtr, cancellationToken);
+                    await _underlyingStorage.ReadAsync(nameFilePath, fileHandle, 0, fileSize, dataPtr, cancellationToken).ConfigureAwait(false);
                     
                     // Copy to managed array
                     byte[] fileBytes = new byte[fileSize];
@@ -74,7 +74,7 @@ namespace UvfLib.Master.Decorators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(nameFilePath, fileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(nameFilePath, fileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -123,9 +123,9 @@ namespace UvfLib.Master.Decorators
             string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedDirectoryName);
             
             // Ensure the shortened directory exists
-            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken))
+            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false))
             {
-                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken);
+                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false);
             }
 
             string nameFilePath = NameShorteningHelper.GetInflatedNameFilePath(shortenedDirectoryName);
@@ -134,14 +134,14 @@ namespace UvfLib.Master.Decorators
             // Write the original filename to the name.c9s file
             byte[] filenameBytes = Encoding.UTF8.GetBytes(originalEncryptedFilename);
             
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
+            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
             try
             {
                 IntPtr dataPtr = System.Runtime.InteropServices.Marshal.AllocHGlobal(filenameBytes.Length);
                 try
                 {
                     System.Runtime.InteropServices.Marshal.Copy(filenameBytes, 0, dataPtr, filenameBytes.Length);
-                    await _underlyingStorage.WriteAsync(nameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken);
+                    await _underlyingStorage.WriteAsync(nameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -150,7 +150,7 @@ namespace UvfLib.Master.Decorators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 

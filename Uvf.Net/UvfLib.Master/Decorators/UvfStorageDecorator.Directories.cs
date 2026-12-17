@@ -16,6 +16,7 @@ namespace UvfLib.Master.Decorators
         /// </exception>
         public override async Task CreateDirectoryAsync(string directoryPath, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             try
             {
                 using IDisposable entered = await _changes.EnterAsync(cancellationToken).ConfigureAwait(false);
@@ -58,6 +59,7 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         public override async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             try
             {
                 if (IsRoot(path))

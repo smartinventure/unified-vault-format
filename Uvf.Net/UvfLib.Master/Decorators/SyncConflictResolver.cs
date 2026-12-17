@@ -23,10 +23,11 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="IOException">There is another node already, one of the files is being opened or written, or the storage failed.</exception>
         public async Task StoreAsCanonicalAsync(UvfNode node, FileObject found, CancellationToken cancellationToken)
         {
+            await CallerContext.LeaveAsync();
             resolver.EnsureStorable(node);
             string source = Path.Combine(node.ParentContentPath, found.Filename);
 
-            // Does not wait, as a listing must not depend on a file that hangs. The next one tries again.
+            // The file has a name that cannot be opened, so no handle has content for it. Does not wait, as a listing must not depend on a file that hangs. The next one tries again.
             using FileReservation reserved = files.TryReserve([source, node.StoredPath])
                 ?? throw new IOException("The file is in use.");
             using (await changes.EnterAsync(cancellationToken).ConfigureAwait(false))

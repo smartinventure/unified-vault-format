@@ -18,6 +18,7 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="IOException">The destination is in use, or the storage failed.</exception>
         public override async Task MoveAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken = default)
         {
+            await CallerContext.LeaveAsync();
             try
             {
                 if (IsRoot(sourceFilePath))
@@ -50,6 +51,7 @@ namespace UvfLib.Master.Decorators
                 // Nobody writes, opens or creates one of the files until the move has ended.
                 using FileReservation reserved = await _underlyingFiles.ReserveAsync(
                     [move.Source.StoredPath, move.Target.StoredPath], cancellationToken).ConfigureAwait(false);
+                await _underlyingFiles.SaveBeforeMoveAsync(move.Source.StoredPath, cancellationToken).ConfigureAwait(false);
                 using IDisposable entered = await _changes.EnterAsync(cancellationToken).ConfigureAwait(false);
                 if (_changes.Version != version)
                 {

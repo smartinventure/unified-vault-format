@@ -102,10 +102,16 @@ namespace UvfLib.Master.Decorators
             }
         }
 
+        /// <summary>
+        /// Writes what the handles of a file hold, as some storages copy the content when it is moved. Waits for readers, so it
+        /// comes after the reservation and before the <see cref="ChangeLock"/>.
+        /// </summary>
+        public Task SaveBeforeMoveAsync(string source, CancellationToken cancellationToken)
+            => SaveAsync(_openFiles.FilesAtOrBelow(source), cancellationToken);
+
+        /// <summary>The caller has reserved both files and called <see cref="SaveBeforeMoveAsync"/>.</summary>
         public async Task MoveAsync(string source, string destination, bool overwrite, CancellationToken cancellationToken)
         {
-            // What a handle holds is written before, as some storages copy the content.
-            await SaveAsync(_openFiles.FilesAtOrBelow(source), cancellationToken).ConfigureAwait(false);
             ReplacedFile? replaced = overwrite ? await _failedMoves.LookAtAsync(source, destination).ConfigureAwait(false) : null;
             try
             {

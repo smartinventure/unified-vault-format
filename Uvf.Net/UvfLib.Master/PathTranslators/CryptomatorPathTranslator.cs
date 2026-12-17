@@ -102,7 +102,7 @@ namespace UvfLib.Master.PathTranslators
                 currentReferenceDir = Path.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
 
                 // Load the subdirectory metadata from dir.c9r in the REFERENCE directory
-                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, CancellationToken.None);
+                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, CancellationToken.None).ConfigureAwait(false);
             }
 
             // Handle the final path component (could be file or directory)
@@ -220,18 +220,18 @@ namespace UvfLib.Master.PathTranslators
         {
             string dirC9rPath = Path.Combine(referenceDir, "dir.c9r");
             
-            if (!await _underlyingStorage.FileExistsAsync(dirC9rPath, cancellationToken))
+            if (!await _underlyingStorage.FileExistsAsync(dirC9rPath, cancellationToken).ConfigureAwait(false))
             {
                 throw new DirectoryNotFoundException($"dir.c9r file not found at {dirC9rPath}");
             }
 
             // Read the UUID from dir.c9r (plaintext) using IStorage interface
             // Since dir.c9r is plaintext, we can read it directly through the underlying storage
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirC9rPath, OpenFlags.ReadOnly, cancellationToken);
+            IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirC9rPath, OpenFlags.ReadOnly, cancellationToken).ConfigureAwait(false);
             try
             {
                 // Get file size
-                var fileInfo = await _underlyingStorage.GetFileInfoAsync(dirC9rPath, cancellationToken);
+                var fileInfo = await _underlyingStorage.GetFileInfoAsync(dirC9rPath, cancellationToken).ConfigureAwait(false);
                 long fileSize = fileInfo.Size;
                 
                 if (fileSize <= 0)
@@ -243,7 +243,7 @@ namespace UvfLib.Master.PathTranslators
                 IntPtr dataPtr = Marshal.AllocHGlobal((int)fileSize);
                 try
                 {
-                    await _underlyingStorage.ReadAsync(dirC9rPath, fileHandle, 0, fileSize, dataPtr, cancellationToken);
+                    await _underlyingStorage.ReadAsync(dirC9rPath, fileHandle, 0, fileSize, dataPtr, cancellationToken).ConfigureAwait(false);
                     
                     // Copy to managed array
                     byte[] fileBytes = new byte[fileSize];
@@ -262,7 +262,7 @@ namespace UvfLib.Master.PathTranslators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(dirC9rPath, fileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(dirC9rPath, fileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -317,20 +317,20 @@ namespace UvfLib.Master.PathTranslators
 
                 // If it already exists (mkdir -p over an existing parent), navigate into it instead of
                 // recreating it with a new id (which would orphan the parent's existing contents).
-                if (await _underlyingStorage.FileExistsAsync(Path.Combine(subDirReferenceDir, "dir.c9r"), cancellationToken))
+                if (await _underlyingStorage.FileExistsAsync(Path.Combine(subDirReferenceDir, "dir.c9r"), cancellationToken).ConfigureAwait(false))
                 {
-                    currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(subDirReferenceDir, cancellationToken);
+                    currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(subDirReferenceDir, cancellationToken).ConfigureAwait(false);
                     currentReferenceDir = subDirReferenceDir;
                     continue;
                 }
 
-                await _underlyingStorage.CreateDirectoryAsync(subDirReferenceDir, cancellationToken);
+                await _underlyingStorage.CreateDirectoryAsync(subDirReferenceDir, cancellationToken).ConfigureAwait(false);
                 
                 // 5. If name shortening was used, create the name.c9s file
                 if (needsShortening)
                 {
                     await CreateNameFileForShortenedDirectoryAsync(
-                        currentReferenceDir, actualDirectoryName, encryptedSubDirName, cancellationToken);
+                        currentReferenceDir, actualDirectoryName, encryptedSubDirName, cancellationToken).ConfigureAwait(false);
                 }
                 
                 // 4. Create dir.c9r file (plaintext UUID) using IStorage interface
@@ -347,14 +347,14 @@ namespace UvfLib.Master.PathTranslators
                     
                     // Use IStorage interface to create and write the file
                     IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirC9rPath, 
-                        OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, cancellationToken);
+                        OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        await _underlyingStorage.WriteAsync(dirC9rPath, fileHandle, 0, uuidBytes.Length, dataPtr, cancellationToken);
+                        await _underlyingStorage.WriteAsync(dirC9rPath, fileHandle, 0, uuidBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
                     }
                     finally
                     {
-                        await _underlyingStorage.CloseAsync(dirC9rPath, fileHandle, cancellationToken);
+                        await _underlyingStorage.CloseAsync(dirC9rPath, fileHandle, cancellationToken).ConfigureAwait(false);
                     }
                 }
                 finally
@@ -367,7 +367,7 @@ namespace UvfLib.Master.PathTranslators
                 // Use PathNormalizer for consistent path handling
                 string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
                 string actualContentPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken);
+                await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken).ConfigureAwait(false);
                 
                 // 6. Create dirid.c9r in content directory (encrypted own UUID)
                 // CRITICAL: Root directory has empty dirid.c9r, subdirectories have their own UUID
@@ -375,9 +375,9 @@ namespace UvfLib.Master.PathTranslators
                 
                 // Ensure parent directory exists using IStorage
                 string? diridParentDir = Path.GetDirectoryName(diridFilePath);
-                if (!string.IsNullOrEmpty(diridParentDir) && !await _underlyingStorage.DirectoryExistsAsync(diridParentDir, cancellationToken))
+                if (!string.IsNullOrEmpty(diridParentDir) && !await _underlyingStorage.DirectoryExistsAsync(diridParentDir, cancellationToken).ConfigureAwait(false))
                 {
-                    await _underlyingStorage.CreateDirectoryAsync(diridParentDir, cancellationToken);
+                    await _underlyingStorage.CreateDirectoryAsync(diridParentDir, cancellationToken).ConfigureAwait(false);
                 }
 
                 // Check if this is effectively a root directory
@@ -414,14 +414,14 @@ namespace UvfLib.Master.PathTranslators
                 {
                     using (var encryptingStream = _vault.GetEncryptingStream(memoryStream))
                     {
-                        await encryptingStream.WriteAsync(dirIdBytes, 0, dirIdBytes.Length, cancellationToken);
-                        await encryptingStream.FlushAsync(cancellationToken);
+                        await encryptingStream.WriteAsync(dirIdBytes, 0, dirIdBytes.Length, cancellationToken).ConfigureAwait(false);
+                        await encryptingStream.FlushAsync(cancellationToken).ConfigureAwait(false);
                     }
                     encryptedData = memoryStream.ToArray();
                 }
                 
                 // Write the encrypted data to storage using OpenAsync
-                var diridHandle = await _underlyingStorage.OpenAsync(diridFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
+                var diridHandle = await _underlyingStorage.OpenAsync(diridFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     // Write the encrypted data using Marshal to convert byte array to IntPtr
@@ -429,7 +429,7 @@ namespace UvfLib.Master.PathTranslators
                     try
                     {
                         Marshal.Copy(encryptedData, 0, diridDataPtr, encryptedData.Length);
-                        await _underlyingStorage.WriteAsync(diridFilePath, diridHandle, 0, encryptedData.Length, diridDataPtr, cancellationToken);
+                        await _underlyingStorage.WriteAsync(diridFilePath, diridHandle, 0, encryptedData.Length, diridDataPtr, cancellationToken).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -438,7 +438,7 @@ namespace UvfLib.Master.PathTranslators
                 }
                 finally
                 {
-                    await _underlyingStorage.CloseAsync(diridFilePath, diridHandle, cancellationToken);
+                    await _underlyingStorage.CloseAsync(diridFilePath, diridHandle, cancellationToken).ConfigureAwait(false);
                 }
                 
                 // Move to the next level
@@ -453,8 +453,8 @@ namespace UvfLib.Master.PathTranslators
         /// </summary>
         public async Task DeleteDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken = default)
         {
-            (string targetReferenceDir, string targetContentDir) = await FindDirectoryAsync(virtualDirPath, cancellationToken);
-            await DeleteDirectoryAsync(virtualDirPath, targetReferenceDir, targetContentDir, cancellationToken);
+            (string targetReferenceDir, string targetContentDir) = await FindDirectoryAsync(virtualDirPath, cancellationToken).ConfigureAwait(false);
+            await DeleteDirectoryAsync(virtualDirPath, targetReferenceDir, targetContentDir, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>The reference folder and the content folder of a directory other than the root.</summary>
@@ -471,10 +471,10 @@ namespace UvfLib.Master.PathTranslators
             // Resolve the reference folder the same way every other lookup does: a subdirectory's entry lives
             // in its parent's CONTENT directory (and may be a shortened <hash>.c9s), not under the parent's
             // reference folder.
-            string targetReferenceDir = (await TranslateToStoragePathAsync(virtualDirPath)).StoragePath;
+            string targetReferenceDir = (await TranslateToStoragePathAsync(virtualDirPath).ConfigureAwait(false)).StoragePath;
 
             // Get the target directory's metadata to find its content directory
-            DirectoryMetadata targetDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(targetReferenceDir, cancellationToken);
+            DirectoryMetadata targetDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(targetReferenceDir, cancellationToken).ConfigureAwait(false);
             
             // Content directory path
             string targetVaultDirPath = _vault.GetDirectoryPath(targetDirMetadata);
@@ -490,15 +490,15 @@ namespace UvfLib.Master.PathTranslators
             try
             {
                 // Step 1: Delete content directory recursively (this contains all files and subdirectories)
-                if (await _underlyingStorage.DirectoryExistsAsync(targetContentDir, cancellationToken))
+                if (await _underlyingStorage.DirectoryExistsAsync(targetContentDir, cancellationToken).ConfigureAwait(false))
                 {
-                    await _underlyingStorage.DeleteDirectoryAsync(targetContentDir, cancellationToken);
+                    await _underlyingStorage.DeleteDirectoryAsync(targetContentDir, cancellationToken).ConfigureAwait(false);
                 }
 
                 // Step 2: Delete reference directory (this contains dir.c9r file)
-                if (await _underlyingStorage.DirectoryExistsAsync(targetReferenceDir, cancellationToken))
+                if (await _underlyingStorage.DirectoryExistsAsync(targetReferenceDir, cancellationToken).ConfigureAwait(false))
                 {
-                    await _underlyingStorage.DeleteDirectoryAsync(targetReferenceDir, cancellationToken);
+                    await _underlyingStorage.DeleteDirectoryAsync(targetReferenceDir, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -525,8 +525,8 @@ namespace UvfLib.Master.PathTranslators
         /// </summary>
         public async Task MoveDirectoryReferenceAsync(string sourceVirtualPath, string destinationVirtualPath, CancellationToken cancellationToken = default)
         {
-            var source = await TranslateToStoragePathAsync(sourceVirtualPath);
-            var destination = await TranslateToStoragePathAsync(destinationVirtualPath);
+            var source = await TranslateToStoragePathAsync(sourceVirtualPath).ConfigureAwait(false);
+            var destination = await TranslateToStoragePathAsync(destinationVirtualPath).ConfigureAwait(false);
             var destinationParent = destination.ParentMetadata
                 ?? throw new IOException($"Cannot resolve the parent of '{destinationVirtualPath}'");
 
@@ -534,14 +534,14 @@ namespace UvfLib.Master.PathTranslators
             string fullEncryptedName = _vault.EncryptFilename(destinationName, destinationParent);
 
             await ReferenceDirectoryMover.MoveAsync(
-                _underlyingStorage, source.StoragePath, destination.StoragePath, InflatedNameFile, cancellationToken);
+                _underlyingStorage, source.StoragePath, destination.StoragePath, InflatedNameFile, cancellationToken).ConfigureAwait(false);
 
             if (NameShorteningHelper.NeedsShortening(fullEncryptedName))
             {
                 string parentContentDirectory = Path.GetDirectoryName(destination.StoragePath)
                     ?? throw new IOException($"Invalid storage path for '{destinationVirtualPath}'");
                 await CreateNameFileForShortenedDirectoryAsync(
-                    parentContentDirectory, Path.GetFileName(destination.StoragePath), fullEncryptedName, cancellationToken);
+                    parentContentDirectory, Path.GetFileName(destination.StoragePath), fullEncryptedName, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -560,14 +560,14 @@ namespace UvfLib.Master.PathTranslators
             // Write the original filename to the name.c9s file
             byte[] filenameBytes = Encoding.UTF8.GetBytes(originalEncryptedFilename);
             
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
+            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
             try
             {
                 IntPtr dataPtr = Marshal.AllocHGlobal(filenameBytes.Length);
                 try
                 {
                     Marshal.Copy(filenameBytes, 0, dataPtr, filenameBytes.Length);
-                    await _underlyingStorage.WriteAsync(fullNameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken);
+                    await _underlyingStorage.WriteAsync(fullNameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -576,7 +576,7 @@ namespace UvfLib.Master.PathTranslators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -597,10 +597,10 @@ namespace UvfLib.Master.PathTranslators
             string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedFileName);
             
             // Create the .c9s directory
-            await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken);
+            await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false);
             
             // Create the name.c9s file with the original filename
-            await CreateNameFileForShortenedDirectoryAsync(contentDirectoryPath, shortenedFileName, originalEncryptedFilename, cancellationToken);
+            await CreateNameFileForShortenedDirectoryAsync(contentDirectoryPath, shortenedFileName, originalEncryptedFilename, cancellationToken).ConfigureAwait(false);
             
             // Note: contents.c9r will be created when the file content is written
         }
