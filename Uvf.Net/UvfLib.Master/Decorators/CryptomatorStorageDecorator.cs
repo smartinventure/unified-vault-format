@@ -70,12 +70,27 @@ namespace UvfLib.Master.Decorators
             {
                 directoryPath = CryptomatorPath.Normalize(directoryPath);
                 using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-                await ClearLeftoverAtAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+                foreach (string level in LevelsOf(directoryPath))
+                {
+                    await ClearLeftoverAtAsync(level, cancellationToken).ConfigureAwait(false); // as mkdir -p creates every level
+                }
+
                 await _cryptomatorTranslator.CreateDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 throw new IOException($"Failed to create directory '{directoryPath}': {ex.Message}", ex);
+            }
+        }
+
+        /// <summary>Every directory on the way to a path and the path itself, from the top: /a, /a/b, /a/b/c.</summary>
+        private static IEnumerable<string> LevelsOf(string normalizedPath)
+        {
+            string level = CryptomatorPath.Root;
+            foreach (string name in CryptomatorPath.Split(normalizedPath))
+            {
+                level = CryptomatorPath.Combine(level, name);
+                yield return level;
             }
         }
 

@@ -197,6 +197,11 @@ Other ABI behavior:
   cryptofs: a `dir.c9r` that is empty, only white space or larger than 1000 bytes is damaged. Before, path resolution
   read one of any size and the deletion one of up to 4096 bytes. As in Cryptomator, the listing leaves out a directory
   that cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied.
+- Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
+  `dirid.c9r` names the deleted directory; one that names another directory (as a link that cannot be recognized
+  shows it) stays.
+- Cryptomator: creating a directory with its parents clears what an interrupted deletion left at every level on the
+  way, not only at the last one.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

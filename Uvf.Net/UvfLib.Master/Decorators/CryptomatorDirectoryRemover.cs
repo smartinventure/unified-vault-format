@@ -86,10 +86,7 @@ namespace UvfLib.Master.Decorators
 
             foreach (string retired in entry.Retired)
             {
-                DirectoryMetadata? metadata = await inspector.TryReadDirectoryIdAsync(retired, cancellationToken).ConfigureAwait(false);
-                string? content = metadata is null ? null : inspector.ContentPathOf(metadata);
-                if (content is not null && !parents.Contains(content) && await storage.DirectoryExistsAsync(content, cancellationToken).ConfigureAwait(false)
-                    && !await links.HasLinkInContentPathAsync(content, cancellationToken).ConfigureAwait(false))
+                if (await FindRetiredContentAsync(retired, parents, cancellationToken).ConfigureAwait(false) is string content)
                 {
                     await DeleteRetiredContentAsync(content).ConfigureAwait(false);
                 }
@@ -97,6 +94,21 @@ namespace UvfLib.Master.Decorators
 
             await files.DeleteAsync(folder, () => links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken)).ConfigureAwait(false);
             return true;
+        }
+
+        /// <summary>
+        /// The content directory that a retired dir.c9r points to, if it is there to be deleted: not one of those that stay,
+        /// reached through no link, and its dirid.c9r names no other directory.
+        /// </summary>
+        private async Task<string?> FindRetiredContentAsync(string retired, IEnumerable<string> parents, CancellationToken cancellationToken)
+        {
+            DirectoryMetadata? metadata = await inspector.TryReadDirectoryIdAsync(retired, cancellationToken).ConfigureAwait(false);
+            string? content = metadata is null ? null : inspector.ContentPathOf(metadata);
+            bool isThere = content is not null && !parents.Contains(content)
+                && await storage.DirectoryExistsAsync(content, cancellationToken).ConfigureAwait(false)
+                && !await links.HasLinkInContentPathAsync(content, cancellationToken).ConfigureAwait(false)
+                && !await inspector.BelongsToAnotherAsync(content, metadata!, cancellationToken).ConfigureAwait(false);
+            return isThere ? content : null;
         }
 
         /// <summary>

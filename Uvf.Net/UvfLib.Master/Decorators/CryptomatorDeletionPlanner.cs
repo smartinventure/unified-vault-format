@@ -124,7 +124,7 @@ namespace UvfLib.Master.Decorators
             {
                 DirectoryMetadata? metadata = await inspector.TryReadDirectoryIdAsync(retired, cancellationToken).ConfigureAwait(false);
                 string? content = metadata is null ? null : inspector.ContentPathOf(metadata);
-                if (content is not null && survey.IsNew(content) && await IsRetiredContentAsync(content, cancellationToken).ConfigureAwait(false))
+                if (content is not null && survey.IsNew(content) && await IsRetiredContentAsync(content, metadata!, cancellationToken).ConfigureAwait(false))
                 {
                     survey.Reached.Add(content);
                     plan.RetiredContents.Add(content);
@@ -132,11 +132,15 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        /// <summary>Whether the content directory of a retired dir.c9r is still there, holding only its ID backup.</summary>
-        private async Task<bool> IsRetiredContentAsync(string content, CancellationToken cancellationToken)
+        /// <summary>
+        /// Whether the content directory of a retired dir.c9r is still there, holding only its ID backup, which names no
+        /// other directory.
+        /// </summary>
+        private async Task<bool> IsRetiredContentAsync(string content, DirectoryMetadata metadata, CancellationToken cancellationToken)
             => await storage.DirectoryExistsAsync(content, cancellationToken).ConfigureAwait(false)
                 && !await links.HasLinkInContentPathAsync(content, cancellationToken).ConfigureAwait(false)
-                && await inspector.HoldsOnlyIdBackupAsync(content, cancellationToken).ConfigureAwait(false);
+                && await inspector.HoldsOnlyIdBackupAsync(content, cancellationToken).ConfigureAwait(false)
+                && !await inspector.BelongsToAnotherAsync(content, metadata, cancellationToken).ConfigureAwait(false);
 
         /// <summary>
         /// Where links can't be recognized, a rejected folder may be a link to the folder of an entry in use, and deleting
