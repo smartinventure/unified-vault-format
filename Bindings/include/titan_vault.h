@@ -541,6 +541,16 @@ char* titan_vault_recover_uvf_vault(
 
 /* =============================================================================
  * File Operations
+ *
+ * The calls on a vault entry (the file, text, directory and stream calls below)
+ * return their failures as these codes, and set titan_vault_get_last_error_code
+ * to the same code: TITAN_VAULT_ERROR_INVALID_PARAMETER for a bad argument or
+ * path; TITAN_VAULT_ERROR_VAULT_NOT_FOUND for a missing entry or parent
+ * directory; TITAN_VAULT_ERROR_VAULT_CORRUPTED for a file whose header or
+ * content fails authentication (a damaged file, not a storage error);
+ * TITAN_VAULT_ERROR_ACCESS_DENIED if the storage refuses access; and
+ * TITAN_VAULT_ERROR_INTERNAL for anything else, including storage I/O errors.
+ * Each call lists the codes it adds or that matter most for it.
  * ========================================================================== */
 
 /**
@@ -551,8 +561,11 @@ char* titan_vault_recover_uvf_vault(
  *                    with the required size written to *buffer_size).
  * @param buffer_size In/out: input capacity, output the actual/required file
  *                    size in bytes.
- * @return TITAN_VAULT_SUCCESS, TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, or a
- *         negative error code.
+ * @return TITAN_VAULT_SUCCESS, TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER,
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no such file,
+ *         TITAN_VAULT_ERROR_VAULT_CORRUPTED if the file is damaged, or another
+ *         negative error code. On an error other than
+ *         TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER, *buffer_size is set to 0.
  */
 int titan_vault_read_file(
     TitanVaultHandle vault_handle,
@@ -562,7 +575,8 @@ int titan_vault_read_file(
     int* buffer_size);
 
 /**
- * Write a whole file to the vault (overwriting any existing file).
+ * Write a whole file to the vault (overwriting any existing file). Missing
+ * parent directories are created.
  * @param buffer      File data to write (input).
  * @param buffer_size Number of bytes to write.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
@@ -576,7 +590,8 @@ int titan_vault_write_file(
 
 /**
  * Check whether a file exists in the vault.
- * @return 1 if it exists, 0 if not, or a negative error code.
+ * @return 1 if it exists, 0 if not (also when its parent directory is
+ *         missing), or a negative error code.
  */
 int titan_vault_file_exists(
     TitanVaultHandle vault_handle,
@@ -585,7 +600,8 @@ int titan_vault_file_exists(
 
 /**
  * Delete a file from the vault.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS, TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is
+ *         no such file, or another negative error code.
  */
 int titan_vault_delete_file(
     TitanVaultHandle vault_handle,
@@ -599,7 +615,10 @@ int titan_vault_delete_file(
 /**
  * Read a text file from the vault as a UTF-8 string.
  * @return Heap-allocated, NUL-terminated UTF-8 string; free with
- *         titan_vault_free_string(). NULL on error.
+ *         titan_vault_free_string(). NULL on error; then
+ *         titan_vault_get_last_error_code() is the code, for example
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND for a missing file or
+ *         TITAN_VAULT_ERROR_VAULT_CORRUPTED for a damaged one.
  */
 char* titan_vault_read_all_text(
     TitanVaultHandle vault_handle,
@@ -619,7 +638,8 @@ int titan_vault_write_all_text(
 
 /**
  * Append a UTF-8 text string to a file in the vault.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS, TITAN_VAULT_ERROR_VAULT_CORRUPTED if the
+ *         existing file is damaged, or another negative error code.
  */
 int titan_vault_append_all_text(
     TitanVaultHandle vault_handle,
@@ -643,7 +663,8 @@ int titan_vault_create_directory(
 
 /**
  * Check whether a directory exists in the vault.
- * @return 1 if it exists, 0 if not, or a negative error code.
+ * @return 1 if it exists, 0 if not (also when its parent directory is
+ *         missing), or a negative error code.
  */
 int titan_vault_directory_exists(
     TitanVaultHandle vault_handle,
@@ -653,7 +674,10 @@ int titan_vault_directory_exists(
 /**
  * Delete a directory from the vault WITH EVERYTHING BELOW IT (like rm -r).
  * For rmdir semantics use titan_vault_delete_empty_directory.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is
+ *         no such directory; TITAN_VAULT_ERROR_FILE_BUSY (Cryptomator vaults)
+ *         if a file inside is being read or written, nothing deleted: repeat
+ *         later; or another negative error code.
  */
 int titan_vault_delete_directory(
     TitanVaultHandle vault_handle,
@@ -694,7 +718,8 @@ int titan_vault_delete_empty_directory(
  * @param entries_buffer Caller-allocated array of char* (output), or NULL.
  * @param max_entries    In: array capacity (>= 0). Out: the number of entries.
  * @return Number of entries written (>= 0), TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER,
- *         or another negative error code.
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no such directory, or
+ *         another negative error code.
  */
 int titan_vault_list_directory(
     TitanVaultHandle vault_handle,
@@ -708,7 +733,9 @@ int titan_vault_list_directory(
  * @param file_size     Out: file size in bytes (may be NULL to skip).
  * @param last_modified Out: last-modified time as a Unix timestamp in seconds
  *                       (may be NULL to skip).
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS, TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is
+ *         no such file (also when its parent directory is missing), or another
+ *         negative error code.
  */
 int titan_vault_get_file_info(
     TitanVaultHandle vault_handle,
@@ -722,7 +749,10 @@ int titan_vault_get_file_info(
  * A directory replaces an existing directory only if that one is empty, also
  * counting entries that a listing hides (as titan_vault_delete_empty_directory
  * does); otherwise nothing is changed and an error code is returned.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_VAULT_NOT_FOUND if the source
+ *         or the destination's parent directory is missing;
+ *         TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY if the destination is a
+ *         directory that is not empty; or another negative error code.
  */
 int titan_vault_move(
     TitanVaultHandle vault_handle,
@@ -739,7 +769,10 @@ int titan_vault_move(
  * Open a file for reading as a stream. The stream is SEEKABLE: combine with titan_vault_stream_seek to
  * read at an arbitrary byte offset — random-access decryption, where only the chunk(s) covering the
  * requested range are decrypted.
- * @return Stream handle (close with titan_vault_close_stream) or NULL on error.
+ * @return Stream handle (close with titan_vault_close_stream) or NULL on error;
+ *         then titan_vault_get_last_error_code() is the code, for example
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND for a missing file or
+ *         TITAN_VAULT_ERROR_VAULT_CORRUPTED for a damaged header.
  */
 TitanVaultHandle titan_vault_open_read_stream(
     TitanVaultHandle vault_handle,
@@ -748,8 +781,10 @@ TitanVaultHandle titan_vault_open_read_stream(
 
 /**
  * Open a file for SEQUENTIAL (append-only) writing as a stream. Not seekable — for random-access
- * writes use titan_vault_open_random_write_stream instead.
- * @return Stream handle (close with titan_vault_close_stream) or NULL on error.
+ * writes use titan_vault_open_random_write_stream instead. Replaces the file;
+ * missing parent directories are created.
+ * @return Stream handle (close with titan_vault_close_stream) or NULL on error;
+ *         then titan_vault_get_last_error_code() is the code.
  */
 TitanVaultHandle titan_vault_open_write_stream(
     TitanVaultHandle vault_handle,
@@ -761,8 +796,11 @@ TitanVaultHandle titan_vault_open_write_stream(
  * titan_vault_stream_seek to any byte offset, then titan_vault_stream_write to overwrite the bytes
  * there (the covering chunk(s) are transparently re-encrypted; surrounding data is preserved). Works
  * on both new and existing files — suitable for FUSE-style / partial-update workloads. Higher overhead
- * than titan_vault_open_write_stream.
- * @return Stream handle (close with titan_vault_close_stream) or NULL on error.
+ * than titan_vault_open_write_stream. Missing parent directories are created.
+ * @return Stream handle (close with titan_vault_close_stream) or NULL on error;
+ *         then titan_vault_get_last_error_code() is the code, for example
+ *         TITAN_VAULT_ERROR_VAULT_CORRUPTED for an existing file with a
+ *         damaged header.
  */
 TitanVaultHandle titan_vault_open_random_write_stream(
     TitanVaultHandle vault_handle,
@@ -770,9 +808,16 @@ TitanVaultHandle titan_vault_open_random_write_stream(
     int file_path_length);
 
 /**
- * Open a file as a stream with specific flags.
+ * Open a file as a stream with specific flags, as POSIX open does:
+ * O_WRONLY|O_TRUNC replaces the file; O_RDWR and an O_WRONLY without O_TRUNC
+ * keep the content and write over it in place (O_TRUNC empties it first,
+ * O_APPEND starts at the end).
  * @param open_flags Bitwise OR of TITAN_VAULT_O_* constants.
- * @return Stream handle (close with titan_vault_close_stream) or NULL on error.
+ * @return Stream handle (close with titan_vault_close_stream) or NULL on error;
+ *         then titan_vault_get_last_error_code() is the code:
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND for a missing file without
+ *         TITAN_VAULT_O_CREAT, TITAN_VAULT_ERROR_VAULT_CORRUPTED for a file
+ *         with a damaged header, or another negative error code.
  */
 TitanVaultHandle titan_vault_open_stream_with_flags(
     TitanVaultHandle vault_handle,
@@ -784,7 +829,9 @@ TitanVaultHandle titan_vault_open_stream_with_flags(
  * Read from a stream into a caller-supplied buffer.
  * @param buffer Output buffer of at least 'count' bytes.
  * @param count  Maximum number of bytes to read.
- * @return Number of bytes read (>= 0; 0 at end of stream), or a negative error code.
+ * @return Number of bytes read (>= 0; 0 at end of stream),
+ *         TITAN_VAULT_ERROR_VAULT_CORRUPTED if the content is damaged, or
+ *         another negative error code.
  */
 int titan_vault_stream_read(
     TitanVaultHandle stream_handle,
@@ -795,7 +842,9 @@ int titan_vault_stream_read(
  * Write to a stream from a caller-supplied buffer.
  * @param buffer Input data buffer.
  * @param count  Number of bytes to write.
- * @return Number of bytes written (>= 0), or a negative error code.
+ * @return Number of bytes written (>= 0), TITAN_VAULT_ERROR_VAULT_CORRUPTED
+ *         if an existing chunk it changes is damaged, or another negative
+ *         error code.
  */
 int titan_vault_stream_write(
     TitanVaultHandle stream_handle,
