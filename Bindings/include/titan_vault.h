@@ -676,8 +676,8 @@ int titan_vault_directory_exists(
  * For rmdir semantics use titan_vault_delete_empty_directory.
  * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is
  *         no such directory; TITAN_VAULT_ERROR_FILE_BUSY (Cryptomator vaults)
- *         if a file inside is being read or written, nothing deleted: repeat
- *         later; or another negative error code.
+ *         if a file inside is being read or written: what was deleted before
+ *         stays deleted, repeat later; or another negative error code.
  */
 int titan_vault_delete_directory(
     TitanVaultHandle vault_handle,
@@ -810,8 +810,11 @@ TitanVaultHandle titan_vault_open_random_write_stream(
 /**
  * Open a file as a stream with specific flags, as POSIX open does:
  * O_WRONLY|O_TRUNC replaces the file; O_RDWR and an O_WRONLY without O_TRUNC
- * keep the content and write over it in place (O_TRUNC empties it first,
- * O_APPEND starts at the end).
+ * keep the content and write over it in place (O_TRUNC empties it first).
+ * O_APPEND only places the stream at the end when it is opened; unlike POSIX,
+ * a seek moves later writes elsewhere. A stream opened with O_WRONLY can also
+ * be read. O_TRUNC with O_RDONLY or with O_APPEND is
+ * TITAN_VAULT_ERROR_INVALID_PARAMETER.
  * @param open_flags Bitwise OR of TITAN_VAULT_O_* constants.
  * @return Stream handle (close with titan_vault_close_stream) or NULL on error;
  *         then titan_vault_get_last_error_code() is the code:

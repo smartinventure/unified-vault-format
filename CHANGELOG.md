@@ -89,18 +89,22 @@ Other ABI behavior:
   the vault-level exports. Before, most reported every failure as `INTERNAL` (`-100`). A missing entry is now
   `VAULT_NOT_FOUND` (`-2`) for `titan_vault_get_file_info`, the open calls without `O_CREAT`, read file, the text read,
   the deletes, `titan_vault_move` (missing source or destination directory) and `titan_vault_list_directory`.
-- A damaged file is `VAULT_CORRUPTED` (`-5`) in both formats: a header or block that fails authentication, a file
-  shorter than its header or ending inside a block, a UVF header without the signature or with an unknown seed. Before,
-  it was `INTERNAL`, or `INVALID_PARAMETER` for a UVF header without the signature. An error of the storage is never
-  `-5`.
-- `titan_vault_read_file` no longer ends the process when reading fails (it rethrew from an inner catch, which a
-  function called from native code cannot do); it returns the code and sets `*buffer_size` to 0.
+- Opening or reading a damaged file is `VAULT_CORRUPTED` (`-5`) in both formats: a header or block that fails
+  authentication, a file shorter than its header, a UVF header without the signature or with an unknown seed, and a UVF
+  file that ends inside a block. Before, it was `INTERNAL`, or `INVALID_PARAMETER` for a UVF header without the
+  signature. An error of the storage, and a fault of the platform's cryptography, is never `-5`. Not covered: a
+  Cryptomator file whose last block is shorter than its nonce and tag reads as if that block were not there, and
+  `titan_vault_get_file_info` and `titan_vault_list_directory` give `INVALID_PARAMETER` (`-1`) for a Cryptomator file
+  of a size no complete file has, which fails the whole listing.
+- `titan_vault_read_file` returns the code of a failed read and sets `*buffer_size` to 0 on every error but
+  `INSUFFICIENT_BUFFER`, also for a missing file and an invalid argument.
 - `titan_vault_open_stream_with_flags` follows POSIX `open`. Only `O_WRONLY|O_TRUNC` replaces the file. `O_RDWR`, and
   `O_WRONLY` without `O_TRUNC`, keep the content and write over it in place; `O_TRUNC` empties it first and `O_APPEND`
-  starts at the end. Before, `O_WRONLY` without `O_TRUNC` (also with `O_APPEND`) silently replaced the whole file,
-  `O_RDWR` gave a stream that could not write, and `O_TRUNC` with either failed with `INTERNAL` and left the file open
-  (so it could not be deleted). The same holds for `IStreamStorage.OpenAsync` in .NET. An open that fails after the
-  file was opened closes it again.
+  starts at the end (only when opened: a seek moves later writes elsewhere). `O_RDONLY|O_TRUNC` is `INVALID_PARAMETER`
+  (`-1`). Before, `O_WRONLY` without `O_TRUNC` (also with `O_APPEND`) silently replaced the whole file, `O_RDWR` gave a
+  stream that could not write, `O_RDONLY|O_TRUNC` was opened without truncating, and `O_TRUNC` with a write mode failed
+  with `INTERNAL` and left the file open (so it could not be deleted). The same holds for `IStreamStorage.OpenAsync` in
+  .NET. An open that fails after the file was opened closes it again.
 - The header comments of the entry calls say which codes each returns.
 - `titan_vault_list_directory` follows the same size rule as `titan_vault_get_vault_users`: `*max_entries` gets the
   number of entries, and a too small array (or NULL while there are entries) gives `INSUFFICIENT_BUFFER` (`-6`) with
@@ -135,7 +139,14 @@ Other ABI behavior:
 - Opening, reading or changing a damaged file through the vault (streams, handles, `ReadAllBytesAsync` and the like)
   throws `DamagedFileException`, an `IOException` whose inner exception is the error of the decryption. Before, that
   error came out as it was: `AuthenticationFailedException`, `InvalidCiphertextException`,
-  `AuthenticationTagMismatchException`, or `ArgumentException` for a UVF header without the signature.
+  `AuthenticationTagMismatchException`, or `ArgumentException` for a UVF header without the signature. Only these count
+  as damage; an `ArgumentException` or `IOException` of the storage and any other `CryptographicException` pass
+  through as they are.
+- The file header cryptors throw `InvalidCiphertextException` for a header that is too short (both formats) or does not
+  start with the UVF signature. Before, `ArgumentException`. Decryption turns only a failed authentication tag
+  (`AuthenticationTagMismatchException`) into `AuthenticationFailedException`; any other `CryptographicException`
+  passes through. Before, every `CryptographicException` became `AuthenticationFailedException`, and a chunk read by
+  a random-write stream turned any error, also one of the storage, into a `CryptoException`.
 - Deleting a Cryptomator directory while a file inside is being read or written throws `FileBusyException`, an
   `IOException`, unwrapped. Before, a plain `IOException` wrapped in another one.
 - New exceptions: `DamagedFileException`, `FileBusyException`, `VaultFileRolledBackException`,
@@ -249,7 +260,9 @@ Other ABI behavior:
   file could exhaust the memory and make the whole folder unlistable. A `name.c9s` is read to its end even from a
   storage that reads fewer bytes than asked for; before, only the first read counted and the rest of the buffer was
   used uninitialized. An `ArgumentException` or `FormatException` skips the entry only when it comes from decrypting
-  the name, no longer when the storage throws it while the file is read.
+  the name, no longer when the storage throws it while the file is read. Deleting a directory uses the same 10 KiB
+  limit; before, it read a `name.c9s` only up to 4 KiB, so a listed long-named directory with a larger one was deleted
+  without its content directory.
 - Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
   `dirid.c9r` names the deleted directory; one that names another directory (as a link that cannot be recognized
   shows it) stays.
