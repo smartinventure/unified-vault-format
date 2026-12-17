@@ -114,6 +114,8 @@ Other ABI behavior:
 - `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
   and its folder, but left those of the directories below. Delete directories through the vault
   (`VaultManager.DeleteDirectoryAsync` or the decorator).
+- `UvfLib.Vault.VaultHelpers.CryptomatorVault` is gone. Nothing used it, and it turned `\` into `/` in names, which
+  Cryptomator keeps as they are. Open Cryptomator vaults through `VaultManager`.
 
 ### Behavior
 
