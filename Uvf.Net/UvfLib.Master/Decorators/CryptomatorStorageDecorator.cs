@@ -283,8 +283,6 @@ namespace UvfLib.Master.Decorators
 
         private async Task MoveFileAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken)
         {
-            await ClearLeftoverForFileAsync(destinationFilePath, cancellationToken).ConfigureAwait(false);
-
             // Translate both paths to encrypted storage paths
             long removals = _structure.Gates.Removals;
             var sourcePathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(sourceFilePath).ConfigureAwait(false);
@@ -292,6 +290,7 @@ namespace UvfLib.Master.Decorators
             
             string sourceEncryptedPath = sourcePathResult.StoragePath;
             string destEncryptedPath = destPathResult.StoragePath;
+            await ClearLeftoverForFileAsync(destinationFilePath, destEncryptedPath, cancellationToken).ConfigureAwait(false);
             
             // Use underlying storage to move the encrypted file
             using FileReservation reserved = await _underlyingFiles.ReserveAsync(
@@ -351,7 +350,7 @@ namespace UvfLib.Master.Decorators
                 if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
                 {
                     // This is a shortened filename - create the proper directory structure
-                    await ClearLeftoverForFileAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+                    await ClearLeftoverForFileAsync(virtualPath, physicalPath, cancellationToken).ConfigureAwait(false);
                     using IDisposable gate = await KeepParentAsync(virtualPath, physicalPath, removals, cancellationToken).ConfigureAwait(false);
                     return await CreateShortenedFileStreamAsync(virtualPath, physicalPath, pathResult, cancellationToken).ConfigureAwait(false);
                 }

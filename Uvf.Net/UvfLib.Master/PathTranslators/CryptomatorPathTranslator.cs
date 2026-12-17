@@ -139,13 +139,19 @@ namespace UvfLib.Master.PathTranslators
             }
         }
 
-        /// <summary>The content directories of the root and of every directory above the entry at a path.</summary>
+        /// <summary>
+        /// Where the entry at a path other than the root is stored: the folder of a directory, or the file or folder of a
+        /// file. Also the content directories of the root and of every directory above it.
+        /// </summary>
         /// <exception cref="DirectoryNotFoundException">A directory on the way is missing.</exception>
-        internal async Task<List<string>> FindParentContentsAsync(string virtualPath)
+        internal async Task<(string Stored, List<string> Parents)> FindEntryAsync(string virtualPath)
         {
+            string[] pathParts = CryptomatorPath.Split(virtualPath);
             var passed = new List<string>();
-            await ResolveParentAsync(CryptomatorPath.Split(virtualPath), passed).ConfigureAwait(false);
-            return passed;
+            DirectoryMetadata parent = await ResolveParentAsync(pathParts, passed).ConfigureAwait(false);
+            string encrypted = _vault.EncryptFilename(pathParts[^1], parent);
+            string stored = NameShorteningHelper.NeedsShortening(encrypted) ? NameShorteningHelper.CreateShortenedDirectoryName(encrypted) : encrypted;
+            return (Path.Combine(ContentDirOf(parent), stored), passed);
         }
 
         /// <summary>Walks to the directory that holds the last name of a path, from the root.</summary>

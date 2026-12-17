@@ -21,7 +21,7 @@ namespace UvfLib.Master.Decorators
                 directoryPath = CryptomatorPath.Normalize(directoryPath);
                 EnsureNotRoot(directoryPath);
                 using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-                CryptomatorStoredDirectory found = await FindCryptomatorStoredDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+                CryptomatorStoredDirectory found = await FindStoredDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
                 if (found.Metadata is null)
                 {
                     // A deletion that was interrupted after the directory left the vault is finished.
@@ -61,7 +61,7 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="DirectoryNotFoundException">There is no such directory, or its content directory is missing.</exception>
         private async Task DeleteIfEmptyAsync(string directoryPath, Func<Exception> notEmpty, CancellationToken cancellationToken)
         {
-            CryptomatorStoredDirectory found = await FindCryptomatorStoredDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
+            CryptomatorStoredDirectory found = await FindStoredDirectoryAsync(directoryPath, cancellationToken).ConfigureAwait(false);
             if (found.Metadata is null)
             {
                 await _remover.TryFinishLeftoverAsync(found.Folder, found.Parents, cancellationToken).ConfigureAwait(false);
@@ -99,7 +99,7 @@ namespace UvfLib.Master.Decorators
             CryptomatorStoredDirectory found;
             try
             {
-                found = await FindCryptomatorStoredDirectoryAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+                found = await FindStoredDirectoryAsync(virtualPath, cancellationToken).ConfigureAwait(false);
             }
             catch (DirectoryNotFoundException)
             {
@@ -116,31 +116,35 @@ namespace UvfLib.Master.Decorators
         /// For a file that is created or moved to a path: finishes the interrupted deletion of a directory of the same name,
         /// whose folder would be in the way. Costs one call to the storage if there is no folder.
         /// </summary>
+        /// <param name="virtualPath">The path of the file.</param>
+        /// <param name="stored">Where it is stored.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
         /// <exception cref="IOException">The storage failed.</exception>
-        private async Task ClearLeftoverForFileAsync(string virtualPath, CancellationToken cancellationToken)
+        private async Task ClearLeftoverForFileAsync(string virtualPath, string stored, CancellationToken cancellationToken)
         {
-            virtualPath = CryptomatorPath.Normalize(virtualPath);
-            string stored = await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false);
             if (await _underlyingStorage.DirectoryExistsAsync(stored, cancellationToken).ConfigureAwait(false))
             {
                 using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-                await ClearLeftoverAtAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+                await ClearLeftoverAtAsync(CryptomatorPath.Normalize(virtualPath), cancellationToken).ConfigureAwait(false);
             }
         }
 
         /// <inheritdoc/>
-        private protected override async Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
-        {
-            await ClearLeftoverForFileAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-            return await base.PrepareFileCreationAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-        }
+        private protected override Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
+            => ReserveNewFileAsync(
+                async () =>
+                {
+                    string stored = await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+                    await ClearLeftoverForFileAsync(virtualPath, stored, cancellationToken).ConfigureAwait(false);
+                    return stored;
+                },
+                cancellationToken);
 
         /// <summary>The folder of the entry at a path, the directory ID in its dir.c9r, and the content directories above.</summary>
         /// <exception cref="DirectoryNotFoundException">A directory on the way is missing.</exception>
-        private async Task<CryptomatorStoredDirectory> FindCryptomatorStoredDirectoryAsync(string directoryPath, CancellationToken cancellationToken)
+        private async Task<CryptomatorStoredDirectory> FindStoredDirectoryAsync(string directoryPath, CancellationToken cancellationToken)
         {
-            List<string> parents = await _cryptomatorTranslator.FindParentContentsAsync(directoryPath).ConfigureAwait(false);
-            string folder = (await _cryptomatorTranslator.TranslateToStoragePathAsync(directoryPath).ConfigureAwait(false)).StoragePath;
+            (string folder, List<string> parents) = await _cryptomatorTranslator.FindEntryAsync(directoryPath).ConfigureAwait(false);
             DirectoryMetadata? metadata = await _inspector.TryReadDirectoryIdAsync(
                 Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
             return new CryptomatorStoredDirectory(folder, metadata, parents);
