@@ -561,6 +561,11 @@ namespace UvfLib.Master.Decorators
                 throw new ArgumentException("Append and Truncate flags cannot be used together", nameof(flags));
             }
 
+            if (shouldTruncate && accessMode == OpenFlags.ReadOnly)
+            {
+                throw new ArgumentException("Truncate needs write access", nameof(flags));
+            }
+
             // Check file existence
             bool fileExists = await FileExistsOrThrowAsync(path, cancellationToken).ConfigureAwait(false);
 

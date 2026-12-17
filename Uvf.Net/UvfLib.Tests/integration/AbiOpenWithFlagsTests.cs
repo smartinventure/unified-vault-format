@@ -43,6 +43,19 @@ namespace UvfLib.Tests.integration
         public void OpenWithFlags_ReadWriteTruncate_WritesTheNewContent(TestVaultFormat format)
             => AssertWritten(format, TITAN_VAULT_O_RDWR | TITAN_VAULT_O_TRUNC, "new", "new");
 
+        [DataTestMethod]
+        [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
+        public void OpenWithFlags_ReadOnlyTruncate_IsInvalidAndKeepsTheFile(TestVaultFormat format)
+            => WithVault(format, vault =>
+            {
+                Assert.AreEqual(TITAN_VAULT_SUCCESS, AbiEntryCalls.WriteFile(vault, File, System.Text.Encoding.UTF8.GetBytes(Content)));
+
+                Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PARAMETER, AbiEntryCalls.OpenWithFlags(vault, File, TITAN_VAULT_O_RDONLY | TITAN_VAULT_O_TRUNC));
+
+                Assert.AreEqual(Content, AbiEntryCalls.Text(vault, File));
+                Assert.AreEqual(TITAN_VAULT_SUCCESS, AbiEntryCalls.DeleteFile(vault, File), "the file must not stay open");
+            });
+
         private void AssertEmptied(TestVaultFormat format, int flags)
             => WithVault(format, vault =>
             {

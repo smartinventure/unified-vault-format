@@ -388,8 +388,15 @@ namespace UvfLib.Master.Exports
         {
             try
             {
-                if (vaultHandle == IntPtr.Zero || filePathBytes == null || 
-                    filePathLength <= 0 || bufferSize == IntPtr.Zero)
+                if (bufferSize == IntPtr.Zero)
+                {
+                    return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
+                }
+
+                // Every failure but INSUFFICIENT_BUFFER leaves the size 0.
+                int availableSize = Marshal.ReadInt32(bufferSize);
+                Marshal.WriteInt32(bufferSize, 0);
+                if (vaultHandle == IntPtr.Zero || filePathBytes == null || filePathLength <= 0)
                 {
                     return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Invalid parameters");
                 }
@@ -406,7 +413,6 @@ namespace UvfLib.Master.Exports
                     return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode file path");
                 }
 
-                int availableSize = Marshal.ReadInt32(bufferSize);
                 if (!vault.FileExistsAsync(filePath).Result)
                 {
                     return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, $"File not found: {filePath}");
@@ -425,7 +431,6 @@ namespace UvfLib.Master.Exports
             }
             catch (Exception ex)
             {
-                // No rethrow from an inner catch: in a method called from native code that ends the process.
                 if (bufferSize != IntPtr.Zero)
                 {
                     Marshal.WriteInt32(bufferSize, 0);

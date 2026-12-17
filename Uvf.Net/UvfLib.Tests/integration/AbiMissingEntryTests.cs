@@ -39,6 +39,18 @@ namespace UvfLib.Tests.integration
 
         [DataTestMethod]
         [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
+        public void ReadFile_Missing_SetsTheSizeToZero(TestVaultFormat format)
+            => WithVault(format, vault =>
+                Assert.AreEqual((TITAN_VAULT_ERROR_VAULT_NOT_FOUND, 0), AbiEntryCalls.ReadFileOnce(vault, Missing, 123)));
+
+        [DataTestMethod]
+        [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
+        public void ReadFile_NoPath_SetsTheSizeToZero(TestVaultFormat format)
+            => WithVault(format, vault =>
+                Assert.AreEqual((TITAN_VAULT_ERROR_INVALID_PARAMETER, 0), AbiEntryCalls.ReadFileOnce(vault, null, 123)));
+
+        [DataTestMethod]
+        [DynamicData(nameof(Formats), typeof(AbiEntryVaultFolder))]
         public void ReadAllText_Missing_IsNotFound(TestVaultFormat format)
             => AssertNotFound(format, vault => AbiEntryCalls.ReadAllText(vault, Missing));
 
