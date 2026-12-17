@@ -114,6 +114,9 @@ Other ABI behavior:
 - `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
   and its folder, but left those of the directories below. Delete directories through the vault
   (`VaultManager.DeleteDirectoryAsync` or the decorator).
+- `CryptomatorPathTranslator.LoadDirectoryMetadataFromDirC9rAsync` reads a `dir.c9r` of at most 1000 bytes and
+  throws `DirectoryNotFoundException` for one that is missing, empty, larger or only white space. Before, it read any
+  size and threw `InvalidDataException` for an empty one.
 - `UvfLib.Vault.VaultHelpers.CryptomatorVault` is gone. Nothing used it, and it turned `\` into `/` in names, which
   Cryptomator keeps as they are. Open Cryptomator vaults through `VaultManager`.
 
@@ -165,7 +168,8 @@ Other ABI behavior:
   `GetFileInfoAsync` all use its `contents.c9r`, as Cryptomator does. Before, creating it through a handle stored a
   plain file `<hash>.c9s` that neither a listing nor Cryptomator showed, and opening an existing one through a handle
   failed ("Not a file"). Creating it through a handle now writes what a stream writes: the folder, `name.c9s`, then
-  `contents.c9r`. `IStreamStorage.OpenAsync` with `Create` keeps the content of such a file that somebody else created
+  `contents.c9r`. cryptofs writes `name.c9s` after it opened `contents.c9r`; writing it first leaves no `contents.c9r`
+  that no listing shows if the creation is interrupted. The bytes in the end are the same. `IStreamStorage.OpenAsync` with `Create` keeps the content of such a file that somebody else created
   meanwhile, as it does for short names; before, it truncated it.
 - Cryptomator: a listing reports the times of a file with a long name from its `contents.c9r`, as `GetFileInfoAsync`
   does and `SetTimesAsync` sets them, and as Cryptomator does for both. Before, it reported those of the `.c9s` folder,
@@ -175,7 +179,8 @@ Other ABI behavior:
   name was long. Before, a move to a long name stored a plain file `<hash>.c9s`, a move from a long to a short name a
   `.c9r` folder, and a move between long names kept the old `name.c9s`; each made the file invisible. A `name.c9s`
   whose size is not that of the name it must hold (an interrupted write) is written again when the file is created or
-  moved there. Moving a file onto a directory throws an `IOException`, and moving a file to its own name does nothing.
+  moved there. Moving a file onto a directory throws an `IOException`. Moving a file to its own name does nothing with
+  `overwrite: true`; with `overwrite: false` it throws an `IOException`, as the destination exists.
   Directories already moved correctly between short and long names.
 - Cryptomator: deleting a file with a long name works on storages that delete only empty folders (`MemoryStorage`,
   SFTP). Its `contents.c9r` goes first, which takes the file out of the vault, then its `.c9s` folder with everything
@@ -199,10 +204,12 @@ Other ABI behavior:
   while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle
   overwrote the new file on `MemoryStorage` and numbered-handle storages. A handle open on a file that is moved keeps
   working as before.
-- Cryptomator: one rule reads a `dir.c9r` everywhere (listing, exists checks, path resolution, deletion), that of
-  cryptofs: a `dir.c9r` that is empty, only white space or larger than 1000 bytes is damaged. Before, path resolution
-  read one of any size and the deletion one of up to 4096 bytes. As in Cryptomator, the listing leaves out a directory
-  that cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied. A
+- Cryptomator: one rule reads a `dir.c9r` everywhere (listing, exists checks, path resolution, deletion), with the size
+  limits of cryptofs: a `dir.c9r` that is empty or larger than 1000 bytes is damaged. Unlike cryptofs, which takes the
+  bytes as they are, white space around the ID is trimmed (as before), so a `dir.c9r` of only white space is damaged
+  too, and the ID is read as ASCII. Cryptomator writes a bare UUID, which both read alike. Before, path resolution read
+  one of any size and the deletion one of up to 4096 bytes. As in Cryptomator, the listing leaves out a directory that
+  cannot be entered (damaged `dir.c9r`, or missing content directory), which the exists check already denied. A
   storage error while a directory with a long name is looked at fails the listing, as for a short name, instead of
   hiding the directory.
 - Cryptomator: the content directory that an interrupted directory deletion left is deleted later only if its
