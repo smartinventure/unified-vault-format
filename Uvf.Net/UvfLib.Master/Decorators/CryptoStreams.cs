@@ -103,6 +103,12 @@ namespace UvfLib.Master.Decorators
             bool isNew = _file.Length == 0;
             if (isNew)
             {
+                if (_content.UnsavedOfOthers(View) != null)
+                {
+                    // A header of its own would make the content of the other handle unreadable.
+                    throw new IOException("The file is empty, as another handle could not save what it has written.");
+                }
+
                 _turns.Close(BlockRange.All, cancellationToken); // opening it can write the header
             }
 
@@ -138,6 +144,14 @@ namespace UvfLib.Master.Decorators
         /// <inheritdoc/>
         public void Save(CancellationToken cancellationToken)
         {
+            if (_isOvertaken)
+            {
+                // Another handle has written since, and all that this one had was saved before that. Its stream still has
+                // the old length, which must not become that of the file again.
+                _file.Flush();
+                return;
+            }
+
             ISharedFileWriter writer = Writer!;
             BlockRange range = writer.UnsavedBlocks;
             _turns.Close(range, cancellationToken);

@@ -37,12 +37,12 @@ namespace UvfLib.Tests.integration
         /// <summary>Returns the number of calls.</summary>
         public async Task<long> PlayAsync()
         {
-            await vault.Manager.WriteAllBytesAsync(path, new byte[CellsInFile * CellSize]);
+            OpenVaultFile? creator = await CreateFileAsync();
             using var writersAreDone = new CancellationTokenSource();
             Task[] readers = Enumerable.Range(0, Readers).Select(i => Task.Run(() => ReadAsync(i, writersAreDone.Token))).ToArray();
             try
             {
-                await Task.WhenAll(Enumerable.Range(0, Writers).Select(i => Task.Run(() => WriteAsync(i))));
+                await Task.WhenAll(Enumerable.Range(0, Writers).Select(i => Task.Run(() => WriteAsync(i, i == 0 ? creator : null))));
             }
             finally
             {
@@ -54,10 +54,31 @@ namespace UvfLib.Tests.integration
             return _calls;
         }
 
-        private async Task WriteAsync(int writer)
+        /// <summary>
+        /// In every second round, the handle that has created the file stays open and is used, too. It has written only the
+        /// first cell, so the others know a longer file.
+        /// </summary>
+        private async Task<OpenVaultFile?> CreateFileAsync()
+        {
+            byte[] content = new byte[CellsInFile * CellSize];
+            if (seed % 2 != 0)
+            {
+                await vault.Manager.WriteAllBytesAsync(path, content);
+                return null;
+            }
+
+            OpenVaultFile creator = await OpenVaultFile.OpenAsync(vault.Manager, path, asStream: false);
+            await creator.WriteAsync(0, content[..CellSize]);
+            OpenVaultFile other = await OpenVaultFile.OpenAsync(vault.Manager, path, asStream: false);
+            await other.WriteAsync(CellSize, content[CellSize..]);
+            await other.CloseAsync();
+            return creator;
+        }
+
+        private async Task WriteAsync(int writer, OpenVaultFile? creator)
         {
             var random = new Random((seed * 31) + writer);
-            OpenVaultFile file = await OpenAsync(random);
+            OpenVaultFile file = creator ?? await OpenAsync(random);
             for (int step = 0; step < Steps; step++)
             {
                 Interlocked.Increment(ref _calls);

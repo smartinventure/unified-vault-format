@@ -11,7 +11,7 @@ namespace UvfLib.Tests.integration
     /// <summary>
     /// The other kind of round of <see cref="SharedFileFuzzTests"/>: after each step, the file is compared with a model. A
     /// step is either one change of the length, name or handles, or several writes in parallel, to parts next to each other
-    /// that do not respect the blocks. Nothing has to be flushed for the comparison.
+    /// that do not respect the blocks. Nothing has to be flushed for the comparison. Every second round begins with a new file.
     /// </summary>
     internal sealed class SharedFileModelRound(SharedVault vault, string name, int seed)
     {
@@ -29,11 +29,24 @@ namespace UvfLib.Tests.integration
         /// <summary>Returns the number of calls.</summary>
         public async Task<long> PlayAsync()
         {
-            _content = NextData(_random.Next(MaxLength));
-            await vault.Manager.WriteAllBytesAsync(_path, _content);
+            bool isNewFile = seed % 2 == 0;
+            if (!isNewFile)
+            {
+                _content = NextData(_random.Next(MaxLength));
+                await vault.Manager.WriteAllBytesAsync(_path, _content);
+            }
+
             for (int i = 0; i < Handles; i++)
             {
                 _handles[i] = await OpenAsync(i);
+            }
+
+            if (isNewFile)
+            {
+                // Only a handle that writes an empty file from its start has a sequential stream.
+                _content = NextData(_random.Next(1, MaxPart));
+                await _handles[Handles - 1].WriteAsync(0, _content);
+                await CompareAsync("after the first write");
             }
 
             for (int step = 0; step < Steps; step++)
@@ -82,23 +95,26 @@ namespace UvfLib.Tests.integration
         private async Task<string> WriteInParallelAsync()
         {
             int start = _random.Next(_content.Length + 1);
-            var parts = Enumerable.Range(0, Handles).Select(_ => NextData(_random.Next(1, MaxPart))).ToArray();
+            int count = _random.Next(1, Handles + 1); // a handle that is left out falls behind the others
+            var parts = Enumerable.Range(0, count).Select(_ => NextData(_random.Next(1, MaxPart))).ToArray();
             int end = start + parts.Sum(part => part.Length);
             if (end > _content.Length)
             {
                 Array.Resize(ref _content, end);
             }
 
-            var writes = new Task[Handles];
-            for (int i = 0, position = start; i < Handles; position += parts[i++].Length)
+            OpenVaultFile[] writers = [.. _handles];
+            _random.Shuffle(writers);
+            var writes = new Task[count];
+            for (int i = 0, position = start; i < count; position += parts[i++].Length)
             {
                 parts[i].CopyTo(_content, position);
-                (OpenVaultFile handle, long offset, byte[] part) = (_handles[i], position, parts[i]);
+                (OpenVaultFile handle, long offset, byte[] part) = (writers[i], position, parts[i]);
                 writes[i] = Task.Run(() => handle.WriteAsync(offset, part));
             }
 
             await Task.WhenAll(writes);
-            _calls += Handles;
+            _calls += count;
             return $"write {start}..{end}";
         }
 
