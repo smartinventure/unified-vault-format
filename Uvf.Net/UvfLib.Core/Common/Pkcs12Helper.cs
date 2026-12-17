@@ -47,8 +47,12 @@ namespace UvfLib.Core.Common
                     DateTimeOffset.Now.AddDays(-1),
                     DateTimeOffset.Now.AddDays(X509_VALID_DAYS));
 
-                // Assign a friendly name
-                cert.FriendlyName = KEYSTORE_ALIAS_CERT;
+                // Assign a friendly name. Only Windows supports it: on Unix the setter throws PlatformNotSupportedException,
+                // and the name is a label that nothing reads back.
+                if (OperatingSystem.IsWindows())
+                {
+                    cert.FriendlyName = KEYSTORE_ALIAS_CERT;
+                }
 
                 // Create a collection and add the certificate
                 var collection = new X509Certificate2Collection();

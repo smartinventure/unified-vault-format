@@ -58,7 +58,9 @@ Changed signatures:
   `titan_vault_free_buffer`).
 - `titan_vault_rotate_keys`: the `vault_format` parameter is gone; it rotates the seed of a UVF vault.
 - `titan_vault_get_vault_users`: seed pins in, and an optional second array with the public key fingerprint of each
-  user (NULL for the admin and password users).
+  user (NULL for the admin and password users). `*max_users` is in/out: it gets the number of users, and a NULL or too
+  small array gives `INSUFFICIENT_BUFFER` (`-6`) with nothing allocated. Before, the list was cut to the capacity
+  without telling the caller.
 
 New functions:
 
@@ -79,7 +81,8 @@ RECOVERY_KEY_OUTDATED, `-12` DIRECTORY_NOT_EMPTY, `-13` INVALID_RECOVERY_KEY. A 
 Other ABI behavior:
 
 - The last error message and code are per thread. Read them on the thread that made the failing call.
-- `titan_vault_free_string` overwrites the string before freeing it.
+- `titan_vault_free_string` overwrites the string before freeing it. Returned strings are encoded straight into
+  native memory, so no managed copy of a returned recovery key stays behind.
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
   (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
 
@@ -95,7 +98,8 @@ Other ABI behavior:
 - `GetVaultUsersAsync` returns `VaultRecipient` with a public key fingerprint; `VaultRecipient.FingerprintOf` computes a
   user's own.
 - `DeleteEmptyDirectoryAsync` throws `DirectoryNotEmptyException` if the directory has any content, including entries
-  that listings hide (name sidecars, conflict copies, rejected names). The check and the deletion cannot race with a
+  that listings hide (name-shortening sidecars with or without their file, conflict copies of them, rejected names,
+  folders): in a UVF vault only `dir.uvf` and its temporary files may be left, in Cryptomator only `dirid.c9r`. The check and the deletion cannot race with a
   file being created in the directory through the same vault. UVF and Cryptomator.
 - New exceptions: `VaultFileRolledBackException`, `VaultFileChangedException`, `VaultFileMissingException`,
   `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
@@ -107,3 +111,11 @@ Other ABI behavior:
 - Cryptomator: overwriting an existing file with a long name (stored in a `.c9s` folder) now truncates it first. Before,
   blocks of the old, longer content stayed behind the new content. New files are written byte for byte as before.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
+- PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
+  (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
+
+### Build
+
+- A Release build of `UvfLib.Master` without `-r` targets the machine that builds it instead of always `win-x64`, so
+  `dotnet test -c Release` works on Linux x64/arm64 and Windows. A publish with `-r` is unchanged.
+- CI (`.github/workflows/tests.yml`) runs the tests on Linux and Windows.

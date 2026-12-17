@@ -227,7 +227,7 @@ namespace UvfLib.Core.Common
 
                 // Verify it's a P-384 key
                 ECParameters parameters = ecdsa.ExportParameters(false);
-                if (parameters.Curve.Oid.FriendlyName != "nistP384")
+                if (!IsP384(parameters.Curve))
                     throw new Pkcs12Exception("Certificate does not contain a P-384 key");
 
                 // Create the key pair
@@ -241,6 +241,23 @@ namespace UvfLib.Core.Common
             {
                 throw new Pkcs12Exception("Failed to load key pair", ex);
             }
+        }
+
+        /// <summary>The OID of the P-384 curve (secp384r1), the same on every platform.</summary>
+        private const string P384CurveOid = "1.3.132.0.34";
+
+        /// <summary>
+        /// Whether the curve is P-384. The OID value decides; the friendly name differs by platform ("nistP384" on
+        /// Windows, "secp384r1" with OpenSSL, "ECDSA_P384" from CNG) and is only the fallback when there is no value.
+        /// </summary>
+        private static bool IsP384(ECCurve curve)
+        {
+            if (!curve.IsNamed || curve.Oid is null)
+                return false;
+
+            return curve.Oid.Value is { } value
+                ? value == P384CurveOid
+                : curve.Oid.FriendlyName is "nistP384" or "secp384r1" or "ECDSA_P384";
         }
 
         /// <summary>
