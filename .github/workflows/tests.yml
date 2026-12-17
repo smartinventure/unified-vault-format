@@ -2,10 +2,8 @@ name: Tests
 
 # Runs the managed test suite on Linux and Windows for every push and pull request.
 #
-# Known failures on Linux (2026-12-17): four PKCS#12 tests (Pkcs12HelperTest.TestExport, TestImportWithInvalidPassphrase,
-# TestImportWithValidPassphrase; P384KeyPairTest.TestLoadWithValidPassphrase). They are bugs in the library, not
-# platform limits: Pkcs12Helper sets X509Certificate2.FriendlyName, which throws on Unix, and P384KeyPair.Load
-# recognizes P-384 by the curve's friendly name, which OpenSSL reports differently. They stay visible here until fixed.
+# In Release, UvfLib.Master builds for the RuntimeIdentifier of the machine that builds it (win-x64 on windows-latest,
+# linux-x64 on ubuntu-latest, linux-arm64 on an arm64 machine) unless -r is given, so the same command runs everywhere.
 
 on:
   push:

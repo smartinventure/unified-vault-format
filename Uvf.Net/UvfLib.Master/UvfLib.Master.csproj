@@ -30,7 +30,9 @@
     <IsAotCompatible>true</IsAotCompatible>
     <NativeLib>Shared</NativeLib>
     <SelfContained>true</SelfContained>
-    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <!-- Without -r, build for the machine that builds (win-x64, linux-x64, linux-arm64, osx-arm64, ...),
+         so "dotnet test -c Release" works on every OS. A publish for another platform passes -r. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
     <Optimize>true</Optimize>
     <DebugType>embedded</DebugType>
     <TrimMode>full</TrimMode>
@@ -91,7 +93,7 @@
       <AotOutput>$(OutputPath)publish\</AotOutput>
     </PropertyGroup>
     
-    <Exec Command="dotnet publish $(MSBuildProjectFile) -c $(Configuration) -r win-x64 --self-contained true -p:PublishAot=true -o $(AotOutput)" 
+    <Exec Command="dotnet publish $(MSBuildProjectFile) -c $(Configuration) -r $(RuntimeIdentifier) --self-contained true -p:PublishAot=true -o $(AotOutput)" 
           ContinueOnError="false" />
     
     <Message Text="✅ Auto-AOT compilation completed" Importance="high" />
