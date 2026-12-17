@@ -5,11 +5,55 @@ namespace UvfLib.Master.Decorators
 {
     /// <summary>
     /// Opens, moves and deletes the encrypted files in the storage below a vault, and keeps track of those that are
-    /// open meanwhile.
+    /// open meanwhile. The caller reserves the files first.
     /// </summary>
-    internal sealed class UnderlyingFiles(IStorage storage)
+    internal sealed class UnderlyingFiles
     {
-        private readonly OpenFileRegistry _openFiles = new();
+        private readonly IStorage _storage;
+        private readonly OpenFileRegistry _openFiles;
+        private readonly FailedMoveFollower _failedMoves;
+
+        public UnderlyingFiles(IStorage storage)
+        {
+            _storage = storage;
+            Guard = new StorageCallGuard();
+            _openFiles = new OpenFileRegistry(Guard);
+            _failedMoves = new FailedMoveFollower(storage, _openFiles);
+        }
+
+        /// <summary>For all locks of the vault.</summary>
+        public StorageCallGuard Guard { get; }
+
+        /// <summary>
+        /// Waits until nobody opens, writes, moves or deletes these files, and keeps it so. A path whose file is moved away
+        /// meanwhile is looked at again. Comes before the <see cref="ChangeLock"/>.
+        /// </summary>
+        public async Task<FileReservation> ReserveAsync(IReadOnlyCollection<string> paths, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                Dictionary<string, OpenFileReference> files = Acquire(paths);
+                await EnterAllAsync(files.Values, cancellationToken).ConfigureAwait(false);
+                if (CompleteReservation(files) is FileReservation reservation)
+                {
+                    return reservation;
+                }
+            }
+        }
+
+        /// <summary>Like <see cref="ReserveAsync"/>, but returns null instead of waiting.</summary>
+        public FileReservation? TryReserve(IReadOnlyCollection<string> paths)
+        {
+            Dictionary<string, OpenFileReference> files = Acquire(paths);
+            List<OpenFileReference> entered = files.Values.TakeWhile(file => file.File.Turns.TryEnter()).ToList();
+            if (entered.Count == files.Count)
+            {
+                return CompleteReservation(files);
+            }
+
+            Release(entered, files.Values);
+            return null;
+        }
 
         /// <summary>
         /// Opens a file and gives the crypto streams a <see cref="Stream"/> over its handle.
@@ -17,161 +61,190 @@ namespace UvfLib.Master.Decorators
         /// contexts. The handle of any other storage is just a number and must never be turned back into an object,
         /// so those files are reached through the storage's own handle operations.
         /// </summary>
-        public async Task<OpenedFile> OpenAsync(string path, OpenFlags flags, StorageHandleOwnership ownership, CancellationToken cancellationToken)
+        /// <param name="path">The file in the storage.</param>
+        /// <param name="flags">How to open it.</param>
+        /// <param name="file">The reserved file, which the handle joins.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        public async Task<OpenedFile> OpenAsync(string path, OpenFlags flags, OpenFileState file, CancellationToken cancellationToken)
         {
-            IntPtr handle = await storage.OpenAsync(path, flags, cancellationToken).ConfigureAwait(false);
+            bool isTruncated = (flags & OpenFlags.Truncate) != 0;
+            bool isSaved = !isTruncated || await PrepareTruncationAsync(file, cancellationToken).ConfigureAwait(false);
+            IntPtr handle;
             try
             {
-                Stream stream = storage is LocalStorage or MemoryStorage
-                    ? FileHandle.FromContext(handle)?.Stream
-                        ?? throw new InvalidOperationException("Could not retrieve stream from underlying storage handle")
-                    : new StorageHandleStream(
-                        new UnderlyingFile(storage, path, handle),
-                        await JoinOpenFileAsync(path, flags, cancellationToken).ConfigureAwait(false),
-                        ownership);
-                return new OpenedFile(handle, stream);
+                using IDisposable call = Guard.Begin();
+                handle = await _storage.OpenAsync(path, flags, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (isTruncated && isSaved)
+            {
+                file.Content.Replace(); // the file may be truncated all the same
+                throw;
+            }
+
+            OpenFileReference reference = Join(path, flags, file);
+            try
+            {
+                if (isTruncated)
+                {
+                    file.Content.Replace();
+                }
+
+                return new OpenedFile(
+                    new UnderlyingFile(_storage, path, handle),
+                    await GetStreamAsync(new UnderlyingFile(_storage, path, handle), reference, isTruncated, cancellationToken).ConfigureAwait(false),
+                    reference);
             }
             catch
             {
-                await storage.CloseAsync(path, handle, CancellationToken.None).ConfigureAwait(false);
+                reference.Dispose();
+                await _storage.CloseAsync(path, handle, CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
         }
 
         public async Task MoveAsync(string source, string destination, bool overwrite, CancellationToken cancellationToken)
         {
+            // What a handle holds is written before, as some storages copy the content.
+            await SaveAsync(_openFiles.FilesAtOrBelow(source), cancellationToken).ConfigureAwait(false);
+            ReplacedFile? replaced = overwrite ? await _failedMoves.LookAtAsync(source, destination).ConfigureAwait(false) : null;
             try
             {
-                await storage.MoveAsync(source, destination, overwrite, cancellationToken).ConfigureAwait(false);
+                using IDisposable call = Guard.Begin();
+                await _storage.MoveAsync(source, destination, overwrite, cancellationToken).ConfigureAwait(false);
             }
             catch
             {
-                await FollowFailedMoveAsync(source, destination, overwrite).ConfigureAwait(false);
+                await _failedMoves.FollowAsync(source, destination, replaced).ConfigureAwait(false);
                 throw;
             }
 
             _openFiles.Move(source, destination);
         }
 
-        public async Task DeleteAsync(string path, CancellationToken cancellationToken)
+        public Task DeleteAsync(string path, CancellationToken cancellationToken)
+            => DeleteAsync(path, () => _storage.DeleteAsync(path, cancellationToken));
+
+        public Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken)
+            => DeleteAsync(path, () => _storage.DeleteDirectoryAsync(path, cancellationToken));
+
+        private async Task DeleteAsync(string path, Func<Task> delete)
         {
             try
             {
-                await storage.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+                using IDisposable call = Guard.Begin();
+                await delete().ConfigureAwait(false);
             }
             catch
             {
-                await DetachMissingAsync(path).ConfigureAwait(false);
+                await _failedMoves.DetachMissingAsync(path).ConfigureAwait(false);
                 throw;
             }
 
             _openFiles.Detach(path);
         }
 
-        public async Task DeleteDirectoryAsync(string path, CancellationToken cancellationToken)
+        private static async Task EnterAllAsync(IReadOnlyCollection<OpenFileReference> files, CancellationToken cancellationToken)
         {
+            var entered = new List<OpenFileReference>(files.Count);
             try
             {
-                await storage.DeleteDirectoryAsync(path, cancellationToken).ConfigureAwait(false);
+                foreach (OpenFileReference file in files.OrderBy(file => file.File.Id))
+                {
+                    await file.File.Turns.EnterAsync(CallMode.Async(cancellationToken)).ConfigureAwait(false);
+                    entered.Add(file);
+                }
             }
             catch
             {
-                await DetachMissingAsync(path).ConfigureAwait(false);
+                Release(entered, files);
                 throw;
             }
+        }
 
-            _openFiles.Detach(path);
+        private static void Release(List<OpenFileReference> entered, IEnumerable<OpenFileReference> files)
+        {
+            entered.ForEach(file => file.File.Turns.Exit());
+            foreach (OpenFileReference file in files)
+            {
+                file.Dispose();
+            }
+        }
+
+        private Dictionary<string, OpenFileReference> Acquire(IReadOnlyCollection<string> paths) =>
+            paths.Select(OpenFileRegistry.KeyOf).Distinct(StringComparer.Ordinal)
+                .ToDictionary(path => path, path => _openFiles.Acquire(path, isWriter: false), StringComparer.Ordinal);
+
+        /// <summary>Returns null if one of the files has been moved or deleted while its turn was waited for.</summary>
+        private FileReservation? CompleteReservation(Dictionary<string, OpenFileReference> files)
+        {
+            var reservation = new FileReservation(files);
+            if (files.All(file => _openFiles.IsAt(file.Value, file.Key)))
+            {
+                return reservation;
+            }
+
+            reservation.Dispose();
+            return null;
         }
 
         /// <summary>
-        /// A move that failed may still have moved the file, or only deleted the one it was to replace. Where that stays
-        /// unclear, the open file is detached: its handles keep its length, but never share it with another file.
+        /// Lets no reader into the file. Saves what its handles have, in case the file cannot be opened; returns whether
+        /// that worked.
         /// </summary>
-        private async Task FollowFailedMoveAsync(string source, string destination, bool overwrite)
+        private static async Task<bool> PrepareTruncationAsync(OpenFileState file, CancellationToken cancellationToken)
         {
-            IReadOnlyList<string> sources = _openFiles.PathsAtOrBelow(source);
-            foreach (string path in _openFiles.PathsAtOrBelow(destination).Except(sources))
-            {
-                // With overwrite, a file that is there can be the old one or a copy of the source.
-                if (overwrite || await ExistsAsync(path).ConfigureAwait(false) != true)
-                {
-                    _openFiles.Detach(path);
-                }
-            }
-
-            foreach (string path in sources)
-            {
-                bool? isStillThere = await ExistsAsync(path).ConfigureAwait(false);
-                if (isStillThere == true)
-                {
-                    continue;
-                }
-
-                string newPath = destination + path[source.Length..];
-                if (isStillThere == false && await ExistsAsync(newPath).ConfigureAwait(false) == true)
-                {
-                    _openFiles.Move(path, newPath);
-                }
-                else
-                {
-                    _openFiles.Detach(path);
-                }
-            }
+            bool isSaved = await SaveAsync([file], cancellationToken).ConfigureAwait(false);
+            await CallMode.Async(cancellationToken).RunAsync(
+                () => file.Turns.Close(Vault.VaultHelpers.BlockRange.All, cancellationToken)).ConfigureAwait(false);
+            return isSaved;
         }
 
-        /// <summary>A delete that failed may still have deleted the file, or some files of a folder.</summary>
-        private async Task DetachMissingAsync(string path)
+        /// <summary>An error is not thrown: the handle that has the content reports it when it is flushed or closed.</summary>
+        private static async Task<bool> SaveAsync(IReadOnlyList<OpenFileState> files, CancellationToken cancellationToken)
         {
-            foreach (string openPath in _openFiles.PathsAtOrBelow(path))
+            bool areSaved = true;
+            foreach (IUnsavedContent content in files.Select(file => file.Content.UnsavedOfOthers(null)).OfType<IUnsavedContent>())
             {
-                if (await ExistsAsync(openPath).ConfigureAwait(false) != true)
+                try
                 {
-                    _openFiles.Detach(openPath);
+                    await CallMode.Async(cancellationToken).RunAsync(() => content.Save(cancellationToken)).ConfigureAwait(false);
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    areSaved = false;
                 }
             }
+
+            return areSaved;
         }
 
-        /// <summary>
-        /// Whether there is a file, or null if the storage does not tell. Runs while another error is reported, so it
-        /// throws nothing and ignores that the caller may have cancelled.
-        /// </summary>
-        private async Task<bool?> ExistsAsync(string path)
-        {
-            try
-            {
-                return await storage.FileExistsAsync(path, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// The length is found out now, not when it is needed first: by then the file may have been moved or deleted.
-        /// </summary>
-        private async Task<OpenFileReference> JoinOpenFileAsync(string path, OpenFlags flags, CancellationToken cancellationToken)
+        /// <summary>In a <see cref="MemoryStorage"/>, every handle works on a copy of its own.</summary>
+        private OpenFileReference Join(string path, OpenFlags flags, OpenFileState file)
         {
             bool isWriter = (flags & OpenFlags.AccessMode) != OpenFlags.ReadOnly;
-            OpenFileReference reference = _openFiles.Acquire(path, isWriter);
-            try
-            {
-                if (isWriter && (flags & OpenFlags.Truncate) != 0)
-                {
-                    reference.File.SetLength(0);
-                }
-                else
-                {
-                    await reference.LookUpLengthAsync(storage, cancellationToken).ConfigureAwait(false);
-                }
+            return _storage is MemoryStorage ? _openFiles.AcquireAlone(path, isWriter) : _openFiles.Join(file, isWriter);
+        }
 
-                return reference;
-            }
-            catch
+        private async Task<Stream> GetStreamAsync(
+            UnderlyingFile file, OpenFileReference reference, bool isTruncated, CancellationToken cancellationToken)
+        {
+            if (_storage is LocalStorage or MemoryStorage)
             {
-                reference.Dispose();
-                throw;
+                return FileHandle.FromContext(file.Handle)?.Stream
+                    ?? throw new InvalidOperationException("Could not retrieve stream from underlying storage handle");
             }
+
+            // The length is found out now, not when it is needed first: by then the file may have been moved or deleted.
+            if (isTruncated && reference.IsWriter)
+            {
+                reference.File.SetLength(0);
+            }
+            else
+            {
+                await reference.LookUpLengthAsync(_storage, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new StorageHandleStream(file, reference, Guard);
         }
     }
 }

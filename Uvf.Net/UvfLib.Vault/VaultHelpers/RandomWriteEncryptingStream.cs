@@ -13,7 +13,7 @@ namespace UvfLib.Vault.VaultHelpers
     /// was checked before, and whatever makes the file longer or shorter also moves its EOF block.
     /// A stream that changed nothing writes nothing.
     /// </summary>
-    internal class RandomWriteEncryptingStream : Stream
+    internal class RandomWriteEncryptingStream : Stream, ISharedFileWriter
     {
         private readonly ChunkManager _chunkManager;
         private readonly Stream _underlyingStream;
@@ -32,6 +32,11 @@ namespace UvfLib.Vault.VaultHelpers
         private long _writtenLength = 0;
         private bool _disposed = false;
         private bool _headerWritten = false;
+        private bool _ownsExtension = false; // this stream writes the zeros of an extension when it is disposed
+        private bool _isAbandoned = false;
+
+        private long _storedLength;
+        private int _storedLengthIsFrom; // the number of file changes at which it was right
 
         /// <param name="underlyingStream">The encrypted file.</param>
         /// <param name="cryptor">The vault's cryptor.</param>
@@ -85,6 +90,81 @@ namespace UvfLib.Vault.VaultHelpers
             }
 
             _writtenLength = _virtualLength;
+            _storedLength = _virtualLength;
+        }
+
+        /// <inheritdoc/>
+        public BlockRange UnsavedBlocks
+        {
+            get
+            {
+                if (!_headerWritten) return BlockRange.All;
+
+                BlockRange unsaved = _chunkManager.UnsavedBlocks;
+                return unsaved.IsEmpty || _writtenLength <= StoredLength ? unsaved : BlockRange.From(unsaved.First);
+            }
+        }
+
+        /// <inheritdoc/>
+        public long StoredLength
+        {
+            get
+            {
+                if (_storedLengthIsFrom != _chunkManager.FileChanges)
+                {
+                    _storedLength = _layout.CleartextLengthForListing(_underlyingStream.Length);
+                    _storedLengthIsFrom = _chunkManager.FileChanges;
+                }
+
+                return _storedLength;
+            }
+        }
+
+        /// <inheritdoc/>
+        public bool IsExtended => _writtenLength < _virtualLength;
+
+        /// <inheritdoc/>
+        public bool OwnsExtension => _ownsExtension && IsExtended;
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByWrite(long position, long count)
+        {
+            long start = Math.Min(position, _writtenLength); // a gap is filled first
+            BlockRange written = BlockRange.OfBytes(start, position + count - start, _layout.CleartextSize);
+            bool isAppend = position + count > _writtenLength;
+            return UnsavedBlocks.Hull(isAppend ? BlockRange.From(written.First) : written);
+        }
+
+        /// <summary>The blocks that <see cref="SetLength"/> may change.</summary>
+        public BlockRange BlocksTouchedBySetLength(long length) =>
+            UnsavedBlocks.Hull(BlockRange.From(Math.Min(length, _writtenLength) / _layout.CleartextSize));
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByClosing => OwnsExtension ? BlocksTouchedBySetLength(_writtenLength) : UnsavedBlocks;
+
+        /// <summary>
+        /// Takes over what other handles did. Only for a stream without unsaved blocks: they are saved before another
+        /// handle changes the file.
+        /// </summary>
+        /// <param name="length">The length now.</param>
+        /// <param name="changed">Where they may have written.</param>
+        /// <param name="ownsExtension">Whether it is still this stream that extended the file.</param>
+        public void Refresh(ContentLength length, BlockRange changed, bool ownsExtension)
+        {
+            CheckDisposed();
+            _chunkManager.DropUnchanged(changed);
+            _writtenLength = length.Stored;
+            _storedLength = length.Stored;
+            _storedLengthIsFrom = _chunkManager.FileChanges;
+            _virtualLength = length.Visible;
+            _ownsExtension = ownsExtension;
+        }
+
+        /// <inheritdoc/>
+        public void Abandon()
+        {
+            _isAbandoned = true;
+            Dispose();
         }
 
         private void EnsureHeaderWritten()
@@ -311,14 +391,20 @@ namespace UvfLib.Vault.VaultHelpers
                     try
                     {
                         // An extension nothing was written into still has to exist on disk.
-                        if (_writtenLength < _virtualLength)
+                        if (OwnsExtension && !_isAbandoned)
                         {
                             EnsureHeaderWritten();
                             WriteZerosUpTo(_virtualLength);
                         }
 
-                        // Flush any remaining data
-                        Flush();
+                        if (_isAbandoned)
+                        {
+                            _chunkManager.DropAll();
+                        }
+                        else
+                        {
+                            Flush(); // any remaining data
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -390,6 +476,7 @@ namespace UvfLib.Vault.VaultHelpers
             }
 
             _virtualLength = value;
+            _ownsExtension = value > _writtenLength;
             if (isCut && _layout.HasEofBlock)
             {
                 _underlyingStream.Flush(); // a small EOF block must not wait in the stream's own buffer

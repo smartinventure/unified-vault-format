@@ -79,6 +79,12 @@ public sealed class NameShortening
     /// <summary>Whether a stored name is that of a sidecar, or of a copy of one that a sync service made.</summary>
     public static bool IsSidecar(string storedName) => TryParse(storedName, OriginalMarker, out _, out _);
 
+    /// <summary>The stored name of the node that a sidecar belongs to; null if it is a copy or no sidecar.</summary>
+    public static string? NodeOfSidecar(string storedName) =>
+        TryParse(storedName, OriginalMarker, out string? hash, out string? suffix) && suffix.Length == 0
+            ? hash + ShortenedMarker + Extension
+            : null;
+
     /// <summary>Recognizes the stored name of a node with a long name.</summary>
     /// <param name="storedName">A name found in the storage.</param>
     /// <param name="hash">The name hash.</param>

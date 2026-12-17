@@ -38,7 +38,8 @@ namespace UvfLib.Vault.VaultHelpers
         private long _currentChunkNumber = 0;
         private bool _isDisposed = false;
         private long _virtualPosition = 0;  // Track position in decrypted stream
-        private readonly long _virtualLength;  // Total decrypted length
+        private long _storedLength;  // Decrypted length of the stored blocks
+        private long _virtualLength;  // Total decrypted length; zeros follow the stored blocks
 
         public DecryptingStream(Cryptor cryptor, Stream inputStream, bool leaveOpen, FileChangeTiming? timing = null)
         {
@@ -60,18 +61,40 @@ namespace UvfLib.Vault.VaultHelpers
 
             if (isUvf)
             {
-                (_fileHeader, _virtualLength) = UvfFileOpener.Open(cryptor, _inputStream, _timing, _plaintextChunkBuffer);
-                _currentChunkNumber = GetChunkNumber(_virtualLength); // the last chunk is in the buffer now
-                _plaintextBufferLength = GetOffsetInChunk(_virtualLength);
+                (_fileHeader, _storedLength) = UvfFileOpener.Open(cryptor, _inputStream, _timing, _plaintextChunkBuffer);
+                _currentChunkNumber = GetChunkNumber(_storedLength); // the last chunk is in the buffer now
+                _plaintextBufferLength = GetOffsetInChunk(_storedLength);
             }
             else
             {
                 _fileHeader = ReadCryptomatorHeader(cryptor, _inputStream);
-                _virtualLength = _layout.CleartextLengthForListing(_inputStream.Length);
+                _storedLength = _layout.CleartextLengthForListing(_inputStream.Length);
             }
 
+            _virtualLength = _storedLength;
             _cipher = ChunkCipher.For(_fileHeader);
             _cipherPool = new ChunkCipherPool(_fileHeader);
+        }
+
+        /// <summary>The cleartext length of the stored blocks.</summary>
+        public long StoredLength => _storedLength;
+
+        /// <summary>Whether these blocks can be read without the encrypted file: it is one block, and it is in the buffer.</summary>
+        public bool Holds(BlockRange range) =>
+            _plaintextBufferLength > 0 && range.First == _currentChunkNumber && range.End == range.First + 1;
+
+        /// <summary>Takes over what other handles of the file did.</summary>
+        /// <param name="length">The length now.</param>
+        /// <param name="changed">Where they may have written.</param>
+        public void Refresh(ContentLength length, BlockRange changed)
+        {
+            CheckDisposed();
+            _storedLength = length.Stored;
+            _virtualLength = length.Visible;
+            if (changed.Contains(_currentChunkNumber))
+            {
+                _plaintextBufferLength = 0;
+            }
         }
 
         private static FileHeader ReadCryptomatorHeader(Cryptor cryptor, Stream input)
@@ -107,10 +130,21 @@ namespace UvfLib.Vault.VaultHelpers
                 Span<byte> rest = destination.Slice(total, count - total);
                 int n = ReadWholeChunks(rest);
                 if (n == 0) n = ReadFromChunkBuffer(rest);
+                if (n == 0) n = ReadZeros(rest);
                 if (n == 0) break; // end of the ciphertext
                 total += n;
             }
             return total;
+        }
+
+        /// <summary>Behind the stored blocks, a file that a handle has extended reads as zeros.</summary>
+        private int ReadZeros(Span<byte> destination)
+        {
+            if (_virtualPosition < _storedLength) return 0;
+
+            destination.Clear();
+            _virtualPosition += destination.Length;
+            return destination.Length;
         }
 
         /// <summary>
@@ -123,7 +157,7 @@ namespace UvfLib.Vault.VaultHelpers
             if (GetOffsetInChunk(_virtualPosition) != 0 || !_inputStream.CanSeek) return 0;
 
             long first = GetChunkNumber(_virtualPosition);
-            long fullChunksInFile = _virtualLength / _plaintextChunkSize;
+            long fullChunksInFile = _storedLength / _plaintextChunkSize;
             int chunks = (int)Math.Min(Math.Min(destination.Length / _plaintextChunkSize, fullChunksInFile - first), MAX_BULK_CHUNKS);
             if (chunks < 2) return 0;
 
@@ -199,11 +233,13 @@ namespace UvfLib.Vault.VaultHelpers
         /// <summary>The buffered path: copy from the current chunk, decrypting it first if needed.</summary>
         private int ReadFromChunkBuffer(Span<byte> destination)
         {
+            if (_virtualPosition >= _storedLength) return 0;
+
             long requiredChunk = GetChunkNumber(_virtualPosition);
             if (requiredChunk != _currentChunkNumber || _plaintextBufferLength == 0)
             {
                 bool isLoaded = LoadChunk(requiredChunk);
-                if (_layout.HasEofBlock && _plaintextBufferLength < Math.Min(_plaintextChunkSize, _virtualLength - GetChunkStart(requiredChunk)))
+                if (_layout.HasEofBlock && _plaintextBufferLength < Math.Min(_plaintextChunkSize, _storedLength - GetChunkStart(requiredChunk)))
                 {
                     throw new InvalidCiphertextException($"Ciphertext ended inside chunk {requiredChunk}. The file was cut after it was opened.");
                 }
@@ -226,7 +262,7 @@ namespace UvfLib.Vault.VaultHelpers
         /// </summary>
         private bool LoadChunk(long chunkNumber)
         {
-            if (!_layout.HasEofBlock || chunkNumber != GetChunkNumber(_virtualLength))
+            if (!_layout.HasEofBlock || chunkNumber != GetChunkNumber(_storedLength))
             {
                 return TryLoadChunk(chunkNumber);
             }

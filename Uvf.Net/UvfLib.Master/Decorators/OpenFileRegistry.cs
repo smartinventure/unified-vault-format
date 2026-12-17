@@ -1,7 +1,7 @@
 namespace UvfLib.Master.Decorators
 {
     /// <summary>The files one vault instance has open, by their current path in the storage below the vault.</summary>
-    internal sealed class OpenFileRegistry
+    internal sealed class OpenFileRegistry(StorageCallGuard guard)
     {
         private readonly object _lock = new();
         private readonly Dictionary<string, OpenFileState> _files = new(StringComparer.Ordinal);
@@ -14,12 +14,33 @@ namespace UvfLib.Master.Decorators
                 string key = KeyOf(path);
                 if (!_files.TryGetValue(key, out OpenFileState? file))
                 {
-                    file = new OpenFileState(path);
+                    file = new OpenFileState(path, guard);
                     _files.Add(key, file);
                 }
 
                 file.AddHandle(isWriter);
                 return new OpenFileReference(this, file, isWriter);
+            }
+        }
+
+        /// <summary>
+        /// For a storage that gives every handle a content of its own. Such a handle shares nothing, and what the others
+        /// do is not its concern.
+        /// </summary>
+        public OpenFileReference AcquireAlone(string path, bool isWriter)
+        {
+            var file = new OpenFileState(path, guard);
+            file.Detach();
+            file.AddHandle(isWriter);
+            return new OpenFileReference(this, file, isWriter);
+        }
+
+        /// <summary>Whether the reference is still the one for the file at this path.</summary>
+        public bool IsAt(OpenFileReference reference, string path)
+        {
+            lock (_lock)
+            {
+                return _files.TryGetValue(KeyOf(path), out OpenFileState? file) && file == reference.File;
             }
         }
 
@@ -61,6 +82,25 @@ namespace UvfLib.Master.Decorators
             }
         }
 
+        /// <summary>Adds a handle to a file that somebody has reserved. It may have been deleted meanwhile.</summary>
+        public OpenFileReference Join(OpenFileState file, bool isWriter)
+        {
+            lock (_lock)
+            {
+                file.AddHandle(isWriter);
+                return new OpenFileReference(this, file, isWriter);
+            }
+        }
+
+        /// <summary>The open or reserved files at <paramref name="path"/> or, if it is a folder, in it.</summary>
+        public IReadOnlyList<OpenFileState> FilesAtOrBelow(string path)
+        {
+            lock (_lock)
+            {
+                return KeysAtOrBelow(KeyOf(path)).ConvertAll(key => _files[key]);
+            }
+        }
+
         /// <summary>The paths of the open files at <paramref name="path"/> or, if it is a folder, in it.</summary>
         public IReadOnlyList<string> PathsAtOrBelow(string path)
         {
@@ -86,6 +126,6 @@ namespace UvfLib.Master.Decorators
         private List<string> KeysAtOrBelow(string key) =>
             _files.Keys.Where(k => k == key || k.StartsWith(key + "/", StringComparison.Ordinal)).ToList();
 
-        private static string KeyOf(string path) => path.Replace('\\', '/');
+        public static string KeyOf(string path) => path.Replace('\\', '/');
     }
 }

@@ -28,6 +28,24 @@ namespace UvfLib.Vault.VaultHelpers
             _cleartextChunkSize = file.Layout.CleartextSize;
         }
 
+        /// <summary>A range with all changed chunks that are not written yet.</summary>
+        public BlockRange UnsavedBlocks { get; private set; }
+
+        /// <summary>Counts the changes of the file, also those that failed.</summary>
+        public int FileChanges => _file.Changes;
+
+        /// <summary>Forgets the unchanged chunks in a range, as another handle has written there.</summary>
+        public void DropUnchanged(BlockRange range)
+        {
+            foreach (ChunkBuffer chunk in _activeChunks.Values.Where(c => !c.IsDirty && range.Contains(c.ChunkNumber)).ToList())
+            {
+                RemoveFromCache(chunk.ChunkNumber);
+            }
+        }
+
+        /// <summary>Forgets every chunk, also the changed ones.</summary>
+        public void DropAll() => DropCachedChunksFrom(0);
+
         /// <summary>
         /// Gets or loads a chunk for the specified chunk number
         /// </summary>
@@ -61,6 +79,7 @@ namespace UvfLib.Vault.VaultHelpers
             (long chunkNumber, long offset) = Math.DivRem(position, _cleartextChunkSize);
             int count = (int)Math.Min(data.Length, _cleartextChunkSize - offset);
             GetChunk(chunkNumber).WriteAt((int)offset, data.Slice(0, count));
+            UnsavedBlocks = UnsavedBlocks.Hull(new BlockRange(chunkNumber, chunkNumber + 1));
             return count;
         }
 
@@ -127,6 +146,8 @@ namespace UvfLib.Vault.VaultHelpers
                 last!.ValidDataSize = size;
                 last.IsDirty = false;
             }
+
+            FindUnsavedBlocks();
         }
 
         /// <summary>The file ends in chunk <paramref name="chunkNumber"/>, or right before it if nothing of it is kept.</summary>
@@ -140,6 +161,7 @@ namespace UvfLib.Vault.VaultHelpers
                 {
                     last.ValidDataSize = size;
                     last.IsDirty = true;
+                    FindUnsavedBlocks();
                 }
                 WriteDirtyChunks(n => n == chunkNumber);
             }
@@ -157,6 +179,20 @@ namespace UvfLib.Vault.VaultHelpers
             foreach (var chunk in dirty)
             {
                 chunk.IsDirty = false;
+            }
+
+            FindUnsavedBlocks();
+        }
+
+        private void FindUnsavedBlocks()
+        {
+            UnsavedBlocks = BlockRange.None;
+            foreach (ChunkBuffer chunk in _activeChunks.Values)
+            {
+                if (chunk.IsDirty)
+                {
+                    UnsavedBlocks = UnsavedBlocks.Hull(new BlockRange(chunk.ChunkNumber, chunk.ChunkNumber + 1));
+                }
             }
         }
 
@@ -180,6 +216,8 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 RemoveFromCache(chunkNumber);
             }
+
+            FindUnsavedBlocks();
         }
 
         /// <summary>

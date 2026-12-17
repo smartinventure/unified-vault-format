@@ -7,8 +7,8 @@ namespace UvfLib.Tests.integration
 {
     /// <summary>
     /// One of two handles that change a file in turns, each flushing at the end of its turn, and what it can know about
-    /// the file. A handle that stays open does not notice which bytes the other one has changed, so it may rewrite
-    /// blocks the other one touched only as a whole. That is the limit of what is promised without a lock.
+    /// the file. It rewrites blocks the other one touched only as a whole, which also works if the handles do not know of
+    /// each other. <see cref="SharedFileFuzzTests"/> does without that limit.
     /// </summary>
     internal sealed class TurnTakingHandle
     {

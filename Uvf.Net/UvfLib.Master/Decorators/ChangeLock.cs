@@ -3,23 +3,37 @@ namespace UvfLib.Master.Decorators
     /// <summary>
     /// Lets one change of the directory structure run at a time: looking for what exists and creating, moving or deleting
     /// it belong together, also a node and its sidecar. Not reentrant. Other processes are not kept out.
+    /// It comes last in the order of locks: whoever has it waits for no other one.
     /// </summary>
-    internal sealed class ChangeLock
+    internal sealed class ChangeLock(StorageCallGuard guard)
     {
-        private readonly SemaphoreSlim _semaphore = new(1, 1);
+        private readonly TurnLock _turn = new(guard);
+        private long _version;
+
+        /// <summary>
+        /// Changes when a change ends. If it is the same before looking at the structure without the lock and after entering,
+        /// what was seen is still right.
+        /// </summary>
+        public long Version => Interlocked.Read(ref _version);
 
         /// <summary>Waits for other changes. Disposing the result lets the next one run.</summary>
         public async Task<IDisposable> EnterAsync(CancellationToken cancellationToken)
         {
-            await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return new Entered(_semaphore);
+            await _turn.EnterAsync(CallMode.Async(cancellationToken)).ConfigureAwait(false);
+            return new Entered(this);
         }
 
-        private sealed class Entered(SemaphoreSlim semaphore) : IDisposable
+        private void Exit()
         {
-            private SemaphoreSlim? _semaphore = semaphore;
+            Interlocked.Increment(ref _version);
+            _turn.Exit();
+        }
 
-            public void Dispose() => Interlocked.Exchange(ref _semaphore, null)?.Release();
+        private sealed class Entered(ChangeLock changes) : IDisposable
+        {
+            private ChangeLock? _changes = changes;
+
+            public void Dispose() => Interlocked.Exchange(ref _changes, null)?.Exit();
         }
     }
 }

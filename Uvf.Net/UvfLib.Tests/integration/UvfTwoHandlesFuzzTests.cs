@@ -123,7 +123,8 @@ namespace UvfLib.Tests.integration
                 int oldLength = _content.Length;
                 OpenVaultFile file = _handles[player].File;
                 await file.WriteAsync(start, data);
-                await RetryOnceAsync(file.FlushAsync);
+                int newLength = Math.Max(oldLength, start + length);
+                await RetryOnceAsync(file.FlushAsync, newLength); // others see the data before it is flushed
 
                 Array.Resize(ref _content, Math.Max(oldLength, start + length));
                 data.CopyTo(_content, start);
@@ -150,7 +151,7 @@ namespace UvfLib.Tests.integration
                 {
                     handle.File.SetLength(length);
                     return Task.CompletedTask;
-                });
+                }, _content.Length);
                 handle.HasCutTo(length);
                 _handles[1 - player].OtherHasChanged(length, _content.Length);
                 Array.Resize(ref _content, length);
@@ -182,7 +183,7 @@ namespace UvfLib.Tests.integration
             }
 
             /// <summary>On the storage that can fail, sometimes the first write or cut does. The second try succeeds.</summary>
-            private async Task RetryOnceAsync(Func<Task> action)
+            private async Task RetryOnceAsync(Func<Task> action, int lengthAfterFailure)
             {
                 if (recorder == null || _random.Next(4) != 0)
                 {
@@ -206,7 +207,7 @@ namespace UvfLib.Tests.integration
                 }
                 catch (IOException) when (hasFailed)
                 {
-                    await AssertReadableAsync();
+                    await AssertReadableAsync(lengthAfterFailure);
                     await action();
                 }
                 finally
@@ -215,8 +216,8 @@ namespace UvfLib.Tests.integration
                 }
             }
 
-            private async Task AssertReadableAsync() =>
-                Assert.AreEqual(_content.Length, (await manager.ReadAllBytesAsync(_path)).Length, $"seed {seed}: after a failure");
+            private async Task AssertReadableAsync(int length) =>
+                Assert.AreEqual(length, (await manager.ReadAllBytesAsync(_path)).Length, $"seed {seed}: after a failure");
 
             private async Task AssertContentAsync(string context)
             {

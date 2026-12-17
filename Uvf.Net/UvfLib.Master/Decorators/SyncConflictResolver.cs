@@ -13,17 +13,22 @@ namespace UvfLib.Master.Decorators
         UvfEntryInspector inspector,
         ShortenedNameStore longNames,
         UvfNodeMover mover,
+        UnderlyingFiles files,
         ChangeLock changes)
     {
         /// <summary>Writes the sidecar first, then renames the node. An existing node is never replaced.</summary>
         /// <param name="node">Where the node belongs.</param>
         /// <param name="found">The node as found in the same directory.</param>
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
-        /// <exception cref="IOException">There is another node already, or the storage failed.</exception>
+        /// <exception cref="IOException">There is another node already, one of the files is being opened or written, or the storage failed.</exception>
         public async Task StoreAsCanonicalAsync(UvfNode node, FileObject found, CancellationToken cancellationToken)
         {
             resolver.EnsureStorable(node);
             string source = Path.Combine(node.ParentContentPath, found.Filename);
+
+            // Does not wait, as a listing must not depend on a file that hangs. The next one tries again.
+            using FileReservation reserved = files.TryReserve([source, node.StoredPath])
+                ?? throw new IOException("The file is in use.");
             using (await changes.EnterAsync(cancellationToken).ConfigureAwait(false))
             {
                 UvfEntry existing = await inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);

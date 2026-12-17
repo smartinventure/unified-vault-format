@@ -42,15 +42,56 @@ namespace UvfLib.Master.Decorators
 
         private async Task MoveEntryAsync(string sourcePath, string targetPath, bool overwrite, CancellationToken cancellationToken)
         {
-            using IDisposable entered = await _changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-            (UvfNode source, UvfEntry moved) = await FindSourceAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            while (true)
+            {
+                long version = _changes.Version;
+                UvfMove move = await ResolveMoveAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
+
+                // Nobody writes, opens or creates one of the files until the move has ended.
+                using FileReservation reserved = await _underlyingFiles.ReserveAsync(
+                    [move.Source.StoredPath, move.Target.StoredPath], cancellationToken).ConfigureAwait(false);
+                using IDisposable entered = await _changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+                if (_changes.Version != version)
+                {
+                    UvfMove now = await ResolveMoveAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
+                    if (!now.HasSamePlaces(move))
+                    {
+                        continue; // a parent directory was replaced by another one meanwhile
+                    }
+                }
+
+                await MoveNodeAsync(move, overwrite, entered, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        private async Task<UvfMove> ResolveMoveAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
+        {
+            UvfNode source = await ResolveSourceAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var passed = new HashSet<string>(StringComparer.Ordinal);
+                UvfNode target = await _resolver.ResolveAsync(targetPath, cancellationToken, passed).ConfigureAwait(false);
+                return new UvfMove(sourcePath, source, targetPath, target, passed);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or InvalidNameException)
+            {
+                await FindSourceAsync(sourcePath, source, cancellationToken).ConfigureAwait(false); // a missing source is reported first
+                throw;
+            }
+        }
+
+        /// <summary>Moves what is stored at the source. Both files are reserved, and the caller has the change lock.</summary>
+        private async Task MoveNodeAsync(UvfMove move, bool overwrite, IDisposable entered, CancellationToken cancellationToken)
+        {
+            (string sourcePath, UvfNode source, string targetPath, UvfNode target, ISet<string> passed) = move;
+            UvfEntry moved = await FindSourceAsync(sourcePath, source, cancellationToken).ConfigureAwait(false);
             if (moved.Kind != UvfEntryKind.File && UvfPath.IsBelow(targetPath, sourcePath))
             {
                 throw new IOException($"Cannot move directory '{sourcePath}' into itself");
             }
 
-            var passed = new HashSet<string>(StringComparer.Ordinal);
-            (UvfNode target, UvfEntry existing) = await FindAsync(targetPath, cancellationToken, passed).ConfigureAwait(false);
+            UvfEntry existing = await _inspector.FindAsync(target, cancellationToken).ConfigureAwait(false);
             if (!existing.IsFree && !overwrite)
             {
                 throw new IOException($"Destination already exists and overwrite is false: {targetPath}");
@@ -64,11 +105,15 @@ namespace UvfLib.Master.Decorators
             _resolver.EnsureStorable(target);
             if (moved.Metadata is not null)
             {
+                _structure.Claims.EnsureFree(_resolver.ContentPath(moved.Metadata));
                 passed.Add(_resolver.ContentPath(moved.Metadata));
             }
 
             await EnsureNoLinksAsync(source, moved, target, existing, cancellationToken).ConfigureAwait(false);
             await ClearTargetAsync(target, existing, moved.Kind, passed, cancellationToken).ConfigureAwait(false);
+
+            // The change lock may be released before the file is at its target.
+            using IDisposable entry = _structure.Gates.EnterToCreate(target.ParentContentPath);
 
             // In this order a node never lacks its name: target sidecar, node, source sidecar.
             await _longNames.WriteSidecarAsync(target, cancellationToken).ConfigureAwait(false);
@@ -138,22 +183,24 @@ namespace UvfLib.Master.Decorators
             await _underlyingStorage.DeleteAsync(Path.Combine(target.StoredPath, UvfFolderFiles.Directory), CancellationToken.None).ConfigureAwait(false);
         }
 
-        private async Task<(UvfNode Node, UvfEntry Entry)> FindSourceAsync(string path, CancellationToken cancellationToken)
+        private async Task<UvfEntry> FindSourceAsync(string path, UvfNode node, CancellationToken cancellationToken)
+        {
+            UvfEntry entry = await _inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);
+            return entry is { IsFree: false, Kind: not UvfEntryKind.Ambiguous }
+                ? entry
+                : throw new FileNotFoundException($"Source not found: {path}");
+        }
+
+        private async Task<UvfNode> ResolveSourceAsync(string path, CancellationToken cancellationToken)
         {
             try
             {
-                (UvfNode node, UvfEntry entry) = await FindAsync(path, cancellationToken).ConfigureAwait(false);
-                if (entry is { IsFree: false, Kind: not UvfEntryKind.Ambiguous })
-                {
-                    return (node, entry);
-                }
+                return await _resolver.ResolveAsync(path, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is DirectoryNotFoundException or InvalidNameException)
             {
-                // Reported like any other missing source.
+                throw new FileNotFoundException($"Source not found: {path}"); // like any other missing source
             }
-
-            throw new FileNotFoundException($"Source not found: {path}");
         }
 
         /// <summary>
@@ -173,13 +220,19 @@ namespace UvfLib.Master.Decorators
                     return;
                 case UvfEntryKind.Directory when moved is UvfEntryKind.Directory or UvfEntryKind.DamagedDirectory:
                     // Both have the same ID if a storage copies and then deletes, and was interrupted. Then the content stays.
-                    bool isSameDirectory = passed.Contains(_resolver.ContentPath(existing.Metadata!));
-                    if (!isSameDirectory && !await _leftovers.IsOwnAndEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
+                    string content = _resolver.ContentPath(existing.Metadata!);
+                    _structure.Claims.EnsureFree(content);
+                    bool isSameDirectory = passed.Contains(content);
+                    using (IDisposable? closed = isSameDirectory ? null : _structure.Gates.CloseToRemove(content))
                     {
-                        throw new IOException("The destination directory is not empty, or its content directory belongs to another one.");
+                        if (!isSameDirectory && !await _leftovers.IsOwnAndEmptyAsync(existing.Metadata!, cancellationToken).ConfigureAwait(false))
+                        {
+                            throw new IOException("The destination directory is not empty, or its content directory belongs to another one.");
+                        }
+
+                        await _remover.DeleteEmptyAsync(target.StoredPath, existing.Metadata!, passed, cancellationToken).ConfigureAwait(false);
                     }
 
-                    await _remover.DeleteEmptyAsync(target.StoredPath, existing.Metadata!, passed, cancellationToken).ConfigureAwait(false);
                     return;
                 default:
                     throw new IOException($"Cannot replace the destination ({existing.Kind}) with the source ({moved}).");

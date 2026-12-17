@@ -453,6 +453,13 @@ namespace UvfLib.Master.PathTranslators
         /// </summary>
         public async Task DeleteDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken = default)
         {
+            (string targetReferenceDir, string targetContentDir) = await FindDirectoryAsync(virtualDirPath, cancellationToken);
+            await DeleteDirectoryAsync(virtualDirPath, targetReferenceDir, targetContentDir, cancellationToken);
+        }
+
+        /// <summary>The reference folder and the content folder of a directory other than the root.</summary>
+        internal async Task<(string Reference, string Content)> FindDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken)
+        {
             // Normalize the virtual path
             virtualDirPath = PathNormalizer.NormalizeVirtualPath(virtualDirPath);
             
@@ -473,8 +480,13 @@ namespace UvfLib.Master.PathTranslators
             string targetVaultDirPath = _vault.GetDirectoryPath(targetDirMetadata);
             // Use PathNormalizer for consistent path handling
             string normalizedTargetVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(targetVaultDirPath);
-            string targetContentDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedTargetVaultDirPath);
+            return (targetReferenceDir, PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedTargetVaultDirPath));
+        }
 
+        /// <summary>Deletes the folders that <see cref="FindDirectoryAsync"/> has found.</summary>
+        internal async Task DeleteDirectoryAsync(
+            string virtualDirPath, string targetReferenceDir, string targetContentDir, CancellationToken cancellationToken)
+        {
             try
             {
                 // Step 1: Delete content directory recursively (this contains all files and subdirectories)

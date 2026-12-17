@@ -64,6 +64,7 @@ namespace UvfLib.Master.Decorators
             
             try
             {
+                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken);
                 await _cryptomatorTranslator.CreateDirectoryAsync(directoryPath, cancellationToken);
             }
             catch (Exception ex)
@@ -86,13 +87,27 @@ namespace UvfLib.Master.Decorators
             
             try
             {
-                await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, cancellationToken);
+                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken);
+                (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken);
+
+                // Everything in the content folder is deleted at once, so nobody may be creating a file there.
+                using IDisposable closed = _structure.Gates.CloseToRemove(content);
+                await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken);
             }
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "Error deleting Cryptomator directory: {DirectoryPath}", directoryPath);
                 throw new IOException($"Failed to delete directory '{directoryPath}': {ex.Message}", ex);
             }
+        }
+
+        /// <inheritdoc/>
+        private protected override async Task DeleteEmptyDirectoryAsync(string directoryPath, CancellationToken cancellationToken)
+        {
+            (string reference, string content) = await _cryptomatorTranslator.FindDirectoryAsync(directoryPath, cancellationToken);
+            using IDisposable closed = _structure.Gates.CloseToRemove(content);
+            await EnsureEmptyAsync(directoryPath, cancellationToken);
+            await _cryptomatorTranslator.DeleteDirectoryAsync(directoryPath, reference, content, cancellationToken);
         }
 
         public override async Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default)
@@ -400,6 +415,7 @@ namespace UvfLib.Master.Decorators
                 string encryptedFilePath = pathResult.StoragePath;
                 
                 // Check if this is a shortened file
+                using FileReservation reserved = await _underlyingFiles.ReserveAsync(FilesOf(encryptedFilePath), cancellationToken);
                 if (encryptedFilePath.EndsWith(".c9s"))
                 {
                     // For shortened files, delete the entire .c9s directory
@@ -550,9 +566,41 @@ namespace UvfLib.Master.Decorators
             }
         }
 
+        /// <summary>Keeps the directory of a new file from being removed until the result is disposed.</summary>
+        /// <param name="virtualPath">The new file.</param>
+        /// <param name="storedPath">Where it was found to belong.</param>
+        /// <param name="removals">The <see cref="DirectoryGates.Removals"/> before that.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <exception cref="IOException">The directory has been deleted meanwhile.</exception>
+        private async Task<IDisposable> KeepParentAsync(string virtualPath, string storedPath, long removals, CancellationToken cancellationToken)
+        {
+            IDisposable gate = _structure.Gates.EnterToCreate(Path.GetDirectoryName(storedPath)!);
+            try
+            {
+                if (_structure.Gates.Removals != removals
+                    && await GetStoredPathAsync(virtualPath, cancellationToken) != storedPath)
+                {
+                    throw new DirectoryNotFoundException("The directory was deleted by somebody else.");
+                }
+
+                return gate;
+            }
+            catch
+            {
+                gate.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>What an open file can be known by: its own path, and for a shortened name the file in its folder.</summary>
+        private static string[] FilesOf(string storedPath) => storedPath.EndsWith(".c9s", StringComparison.Ordinal)
+            ? [storedPath, Path.Combine(storedPath, "contents.c9r")]
+            : [storedPath];
+
         private async Task MoveFileAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken)
         {
             // Translate both paths to encrypted storage paths
+            long removals = _structure.Gates.Removals;
             var sourcePathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(sourceFilePath);
             var destPathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(destinationFilePath);
             
@@ -560,11 +608,20 @@ namespace UvfLib.Master.Decorators
             string destEncryptedPath = destPathResult.StoragePath;
             
             // Use underlying storage to move the encrypted file
+            using FileReservation reserved = await _underlyingFiles.ReserveAsync(
+                [.. FilesOf(sourceEncryptedPath), .. FilesOf(destEncryptedPath)], cancellationToken);
+            using IDisposable gate = await KeepParentAsync(destinationFilePath, destEncryptedPath, removals, cancellationToken);
             await _underlyingFiles.MoveAsync(sourceEncryptedPath, destEncryptedPath, overwrite, cancellationToken);
         }
 
         private async Task MoveDirectoryAsync(string sourceDirectoryPath, string destinationDirectoryPath, bool overwrite, CancellationToken cancellationToken)
         {
+            using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken);
+            if (!await DirectoryExistsAsync(sourceDirectoryPath, cancellationToken))
+            {
+                throw new FileNotFoundException($"Source not found: {sourceDirectoryPath}"); // moved or deleted meanwhile
+            }
+
             // A Cryptomator directory is a reference folder (<encrypted name>.c9r or <hash>.c9s, holding dir.c9r)
             // in the parent's content directory, plus a content directory d/XX/YYYY derived from its id. Only the
             // reference folder depends on the name and parent, so only it moves; the content stays where it is.
@@ -597,6 +654,7 @@ namespace UvfLib.Master.Decorators
                 }
                 
                 // 2. Translate virtual path to physical path
+                long removals = _structure.Gates.Removals;
                 var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath);
                 string physicalPath = pathResult.StoragePath;
                 
@@ -604,6 +662,7 @@ namespace UvfLib.Master.Decorators
                 if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
                 {
                     // This is a shortened filename - create the proper directory structure
+                    using IDisposable gate = await KeepParentAsync(virtualPath, physicalPath, removals, cancellationToken);
                     return await CreateShortenedFileStreamAsync(virtualPath, physicalPath, pathResult, cancellationToken);
                 }
                 else
@@ -617,6 +676,20 @@ namespace UvfLib.Master.Decorators
                 _logger?.LogError(ex, "Error opening Cryptomator file for writing: {VirtualPath}", virtualPath);
                 throw new IOException($"Failed to open file '{virtualPath}' for writing: {ex.Message}", ex);
             }
+        }
+
+        /// <inheritdoc/>
+        private protected override async Task CreateFileAsync(string virtualPath, CancellationToken cancellationToken)
+        {
+            string path = await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+            if (!path.EndsWith(".c9s", StringComparison.Ordinal))
+            {
+                await base.CreateFileAsync(virtualPath, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            // Only this method makes the folder of a shortened name.
+            await using Stream created = await OpenWriteAsync(virtualPath, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -664,6 +737,7 @@ namespace UvfLib.Master.Decorators
             
             // Open the contents.c9r file for reading
             string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
+            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken);
             
             if (!await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken))
             {
@@ -671,8 +745,11 @@ namespace UvfLib.Master.Decorators
             }
             
             // Get underlying stream and wrap with decryption
-            return await OpenStreamAsync(contentsFilePath, OpenFlags.ReadOnly, stream => _vault.GetDecryptingStream(stream, leaveOpen: false), cancellationToken);
+            return await OpenStreamAsync(target, OpenFlags.ReadOnly, VaultFileUse.Read, cancellationToken);
         }
+
+        private async Task<StoredFileTarget> ReserveShortenedFileAsync(string contentsFilePath, CancellationToken cancellationToken)
+            => new(contentsFilePath, await _underlyingFiles.ReserveAsync([contentsFilePath], cancellationToken).ConfigureAwait(false));
 
         /// <summary>
         /// Creates a stream for writing to a shortened filename structure
@@ -685,6 +762,8 @@ namespace UvfLib.Master.Decorators
         {
             // The shortenedDirectoryPath already points to the .c9s directory
             // No need to remove extension - it's already the directory path
+            string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
+            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken);
             
             // 1. Create the shortened directory (.c9s directory)
             if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken))
@@ -701,11 +780,8 @@ namespace UvfLib.Master.Decorators
                 await WriteOriginalFilenameToNameFileAsync(nameFilePath, originalEncryptedFilename, cancellationToken);
             }
             
-            // 3. Open the contents.c9r file for writing
-            string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
-            
-            // 4. Get underlying stream and wrap with encryption
-            return await OpenStreamAsync(contentsFilePath, OpenFlags.Create | OpenFlags.WriteOnly, stream => _vault.GetEncryptingStream(stream, leaveOpen: false), cancellationToken);
+            // 3. Open the contents.c9r file for writing. It replaces an existing one, whose blocks have another key.
+            return await OpenStreamAsync(target, OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, VaultFileUse.WriteSequential, cancellationToken);
         }
 
         /// <summary>

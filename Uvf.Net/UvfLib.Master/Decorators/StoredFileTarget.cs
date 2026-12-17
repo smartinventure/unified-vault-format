@@ -2,11 +2,24 @@ namespace UvfLib.Master.Decorators
 {
     /// <summary>A place in the storage where a file is opened or created.</summary>
     /// <param name="path">The path in the storage.</param>
-    /// <param name="reservation">Is disposed with this object; keeps other changes away until then.</param>
-    internal sealed class StoredFileTarget(string path, IDisposable? reservation = null) : IDisposable
+    /// <param name="file">The reserved file. Is disposed with this object.</param>
+    /// <param name="gate">Keeps the directory from being removed. Is disposed with this object.</param>
+    internal sealed class StoredFileTarget(string path, FileReservation file, IDisposable? gate = null) : IDisposable
     {
+        private IDisposable? _change;
+
         public string Path => path;
 
-        public void Dispose() => reservation?.Dispose();
+        public OpenFileState File => file.At(path);
+
+        /// <summary>Takes over the change lock, which is released with this object.</summary>
+        public void Hold(IDisposable change) => _change = change;
+
+        public void Dispose()
+        {
+            _change?.Dispose();
+            gate?.Dispose();
+            file.Dispose();
+        }
     }
 }

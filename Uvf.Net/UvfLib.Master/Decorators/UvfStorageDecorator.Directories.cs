@@ -66,13 +66,14 @@ namespace UvfLib.Master.Decorators
                 }
 
                 var passed = new HashSet<string>(StringComparer.Ordinal);
+                long version = _changes.Version;
                 (UvfNode node, UvfEntry entry) = await FindAsync(path, cancellationToken, passed).ConfigureAwait(false);
                 bool isLink = entry.Stored is { IsDirectory: true }
                     && await _links.IsLinkedFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false);
                 switch (entry.Kind)
                 {
                     case UvfEntryKind.Directory when !isLink:
-                        await _remover.DeleteAsync(node.StoredPath, entry.Metadata!, passed, cancellationToken).ConfigureAwait(false);
+                        await _remover.DeleteAsync(node.StoredPath, entry.Metadata!, version, passed, cancellationToken).ConfigureAwait(false);
                         break;
                     case UvfEntryKind.Directory or UvfEntryKind.Leftover or UvfEntryKind.DamagedDirectory or UvfEntryKind.Ambiguous:
                         using (await _changes.EnterAsync(cancellationToken).ConfigureAwait(false))

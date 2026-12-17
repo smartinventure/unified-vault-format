@@ -5,16 +5,34 @@ namespace UvfLib.Master.Decorators
     /// changes when it is moved, and its current length. A storage can tell a length only by path, which may by then
     /// name another file, and some storages report writes late. So every write and cut is recorded here, and the
     /// storage is asked only while a handle is opened or where nobody writes.
-    /// Writers in other processes or in other instances of the vault are not seen: on storages without direct stream
-    /// access, they must not write a file that this instance has open for writing.
+    /// Writers in other processes or in other instances of the vault are not seen: they must not write a file that this
+    /// instance has open for writing.
     /// </summary>
-    internal sealed class OpenFileState(string path)
+    /// <remarks>
+    /// The locks of a vault are taken in this order, so that no two calls can wait for each other:
+    /// 1. the lock of a handle, for one call at a time (<see cref="VaultFileAccess"/>);
+    /// 2. <see cref="Turns"/> of the file; whoever needs several files takes them in the order of <see cref="Id"/>;
+    /// 3. blocks of that file, closed by the one who has the turn, or registered by a reader that has no turn;
+    /// 4. the <see cref="ChangeLock"/>.
+    /// The objects used with the lock statement are held for a few instructions and never while something is awaited. While
+    /// the storage is called, locks may be held; if it calls back, <see cref="StorageCallGuard"/> forbids to wait.
+    /// </remarks>
+    internal sealed class OpenFileState(string path, StorageCallGuard guard)
     {
+        private static long s_lastId;
+
         private readonly object _lock = new();
         private long? _length;
         private int _changes;
         private int _handles;
         private int _writers;
+
+        /// <summary>Never changes, unlike the path.</summary>
+        public long Id { get; } = Interlocked.Increment(ref s_lastId);
+
+        public FileTurns Turns { get; } = new(guard);
+
+        public SharedContent Content { get; } = new();
 
         /// <summary>Where the file is now. Not valid once it is detached.</summary>
         public string Path { get; private set; } = path;

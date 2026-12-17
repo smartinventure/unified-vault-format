@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Threading;
 using System.Threading.Tasks;
 using StorageLib.Abstractions;
 
@@ -19,6 +20,7 @@ namespace UvfLib.Tests.integration
 
         private readonly ConcurrentQueue<string> _calls = new();
         private readonly ConcurrentQueue<string> _changes = new();
+        private readonly ReaderWriterLockSlim _handleTable = new();
         private IStorage _target = null!;
 
         public List<string> Calls => _calls.ToList();
@@ -86,7 +88,7 @@ namespace UvfLib.Tests.integration
 
             try
             {
-                object? result = targetMethod.Invoke(_target, args);
+                object? result = InvokeTarget(targetMethod, args);
                 if (AfterCall != null)
                 {
                     (result as Task)?.GetAwaiter().GetResult();
@@ -99,6 +101,38 @@ namespace UvfLib.Tests.integration
             {
                 ExceptionDispatchInfo.Throw(exception.InnerException);
                 throw;
+            }
+        }
+
+        /// <summary>
+        /// LocalStorage of StorageLib 2.2.1 looks up handles in a dictionary without a lock, so a call can miss its handle
+        /// while another file is opened or closed. It does so before its first await; opening and closing stay away meanwhile.
+        /// </summary>
+        private object? InvokeTarget(MethodInfo method, object?[]? args)
+        {
+            if (method.Name is not (nameof(IStorage.OpenAsync) or nameof(IStorage.CloseAsync)))
+            {
+                _handleTable.EnterReadLock();
+                try
+                {
+                    return method.Invoke(_target, args);
+                }
+                finally
+                {
+                    _handleTable.ExitReadLock();
+                }
+            }
+
+            _handleTable.EnterWriteLock();
+            try
+            {
+                object? result = method.Invoke(_target, args);
+                (result as Task)?.ContinueWith(_ => { }, TaskScheduler.Default).Wait(); // the caller gets the error
+                return result;
+            }
+            finally
+            {
+                _handleTable.ExitWriteLock();
             }
         }
 

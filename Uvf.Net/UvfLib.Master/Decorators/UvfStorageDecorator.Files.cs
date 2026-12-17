@@ -31,10 +31,12 @@ namespace UvfLib.Master.Decorators
 
                 if (entry.Kind == UvfEntryKind.File && !_shortening.IsLong(node.CiphertextName))
                 {
+                    using FileReservation reserved = await _underlyingFiles.ReserveAsync([node.StoredPath], cancellationToken).ConfigureAwait(false);
                     await _underlyingFiles.DeleteAsync(node.StoredPath, cancellationToken).ConfigureAwait(false);
                     return;
                 }
 
+                using (await _underlyingFiles.ReserveAsync([node.StoredPath], cancellationToken).ConfigureAwait(false))
                 using (await _changes.EnterAsync(cancellationToken).ConfigureAwait(false))
                 {
                     await DeleteNodeAsync(node, entry.Kind, cancellationToken).ConfigureAwait(false);
@@ -108,18 +110,30 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         private protected override async Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
         {
+            UvfNode? node = null;
             var passed = new HashSet<string>(StringComparer.Ordinal);
-            UvfNode node = await _resolver.ResolveAsync(virtualPath, cancellationToken, passed).ConfigureAwait(false);
-            _resolver.EnsureStorable(node);
-            if (!_shortening.IsLong(node.CiphertextName)
-                && !await _inspector.IsFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false))
+            StoredFileTarget target = await ReserveNewFileAsync(async () =>
             {
-                return new StoredFileTarget(node.StoredPath);
-            }
+                passed.Clear();
+                node = await _resolver.ResolveAsync(virtualPath, cancellationToken, passed).ConfigureAwait(false);
+                _resolver.EnsureStorable(node);
+                return node.StoredPath;
+            }, cancellationToken).ConfigureAwait(false);
+            return await PrepareNodeAsync(node!, passed, target, cancellationToken).ConfigureAwait(false);
+        }
 
-            IDisposable entered = await _changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+        /// <summary>Disposes the target if this fails.</summary>
+        private async Task<StoredFileTarget> PrepareNodeAsync(UvfNode node, ISet<string> passed, StoredFileTarget target, CancellationToken cancellationToken)
+        {
             try
             {
+                if (!_shortening.IsLong(node.CiphertextName)
+                    && !await _inspector.IsFolderAsync(node.StoredPath, cancellationToken).ConfigureAwait(false))
+                {
+                    return target;
+                }
+
+                target.Hold(await _changes.EnterAsync(cancellationToken).ConfigureAwait(false));
                 UvfEntry existing = await _inspector.FindAsync(node, cancellationToken).ConfigureAwait(false);
                 if (existing.Kind == UvfEntryKind.Leftover)
                 {
@@ -131,11 +145,11 @@ namespace UvfLib.Master.Decorators
                 }
 
                 await _longNames.WriteSidecarAsync(node, cancellationToken).ConfigureAwait(false);
-                return new StoredFileTarget(node.StoredPath, entered);
+                return target;
             }
             catch
             {
-                entered.Dispose();
+                target.Dispose();
                 throw;
             }
         }

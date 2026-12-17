@@ -17,7 +17,7 @@ namespace UvfLib.Vault.VaultHelpers
     /// On a seekable output a UVF file is valid at any time: it starts as a complete empty file, and a full chunk is
     /// written together with the EOF block, which the next chunk replaces.
     /// </summary>
-    internal class EncryptingStream : Stream
+    internal class EncryptingStream : Stream, ISharedFileWriter
     {
         private readonly Cryptor _cryptor;
         private readonly Stream _outputStream;
@@ -34,6 +34,8 @@ namespace UvfLib.Vault.VaultHelpers
         private bool _headerWritten = false;
         private bool _hasOldBody = false; // existing header: the old chunks are still behind it
         private bool _isDisposed = false;
+        private bool _isAbandoned = false;
+        private bool _isStoredLengthKnown = true; // not after a failed write
 
 #if DEBUG
         private readonly PerformanceMetrics _metrics;
@@ -101,6 +103,43 @@ namespace UvfLib.Vault.VaultHelpers
             }
         }
 
+        /// <inheritdoc/>
+        public BlockRange UnsavedBlocks
+        {
+            get
+            {
+                if (!_headerWritten) return BlockRange.All;
+
+                bool isSaved = _isPendingChunkWritten || (_bufferPosition == 0 && !_layout.HasEofBlock);
+                return isSaved ? BlockRange.None : BlockRange.From(_currentChunkNumber);
+            }
+        }
+
+        /// <inheritdoc/>
+        public long StoredLength => _headerWritten && !_hasOldBody && _isStoredLengthKnown
+            ? (_currentChunkNumber * _layout.CleartextSize) + _bufferedBytesOnDisk
+            : _layout.CleartextLengthForListing(_outputStream.Length);
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByClosing => UnsavedBlocks;
+
+        /// <inheritdoc/>
+        public bool IsExtended => false;
+
+        /// <inheritdoc/>
+        public bool OwnsExtension => false;
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByWrite(long position, long count) =>
+            _headerWritten && !_hasOldBody ? BlockRange.From(_currentChunkNumber) : BlockRange.All;
+
+        /// <inheritdoc/>
+        public void Abandon()
+        {
+            _isAbandoned = true;
+            Dispose();
+        }
+
         private void EnsureHeaderWritten()
         {
             if (!_headerWritten)
@@ -120,27 +159,29 @@ namespace UvfLib.Vault.VaultHelpers
             if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             if (buffer.Length - offset < count) throw new ArgumentException("Invalid offset/count combination.");
+            Write(buffer.AsSpan(offset, count));
+        }
 
+        /// <summary>Takes the data straight from the caller's memory, e.g. a native buffer.</summary>
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            CheckDisposed();
+            int count = buffer.Length;
             if (count > _layout.MaxCleartextLength - _virtualLength)
                 throw new IOException("The file would become larger than the format allows.");
 
             EnsureHeaderWritten();
             if (count > 0) RemoveOldBody();
 
-            int bytesToProcess = count;
-            int currentOffset = offset;
-
-            while (bytesToProcess > 0)
+            while (!buffer.IsEmpty)
             {
                 // Calculate how much we can write to current chunk
                 int spaceInCurrentChunk = _layout.CleartextSize - _bufferPosition;
-                int bytesToCopy = Math.Min(bytesToProcess, spaceInCurrentChunk);
-                
-                Buffer.BlockCopy(buffer, currentOffset, _cleartextChunkBuffer, _bufferPosition, bytesToCopy);
+                int bytesToCopy = Math.Min(buffer.Length, spaceInCurrentChunk);
+                buffer[..bytesToCopy].CopyTo(_cleartextChunkBuffer.AsSpan(_bufferPosition));
+                buffer = buffer[bytesToCopy..];
                 _bufferPosition += bytesToCopy;
                 _isPendingChunkWritten = false;
-                currentOffset += bytesToCopy;
-                bytesToProcess -= bytesToCopy;
                 _virtualLength += bytesToCopy;
 
                 // If buffer is full, encrypt and write chunk
@@ -196,8 +237,10 @@ namespace UvfLib.Vault.VaultHelpers
 
             try
             {
+                _isStoredLengthKnown = false;
                 _outputStream.Position = GetEncryptedChunkStartPosition(_currentChunkNumber);
                 _outputStream.Write(_ciphertextBuffer, 0, size);
+                _isStoredLengthKnown = true;
             }
             catch when (_layout.HasEofBlock)
             {
@@ -264,14 +307,9 @@ namespace UvfLib.Vault.VaultHelpers
                 {
                     try
                     {
-                        EnsureHeaderWritten();
-                        WritePendingChunk();
-                        _outputStream.Flush();
-                        
-                        // Force OS to sync to disk if it's a FileStream
-                        if (_outputStream is FileStream fileStream)
+                        if (!_isAbandoned)
                         {
-                            fileStream.Flush(true); // Force OS flush
+                            WriteRest();
                         }
                     }
                     finally
@@ -292,6 +330,19 @@ namespace UvfLib.Vault.VaultHelpers
                 _isDisposed = true;
             }
             base.Dispose(disposing);
+        }
+
+        private void WriteRest()
+        {
+            EnsureHeaderWritten();
+            WritePendingChunk();
+            _outputStream.Flush();
+
+            // Force OS to sync to disk if it's a FileStream
+            if (_outputStream is FileStream fileStream)
+            {
+                fileStream.Flush(true); // Force OS flush
+            }
         }
 
         private void CheckDisposed()

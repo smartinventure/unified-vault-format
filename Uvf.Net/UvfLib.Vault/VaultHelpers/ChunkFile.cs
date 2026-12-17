@@ -34,6 +34,9 @@ namespace UvfLib.Vault.VaultHelpers
         /// <summary>The block layout of the file's format.</summary>
         public BlockLayout Layout => _cipher.Layout;
 
+        /// <summary>Counts the writes and cuts, also those that failed.</summary>
+        public int Changes { get; private set; }
+
         /// <summary>The cipher of this file, for the calling thread only.</summary>
         public ChunkCipher Cipher => _cipher;
 
@@ -97,6 +100,7 @@ namespace UvfLib.Vault.VaultHelpers
         {
             if (chunks.Length == 0) return;
 
+            Changes++;
             byte[] encrypted = ArrayPool<byte>.Shared.Rent(chunks.Length * _encryptedChunkSize + ChunkCipher.Overhead);
             var lengths = new int[chunks.Length];
             try
@@ -114,6 +118,7 @@ namespace UvfLib.Vault.VaultHelpers
         /// <summary>Cuts the file after <paramref name="lastChunkNumber"/> of a format without an EOF block.</summary>
         public void CutAfter(long lastChunkNumber, int lastChunkSize)
         {
+            Changes++;
             int encryptedSize = lastChunkSize == 0 ? 0 : lastChunkSize + ChunkCipher.Overhead;
             _stream.SetLength(GetChunkStart(lastChunkNumber) + encryptedSize);
         }
@@ -125,6 +130,7 @@ namespace UvfLib.Vault.VaultHelpers
         /// </summary>
         public void EndWith(long chunkNumber, ReadOnlySpan<byte> cleartext)
         {
+            Changes++;
             byte[] encrypted = new byte[cleartext.Length + ChunkCipher.Overhead];
             _cipher.Encrypt(cleartext, encrypted, chunkNumber);
 
