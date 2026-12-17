@@ -57,9 +57,10 @@ namespace UvfLib.Master.Common
             => ReplaceAsync(expected, () => EnsureThereAsExpectedAsync(expected, cancellationToken), cancellationToken);
 
         /// <summary>
-        /// Replaces or creates the file, after which no earlier version counts any more. The files of interrupted saves are
-        /// renamed once the new version is on the disk, and before the move: whenever this is interrupted, either the old
-        /// file is there, or the new version is the only one that a reader can put in place.
+        /// Replaces or creates the file, after which no earlier version counts any more. Once the new version is on the disk
+        /// and the old file is found unchanged, a backup of the old file is written and the files of interrupted saves are
+        /// renamed, all before the move: whenever this is interrupted, either the old file is there, or the new version is
+        /// the only one that a reader can put in place. If the old file has changed, nothing stays behind.
         /// </summary>
         /// <param name="previous">The content the old file must have, or null if it must be missing.</param>
         /// <exception cref="VaultFileChangedException">The file has another content.</exception>
@@ -131,6 +132,11 @@ namespace UvfLib.Master.Common
             if (!isUnchanged)
             {
                 throw new VaultFileChangedException();
+            }
+
+            if (previous is not null)
+            {
+                await store.CreateBackupAsync(fileName, previous).ConfigureAwait(false);
             }
 
             await store.SetAsideTemporaryFilesAsync(fileName, except: _temporaryName).ConfigureAwait(false);

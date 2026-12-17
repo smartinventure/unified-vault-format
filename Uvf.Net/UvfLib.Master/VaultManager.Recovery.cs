@@ -191,14 +191,16 @@ namespace UvfLib.Master
         /// recovery key with <see cref="CreateUvfRecoveryKeyAsync"/>.
         /// </para>
         /// <para>
-        /// An existing <c>vault.uvf</c> is kept as <c>vault.uvf.&lt;time&gt;.bak</c>. Files of interrupted saves
+        /// An existing <c>vault.uvf</c> is kept as <c>vault.uvf.&lt;UTC time&gt;.&lt;32 hex digits&gt;.bak</c>, written only once
+        /// nothing can stop the recovery any more except an error of the storage. Files of interrupted saves
         /// (<c>vault.uvf.&lt;32 hex digits&gt;.tmp</c>) get the additional extension <c>.bak</c>. Otherwise, if vault.uvf got
         /// lost again, opening the vault could put one of them in place, and a removed user would be back. The old passwords
         /// still open these copies, so delete them when the vault works.
         /// </para>
         /// <para>
         /// Nobody should use the vault meanwhile: a file that another program writes with a newer seed during the recovery
-        /// may not be noticed. Links of the file system inside the vault are not followed when looking for such files.
+        /// may not be noticed. A link of the file system inside the vault's "d" folder stops the recovery with an
+        /// <see cref="IOException"/> that names it: what is behind it can't be checked.
         /// </para>
         /// </remarks>
         /// <param name="storage">The storage that holds the vault</param>
@@ -214,7 +216,7 @@ namespace UvfLib.Master
         /// A file in the vault or a pin needs a seed that the recovery key lacks. Nothing was written.
         /// </exception>
         /// <exception cref="VaultFileChangedException"><c>vault.uvf</c> was changed during the recovery. Repeat it.</exception>
-        /// <exception cref="IOException">The storage failed.</exception>
+        /// <exception cref="IOException">The storage failed, or the vault contains a link of the file system.</exception>
         public static async Task<string> RecoverUvfVaultAsync(
             IStorage storage, string vaultBasePath, string recoveryKey, char[] newPassword, CancellationToken cancellationToken = default, SeedPins? pins = null)
         {

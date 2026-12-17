@@ -94,9 +94,17 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
-        [DataRow(EnumStorageType.Local)]
-        [DataRow(EnumStorageType.SSH)]
-        public async Task Recover_LinksInTheVault_AreNotFollowed(EnumStorageType type)
+        [DataRow(EnumStorageType.Local, "shard")]
+        [DataRow(EnumStorageType.Local, "folder.uvf")]
+        [DataRow(EnumStorageType.Local, "file.uvf")]
+        [DataRow(EnumStorageType.Local, "dangling.uvf")]
+        [DataRow(EnumStorageType.Local, "loop")]
+        [DataRow(EnumStorageType.SSH, "shard")]
+        [DataRow(EnumStorageType.SSH, "folder.uvf")]
+        [DataRow(EnumStorageType.SSH, "file.uvf")]
+        [DataRow(EnumStorageType.SSH, "dangling.uvf")]
+        [DataRow(EnumStorageType.SSH, "loop")]
+        public async Task Recover_LinkInTheVault_ThrowsNamingItAndWritesNothing(EnumStorageType type, string kind)
         {
             RequireUnix();
             using RecoveryScene scene = await RecoveryScene.CreateAsync();
@@ -106,14 +114,21 @@ namespace UvfLib.Tests.integration
             Directory.CreateDirectory(outside);
             string file = Path.Combine(outside, "unknown.uvf");
             File.WriteAllBytes(file, RecoveryScene.UnknownHeader());
-            Directory.CreateSymbolicLink(Path.Combine(scene.Folder.Path, "d", "ZZ"), outside);
-            Directory.CreateSymbolicLink(Path.Combine(scene.RootContent, "folder.uvf"), outside);
-            Directory.CreateSymbolicLink(Path.Combine(scene.RootContent, "loop"), scene.RootContent);
-            File.CreateSymbolicLink(Path.Combine(scene.RootContent, "file.uvf"), file);
-            File.CreateSymbolicLink(Path.Combine(scene.RootContent, "dangling.uvf"), Path.Combine(outside, "missing"));
+            string link = kind == "shard" ? Path.Combine(scene.Folder.Path, "d", "ZZ") : Path.Combine(scene.RootContent, kind);
+            _ = kind switch
+            {
+                "file.uvf" => File.CreateSymbolicLink(link, file),
+                "dangling.uvf" => File.CreateSymbolicLink(link, Path.Combine(outside, "missing")),
+                "loop" => Directory.CreateSymbolicLink(link, scene.RootContent),
+                _ => (FileSystemInfo)Directory.CreateSymbolicLink(link, outside),
+            };
             await UseStorageAsync(scene, type);
+            string[] before = scene.Snapshot().ToArray();
 
-            Assert.AreNotEqual("", await scene.RecoverAsync());
+            var error = await Assert.ThrowsExceptionAsync<IOException>(() => scene.RecoverAsync());
+
+            StringAssert.Contains(error.Message, Path.GetRelativePath(scene.Folder.Path, link));
+            CollectionAssert.AreEqual(before, scene.Snapshot().ToArray());
         }
 
         [TestMethod]

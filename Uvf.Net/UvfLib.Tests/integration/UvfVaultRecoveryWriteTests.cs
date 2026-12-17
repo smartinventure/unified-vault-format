@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -139,12 +140,31 @@ namespace UvfLib.Tests.integration
                 Assert.IsTrue(hasSaved);
                 CollectionAssert.AreEqual(rotated, File.ReadAllBytes(scene.Folder.VaultFile));
                 Assert.AreEqual(0, scene.Folder.TemporaryFiles.Length);
+                Assert.AreEqual(0, Directory.GetFiles(scene.Folder.Path, "*.bak").Length, "No backup before the comparison.");
                 File.Delete(scene.Folder.VaultFile);
                 if (!isVaultFileMissing)
                 {
                     File.WriteAllBytes(scene.Folder.VaultFile, before);
                 }
             }
+        }
+
+        [TestMethod]
+        public async Task Recover_BackupOfTheSameSecondExists_KeepsBoth()
+        {
+            using RecoveryScene scene = await RecoveryScene.CreateAsync();
+            byte[] previous = File.ReadAllBytes(scene.Folder.VaultFile);
+            DateTime now = DateTime.UtcNow;
+            string[] existing = Enumerable.Range(0, 5)
+                .Select(seconds => $"{scene.Folder.VaultFile}.{now.AddSeconds(seconds).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)}.bak")
+                .ToArray();
+            Array.ForEach(existing, path => File.WriteAllText(path, "older backup"));
+
+            await scene.RecoverAsync();
+
+            Assert.IsTrue(existing.All(path => File.ReadAllText(path) == "older backup"));
+            string[] backups = Directory.GetFiles(scene.Folder.Path, "vault.uvf.*.bak").Except(existing).ToArray();
+            CollectionAssert.AreEqual(previous, File.ReadAllBytes(backups.Single()));
         }
 
         [TestMethod]
@@ -235,7 +255,13 @@ namespace UvfLib.Tests.integration
         {
             using RecoveryScene scene = await RecoveryScene.CreateAsync();
             byte[]? written = null;
-            scene.Folder.Recorder.BeforeMove = (source, _) => written ??= File.ReadAllBytes(Path.Combine(scene.Folder.Path, Path.GetFileName(source)));
+            scene.Folder.Recorder.BeforeMove = (source, target) =>
+            {
+                if (Path.GetFileName(target) == "vault.uvf")
+                {
+                    written ??= File.ReadAllBytes(Path.Combine(scene.Folder.Path, Path.GetFileName(source)));
+                }
+            };
 
             await scene.RecoverAsync();
 

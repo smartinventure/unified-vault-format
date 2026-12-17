@@ -60,10 +60,33 @@ namespace UvfLib.Tests.integration
             => new byte[] { (byte)'u', (byte)'v', (byte)'f', 2 }.Concat(RandomNumberGenerator.GetBytes(4)).Concat(new byte[88]).ToArray();
 
         /// <summary>All files and folders in the vault's folder, with hashes.</summary>
-        public SortedSet<string> Snapshot() => new(
-            Directory.GetFileSystemEntries(Folder.Path, "*", SearchOption.AllDirectories)
-                .Select(path => path + (File.Exists(path) ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) : "/")),
-            StringComparer.Ordinal);
+        public SortedSet<string> Snapshot()
+        {
+            var found = new SortedSet<string>(StringComparer.Ordinal);
+            Describe(new DirectoryInfo(Folder.Path), found);
+            return found;
+        }
+
+        // Links are listed with their targets and not followed.
+        private static void Describe(DirectoryInfo folder, SortedSet<string> found)
+        {
+            foreach (FileSystemInfo item in folder.EnumerateFileSystemInfos())
+            {
+                if (item.LinkTarget is { } target)
+                {
+                    found.Add($"{item.FullName} -> {target}");
+                }
+                else if (item is DirectoryInfo directory)
+                {
+                    found.Add(item.FullName + "/");
+                    Describe(directory, found);
+                }
+                else
+                {
+                    found.Add(item.FullName + " " + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(item.FullName))));
+                }
+            }
+        }
 
         public void Dispose()
         {

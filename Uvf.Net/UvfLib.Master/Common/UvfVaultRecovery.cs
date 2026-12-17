@@ -1,4 +1,3 @@
-using System.Globalization;
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
 using UvfLib.Core.Jwe;
@@ -43,7 +42,7 @@ namespace UvfLib.Master.Common
             string words = newKey.ToWords();
 
             cancellationToken.ThrowIfCancellationRequested();
-            await StoreAsync(previous, content).ConfigureAwait(false);
+            await _store.RecoverAsync(FileName, previous, content).ConfigureAwait(false);
             return words;
         }
 
@@ -71,17 +70,6 @@ namespace UvfLib.Master.Common
             {
                 throw new RecoveryKeyOutdatedException(count, examples);
             }
-        }
-
-        private async Task StoreAsync(byte[]? previous, byte[] content)
-        {
-            if (previous is not null)
-            {
-                string time = DateTime.UtcNow.ToString(VaultManager.BackupTimestampFormat, CultureInfo.InvariantCulture);
-                await _store.WriteAllBytesAsync($"{FileName}.{time}.bak", previous, CancellationToken.None).ConfigureAwait(false);
-            }
-
-            await _store.RecoverAsync(FileName, previous, content).ConfigureAwait(false);
         }
     }
 }

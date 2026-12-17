@@ -2,6 +2,7 @@
 // Copyright (c) Smart In Venture 2025- https://www.speedbits.io
 // Licensed under AGPL-3.0 (commercial licenses available); see LICENSE.
 
+using System.Globalization;
 using StorageLib.Abstractions;
 using UvfLib.Core.Api;
 using UvfLib.Core.Jwe;
@@ -149,8 +150,9 @@ namespace UvfLib.Master.Common
         }
 
         /// <summary>
-        /// Replaces or creates the file with one for which no earlier version counts any more. Files of interrupted saves are
-        /// renamed first, see <see cref="SetAsideTemporaryFilesAsync"/>.
+        /// Replaces or creates the file with one for which no earlier version counts any more. Right before the move, the
+        /// previous content is kept in a backup (<see cref="CreateBackupAsync"/>), and files of interrupted saves are renamed
+        /// (<see cref="SetAsideTemporaryFilesAsync"/>).
         /// </summary>
         /// <param name="fileName">The name of the file.</param>
         /// <param name="previous">The content that the file must still have, or null if it must be missing.</param>
@@ -167,6 +169,17 @@ namespace UvfLib.Master.Common
         /// <exception cref="IOException">The storage failed. The message says if the new file has to be kept.</exception>
         public Task ReplaceAsync(string fileName, byte[] expected, byte[] content, CancellationToken cancellationToken)
             => new VaultFileReplacement(this, fileName, content).ReplaceAsync(expected, cancellationToken);
+
+        /// <summary>
+        /// Keeps a content in <c>&lt;fileName&gt;.&lt;UTC time&gt;.&lt;32 hex digits&gt;.bak</c>, on the disk. No existing file
+        /// is replaced.
+        /// </summary>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public Task CreateBackupAsync(string fileName, byte[] content)
+        {
+            string time = DateTime.UtcNow.ToString(VaultManager.BackupTimestampFormat, CultureInfo.InvariantCulture);
+            return StorageFileContent.WriteNewAsync(_storage, PathOf($"{fileName}.{time}.{Guid.NewGuid():N}.bak"), content, CancellationToken.None);
+        }
 
         /// <summary>
         /// Gives the files of interrupted saves another name, so that none of them is ever put in place of a missing vault

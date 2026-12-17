@@ -9,8 +9,9 @@ namespace UvfLib.Master.Common
     /// is read. The seed ID in it is not authenticated, so a damaged file can be among the results.
     /// </summary>
     /// <remarks>
-    /// Links of the file system below "d" are not followed (see <see cref="StorageLinks"/>), and what they lead to is not
-    /// looked at. If "d" itself is one, nothing at all could be looked at, so that is an error, like every error of the storage.
+    /// A link of the file system at or below "d" (see <see cref="StorageLinks"/>) is an error, like every error of the
+    /// storage: the vault reads through links, but what they lead to is not looked at, so the result would be incomplete.
+    /// Storages that show the target in place of a link can't tell; there, the target is looked at like a folder of the vault.
     /// </remarks>
     internal sealed class UvfSeedIdScan(IStorage storage, string vaultBasePath)
     {
@@ -28,7 +29,7 @@ namespace UvfLib.Master.Common
         /// <param name="knownSeedIds">The IDs of the known seeds.</param>
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
         /// <returns>The number of files with another seed ID, and the paths of a few of them relative to the vault's folder.</returns>
-        /// <exception cref="IOException">The storage failed, or "d" is a link, so the result would be incomplete.</exception>
+        /// <exception cref="IOException">The storage failed, or there is a link, so the result would be incomplete.</exception>
         public async Task<(long Count, IReadOnlyList<string> Examples)> FindUnknownAsync(
             IReadOnlySet<int> knownSeedIds, CancellationToken cancellationToken)
         {
@@ -69,20 +70,23 @@ namespace UvfLib.Master.Common
             return (count, examples);
         }
 
-        /// <summary>The folders in a folder and the files that can have a header, without links.</summary>
+        /// <summary>The folders in a folder and the files that can have a header.</summary>
+        /// <exception cref="IOException">An entry is a link, or the storage can't address it.</exception>
         private async Task<List<FileObject>> ListAsync(string folder, CancellationToken cancellationToken)
         {
             var found = new List<FileObject>();
             foreach (FileObject item in await storage.ReadDirAsync(StoragePath(folder), readOnly: true, cancellationToken).ConfigureAwait(false))
             {
+                // Before the name is looked at: SFTP lists a link to a folder as a file.
                 string name = NameOf(item);
-                if (!item.IsDirectory && (!name.EndsWith(FileExtension, StringComparison.Ordinal) || NameShortening.IsSidecar(name)))
+                StorageLinks.EnsureAddressable(StoragePath(folder), item);
+                if (await _links.IsLinkAsync(StoragePath(folder + "/" + name), item, cancellationToken).ConfigureAwait(false))
                 {
-                    continue;
+                    throw new IOException(
+                        $"The vault contains a link of the file system, behind which no search for newer files is done. Remove it and try again: {folder}/{name}");
                 }
 
-                StorageLinks.EnsureAddressable(StoragePath(folder), item);
-                if (!await _links.IsLinkAsync(StoragePath(folder + "/" + name), item, cancellationToken).ConfigureAwait(false))
+                if (item.IsDirectory || (name.EndsWith(FileExtension, StringComparison.Ordinal) && !NameShortening.IsSidecar(name)))
                 {
                     found.Add(item);
                 }
