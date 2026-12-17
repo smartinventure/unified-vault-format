@@ -195,10 +195,12 @@ Other ABI behavior:
   (both formats). On a `LocalStorage` it keeps reading and writing the deleted file, as POSIX does. On storages reached
   through their own handle operations (SFTP, rclone and other storages whose handles are numbers) its writes, cuts and
   flushes fail with an `IOException` once the file is known to be gone (the deletion or the replacing move succeeded, or
-  the storage said the file is no longer there), and reading goes on. Closing it gives up what it still held, as the
+  after a failed deletion the storage said the file is no longer there), and reading goes on. Closing it gives up what it still held, as the
   file is gone, and throws an `IOException` if that was anything it had accepted, so the loss is never silent. Where a
-  failed move or deletion leaves it unclear whether the file is still there (the storage did not answer), the handle
-  keeps writing.
+  failed move or deletion leaves it unclear whether the file is still there (the storage did not answer, or a failed
+  move may have taken it along), the handle keeps writing until the vault does something at that path again (a
+  deletion, a move from or to it, a new file there, or any other open), or deletes or moves a folder above it; from then
+  on it is taken for gone.
   On a `MemoryStorage` its writes stay in its own copy; as such a handle copies its content to whatever file has the
   path it was opened with when it is closed, the vault closes a handle whose file was deleted, replaced or moved only
   while nothing is at that path, and else leaves it open until the storage closes all handles. Before, such a handle

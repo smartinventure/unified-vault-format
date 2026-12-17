@@ -17,7 +17,8 @@ namespace UvfLib.Master.Decorators
     /// is known to be gone (<see cref="OpenFileState.IsGone"/>) writes nothing any more: writes fail with an
     /// <see cref="IOException"/>, and what it still holds is given up when it is closed, as the file is gone; closing then
     /// throws if that was anything the handle had accepted. Reading goes on. A handle whose file was moved, or whose file
-    /// may still be there after a move or deletion failed, keeps working.</item>
+    /// may still be there after a move or deletion failed, keeps working; the latter only until the vault does something
+    /// at its path again.</item>
     /// </list>
     /// </summary>
     /// <param name="RefusesWritesWhenGone">Writes of a handle whose file is known to be gone fail.</param>

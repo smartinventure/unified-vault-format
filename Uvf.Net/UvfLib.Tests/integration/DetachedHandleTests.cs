@@ -140,11 +140,67 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(New.Concat(Old.Skip(New.Length)).ToArray(), await vault.Manager.ReadAllBytesAsync(FilePath));
         }
 
-        /// <summary>Refusing the writes of deleted files does not touch a file that was only moved.</summary>
+        /// <summary>
+        /// A deletion fails and so does the exists check, which leaves the file uncertain. What the vault does at the path
+        /// next ends the doubt: after a deletion that works and a new file there, the old handle never reaches that file.
+        /// </summary>
+        [TestMethod]
+        [DataRow(TestVaultFormat.Uvf, "delete")]
+        [DataRow(TestVaultFormat.Cryptomator, "delete")]
+        [DataRow(TestVaultFormat.Uvf, "replace")]
+        [DataRow(TestVaultFormat.Cryptomator, "replace")]
+        [DataRow(TestVaultFormat.Uvf, "directory")]
+        [DataRow(TestVaultFormat.Cryptomator, "directory")]
+        public async Task Delete_UncertainThenGoneForSure_OldHandleNeverReachesTheNewFile(TestVaultFormat format, string next)
+        {
+            await using Vault vault = await Vault.CreateAsync(format, "Numbered");
+            string path = next == "directory" ? "/d" + FilePath : FilePath;
+            if (next == "directory")
+            {
+                await vault.Manager.CreateDirectoryAsync("/d");
+            }
+
+            IntPtr old = await vault.Storage.OpenAsync(path, OpenFlags.Create | OpenFlags.ReadWrite);
+            await WriteAsync(vault, old, Old, path);
+            await vault.Storage.FlushToDiskAsync(path, old);
+            vault.Numbered!.LosesConnectionOnDelete = true;
+            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.DeleteFileAsync(path));
+            vault.Numbered.LosesConnectionOnDelete = false;
+
+            switch (next)
+            {
+                case "delete":
+                    await vault.Manager.DeleteFileAsync(path);
+                    await vault.Manager.WriteAllBytesAsync(path, New);
+                    break;
+                case "replace":
+                    await vault.Manager.WriteAllBytesAsync(OtherPath, New);
+                    await vault.Manager.MoveAsync(OtherPath, path, overwrite: true);
+                    break;
+                default:
+                    await vault.Manager.DeleteDirectoryAsync("/d");
+                    await vault.Manager.CreateDirectoryAsync("/d");
+                    await vault.Manager.WriteAllBytesAsync(path, New);
+                    break;
+            }
+
+            await TryAsync(() => WriteAsync(vault, old, Old, path));
+            await TryAsync(() => vault.Storage.FlushToDiskAsync(path, old));
+            CollectionAssert.AreEqual(New, await vault.Manager.ReadAllBytesAsync(path), "while the old handle is open");
+            await TryAsync(() => vault.Storage.CloseAsync(path, old));
+            CollectionAssert.AreEqual(New, await vault.Manager.ReadAllBytesAsync(path), "after it was closed");
+        }
+
+        /// <summary>
+        /// Refusing the writes of deleted files does not touch a file that was only moved: writing through the old handle
+        /// does not fail. Where the writes go is left to the storage: a MemoryStorage of StorageLib 2.2.1, below the
+        /// numbered handles, writes them to the old path, where they are lost; StorageLib 2.3.1 lets its handles follow the
+        /// file, and then this test can check the moved file's content.
+        /// </summary>
         [TestMethod]
         [DataRow(TestVaultFormat.Uvf)]
         [DataRow(TestVaultFormat.Cryptomator)]
-        public async Task Move_WhileOpenOnNumberedHandles_HandleKeepsWriting(TestVaultFormat format)
+        public async Task Move_WhileOpenOnNumberedHandles_WritesDoNotFail(TestVaultFormat format)
         {
             await using Vault vault = await Vault.CreateAsync(format, "Numbered");
             IntPtr handle = await vault.Storage.OpenAsync(FilePath, OpenFlags.Create | OpenFlags.ReadWrite);
@@ -159,12 +215,12 @@ namespace UvfLib.Tests.integration
             Assert.IsTrue(await vault.Manager.FileExistsAsync(OtherPath));
         }
 
-        private static async Task WriteAsync(Vault vault, IntPtr handle, byte[] data)
+        private static async Task WriteAsync(Vault vault, IntPtr handle, byte[] data, string path = FilePath)
         {
             GCHandle pin = GCHandle.Alloc(data, GCHandleType.Pinned);
             try
             {
-                await vault.Storage.WriteAsync(FilePath, handle, 0, data.Length, pin.AddrOfPinnedObject());
+                await vault.Storage.WriteAsync(path, handle, 0, data.Length, pin.AddrOfPinnedObject());
             }
             finally
             {

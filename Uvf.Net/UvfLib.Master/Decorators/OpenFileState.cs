@@ -45,8 +45,10 @@ namespace UvfLib.Master.Decorators
         public bool IsDetached { get; private set; }
 
         /// <summary>
-        /// The file is known to be gone: a deletion or a replacing move succeeded, or the storage said it is no longer
-        /// there. Not set where that is unclear.
+        /// The file is known to be gone: a deletion or a replacing move succeeded, or after a failed deletion the storage
+        /// said it is no longer there. After a failed move it is not set, even if the storage says the file left its path,
+        /// as it may be at the destination. A file that stays unclear is taken for gone as soon as the vault does something
+        /// at its path again (see <see cref="OpenFileRegistry"/>).
         /// </summary>
         public bool IsGone { get; private set; }
 
