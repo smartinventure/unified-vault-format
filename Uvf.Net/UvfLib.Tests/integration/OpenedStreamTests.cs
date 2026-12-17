@@ -30,11 +30,6 @@ namespace UvfLib.Tests.integration
 
             CollectionAssert.AreEqual(new byte[] { 9, 2, 3 }, await vault.ReadAllAsync());
 
-            if (format == TestVaultFormat.Cryptomator)
-            {
-                return; // its SetTimesAsync does not translate the path
-            }
-
             var time = new DateTime(2020, 5, 4, 3, 2, 0, DateTimeKind.Utc);
             await vault.Storage.SetTimesAsync(SharedVault.FilePath, time, time);
             Assert.AreEqual(time, (await vault.Storage.GetFileInfoAsync(SharedVault.FilePath)).LastModified.ToUniversalTime());
