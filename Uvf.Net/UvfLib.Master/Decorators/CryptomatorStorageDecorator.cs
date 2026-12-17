@@ -29,6 +29,7 @@ namespace UvfLib.Master.Decorators
         private readonly StorageLinks _links;
         private readonly CryptomatorEntryInspector _inspector;
         private readonly CryptomatorDirectoryRemover _remover;
+        private readonly CryptomatorFileFolders _fileFolders;
 
         public CryptomatorStorageDecorator(
             IStorage underlyingStorage,
@@ -49,11 +50,8 @@ namespace UvfLib.Master.Decorators
             _inspector = new CryptomatorEntryInspector(underlyingStorage, vault, _vaultBasePath);
             var planner = new CryptomatorDeletionPlanner(underlyingStorage, _links, _inspector, logger);
             _remover = new CryptomatorDirectoryRemover(underlyingStorage, _links, _inspector, planner, _underlyingFiles, _structure, logger);
+            _fileFolders = new CryptomatorFileFolders(underlyingStorage);
         }
-
-        /// <inheritdoc/>
-        private protected override async Task<string> GetStoredPathAsync(string virtualPath, CancellationToken cancellationToken)
-            => (await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false)).StoragePath;
 
         #region Directory Operations
 
@@ -149,14 +147,8 @@ namespace UvfLib.Master.Decorators
                     };
                 }
 
-                // Translate the virtual file path to the physical encrypted file path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(filePath).ConfigureAwait(false);
-                string encryptedFilePath = pathResult.StoragePath;
-
                 // A shortened file keeps its ciphertext in contents.c9r inside the .c9s directory.
-                string ciphertextFilePath = encryptedFilePath.EndsWith(".c9s")
-                    ? Path.Combine(encryptedFilePath, "contents.c9r")
-                    : encryptedFilePath;
+                string ciphertextFilePath = (await FindStoredFileAsync(filePath).ConfigureAwait(false)).File;
                 var encryptedFileInfo = await _underlyingStorage.TryGetFileInfoAsync(ciphertextFilePath, cancellationToken).ConfigureAwait(false);
                 if (encryptedFileInfo is null)
                 {
@@ -262,7 +254,7 @@ namespace UvfLib.Master.Decorators
             try
             {
                 if (_structure.Gates.Removals != removals
-                    && await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false) != storedPath)
+                    && (await FindStoredFileAsync(virtualPath).ConfigureAwait(false)).Entry != storedPath)
                 {
                     throw new DirectoryNotFoundException("The directory was deleted by somebody else.");
                 }
@@ -321,293 +313,6 @@ namespace UvfLib.Master.Decorators
         }
 
         #endregion
-
-        #region Stream Operations Override
-
-        /// <summary>
-        /// Opens a file for writing, handling Cryptomator's shortened filename structure
-        /// </summary>
-        public override async Task<Stream> OpenWriteAsync(string virtualPath, CancellationToken cancellationToken = default)
-        {
-            await CallerContext.LeaveAsync();
-            if (_disposed) throw new ObjectDisposedException(nameof(CryptomatorStorageDecorator));
-            
-            try
-            {
-                // 1. Ensure parent directory exists for the virtual path
-                string parentDir = ParentPathOf(virtualPath) ?? CryptomatorPath.Root;
-                if (parentDir != CryptomatorPath.Root && !await DirectoryExistsAsync(parentDir, cancellationToken).ConfigureAwait(false))
-                {
-                    await CreateDirectoryAsync(parentDir, cancellationToken).ConfigureAwait(false);
-                }
-                
-                // 2. Translate virtual path to physical path
-                long removals = _structure.Gates.Removals;
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
-                string physicalPath = pathResult.StoragePath;
-                
-                // 3. Check if this is a shortened filename (path ends with .c9s and requires directory creation)
-                if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
-                {
-                    // This is a shortened filename - create the proper directory structure
-                    await ClearLeftoverForFileAsync(virtualPath, physicalPath, cancellationToken).ConfigureAwait(false);
-                    using IDisposable gate = await KeepParentAsync(virtualPath, physicalPath, removals, cancellationToken).ConfigureAwait(false);
-                    return await CreateShortenedFileStreamAsync(virtualPath, physicalPath, pathResult, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    // Regular file - use base implementation
-                    return await base.OpenWriteAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "Error opening Cryptomator file for writing: {VirtualPath}", virtualPath);
-                throw new IOException($"Failed to open file '{virtualPath}' for writing: {ex.Message}", ex);
-            }
-        }
-
-        /// <inheritdoc/>
-        private protected override async Task CreateFileAsync(string virtualPath, CancellationToken cancellationToken)
-        {
-            string path = await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-            if (!path.EndsWith(".c9s", StringComparison.Ordinal))
-            {
-                await base.CreateFileAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            // Only this method makes the folder of a shortened name.
-            await using Stream created = await OpenWriteAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Opens a file for reading, handling Cryptomator's shortened filename structure
-        /// </summary>
-        public override async Task<Stream> OpenReadAsync(string virtualPath, CancellationToken cancellationToken = default)
-        {
-            await CallerContext.LeaveAsync();
-            if (_disposed) throw new ObjectDisposedException(nameof(CryptomatorStorageDecorator));
-            
-            try
-            {
-                // 1. Translate virtual path to physical path
-                var pathResult = await _cryptomatorTranslator.TranslateToStoragePathAsync(virtualPath).ConfigureAwait(false);
-                string physicalPath = pathResult.StoragePath;
-                
-                // 2. Check if this is a shortened filename (path ends with .c9s and requires directory creation)
-                if (physicalPath.EndsWith(".c9s") && pathResult.RequiresDirectoryCreation)
-                {
-                    // This is a shortened filename - read from the contents.c9r file
-                    return await OpenShortenedFileStreamAsync(physicalPath, pathResult, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    // Regular file - use base implementation
-                    return await base.OpenReadAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "Error opening Cryptomator file for reading: {VirtualPath}", virtualPath);
-                throw new IOException($"Failed to open file '{virtualPath}' for reading: {ex.Message}", ex);
-            }
-        }
-
-        /// <summary>
-        /// Opens a stream for reading from a shortened filename structure
-        /// </summary>
-        private async Task<Stream> OpenShortenedFileStreamAsync(
-            string shortenedDirectoryPath, 
-            VaultPathResult pathResult, 
-            CancellationToken cancellationToken)
-        {
-            // The shortenedDirectoryPath already points to the .c9s directory
-            // No need to remove extension - it's already the directory path
-            
-            // Open the contents.c9r file for reading
-            string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
-            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
-            
-            if (!await _underlyingStorage.FileExistsAsync(contentsFilePath, cancellationToken).ConfigureAwait(false))
-            {
-                throw new FileNotFoundException($"Shortened file contents not found: {contentsFilePath}");
-            }
-            
-            // Get underlying stream and wrap with decryption
-            return await OpenStreamAsync(target, OpenFlags.ReadOnly, VaultFileUse.Read, cancellationToken).ConfigureAwait(false);
-        }
-
-        private async Task<StoredFileTarget> ReserveShortenedFileAsync(string contentsFilePath, CancellationToken cancellationToken)
-            => new(contentsFilePath, await _underlyingFiles.ReserveAsync([contentsFilePath], cancellationToken).ConfigureAwait(false));
-
-        /// <summary>
-        /// Creates a stream for writing to a shortened filename structure
-        /// </summary>
-        private async Task<Stream> CreateShortenedFileStreamAsync(
-            string virtualPath, 
-            string shortenedDirectoryPath, 
-            VaultPathResult pathResult, 
-            CancellationToken cancellationToken)
-        {
-            // The shortenedDirectoryPath already points to the .c9s directory
-            // No need to remove extension - it's already the directory path
-            string contentsFilePath = Path.Combine(shortenedDirectoryPath, "contents.c9r");
-            using StoredFileTarget target = await ReserveShortenedFileAsync(contentsFilePath, cancellationToken).ConfigureAwait(false);
-            
-            // 1. Create the shortened directory (.c9s directory)
-            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false))
-            {
-                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false);
-            }
-            
-            // 2. Create the name.c9s file with the original encrypted filename
-            string nameFilePath = Path.Combine(shortenedDirectoryPath, "name.c9s");
-            if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken).ConfigureAwait(false))
-            {
-                // Get the original encrypted filename from the path translator
-                string originalEncryptedFilename = await GetOriginalEncryptedFilenameAsync(virtualPath, pathResult, cancellationToken).ConfigureAwait(false);
-                await WriteOriginalFilenameToNameFileAsync(nameFilePath, originalEncryptedFilename, cancellationToken).ConfigureAwait(false);
-            }
-            
-            // 3. Open the contents.c9r file for writing. It replaces an existing one, whose blocks have another key.
-            return await OpenStreamAsync(target, OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, VaultFileUse.WriteSequential, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Gets the full encrypted filename for a virtual path (the complete encrypted filename that would be used without shortening)
-        /// This is used for storing in name.c9s files
-        /// </summary>
-        private async Task<string> GetFullEncryptedFilenameAsync(
-            string virtualPath, 
-            VaultPathResult pathResult, 
-            CancellationToken cancellationToken)
-        {
-            // Extract the filename from the virtual path
-            string filename = CryptomatorPath.NameOf(CryptomatorPath.Normalize(virtualPath));
-            
-            // Encrypt the filename using the parent directory metadata
-            if (pathResult.ParentMetadata == null)
-            {
-                throw new InvalidOperationException($"Parent metadata not available for path: {virtualPath}");
-            }
-            
-            // Get the encrypted filename from the vault
-            string encryptedFilename = _vault.EncryptFilename(filename, pathResult.ParentMetadata);
-            
-            // The vault should return the encrypted filename with .c9r extension
-            // If it returns .c9s, it means the vault is applying shortening, but we want the full name
-            if (encryptedFilename.EndsWith(".c9s"))
-            {
-                // Convert back to what the .c9r filename would have been
-                // This is a workaround for the vault applying shortening internally
-                string baseEncrypted = encryptedFilename.Substring(0, encryptedFilename.Length - 4);
-                return baseEncrypted + ".c9r";
-            }
-            
-            // If it already ends with .c9r, return as-is
-            if (encryptedFilename.EndsWith(".c9r"))
-            {
-                return encryptedFilename;
-            }
-            
-            // If it doesn't have an extension, add .c9r
-            return encryptedFilename + ".c9r";
-        }
-
-        /// <summary>
-        /// Determines if a filename needs shortening according to Cryptomator specification
-        /// </summary>
-        private bool NeedsShortening(string encryptedFilenameWithExtension)
-        {
-            return encryptedFilenameWithExtension.Length > 220;
-        }
-
-        /// <summary>
-        /// Creates a shortened directory name from a long encrypted filename
-        /// </summary>
-        private string CreateShortenedDirectoryName(string longEncryptedFilename)
-        {
-            // Use the NameShorteningHelper from the Core library
-            return NameShorteningHelper.CreateShortenedDirectoryName(longEncryptedFilename);
-        }
-
-        /// <summary>
-        /// Gets the shortened encrypted filename for a virtual path (for use as directory names)
-        /// This is used for creating .c9s directory names
-        /// </summary>
-        private async Task<string> GetShortenedEncryptedFilenameAsync(
-            string virtualPath, 
-            VaultPathResult pathResult, 
-            CancellationToken cancellationToken)
-        {
-            // For shortened filenames, we can use the vault's method which applies shortening
-            string filename = CryptomatorPath.NameOf(CryptomatorPath.Normalize(virtualPath));
-            
-            if (pathResult.ParentMetadata == null)
-            {
-                throw new InvalidOperationException($"Parent metadata not available for path: {virtualPath}");
-            }
-            
-            string encryptedFilename = _vault.EncryptFilename(filename, pathResult.ParentMetadata);
-            
-            // Convert .c9r to .c9s for shortened directory names
-            if (encryptedFilename.EndsWith(".c9r"))
-            {
-                encryptedFilename = encryptedFilename.Substring(0, encryptedFilename.Length - 4) + ".c9s";
-            }
-            
-            return encryptedFilename;
-        }
-
-        /// <summary>
-        /// Gets the original encrypted filename for a virtual path (legacy method)
-        /// </summary>
-        private async Task<string> GetOriginalEncryptedFilenameAsync(
-            string virtualPath, 
-            VaultPathResult pathResult, 
-            CancellationToken cancellationToken)
-        {
-            // Use the full encrypted filename method
-            return await GetFullEncryptedFilenameAsync(virtualPath, pathResult, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Writes the original encrypted filename to the name.c9s file
-        /// </summary>
-        private async Task WriteOriginalFilenameToNameFileAsync(
-            string nameFilePath, 
-            string originalEncryptedFilename, 
-            CancellationToken cancellationToken)
-        {
-            // The name.c9s file contains the original encrypted filename as PLAINTEXT
-            // The originalEncryptedFilename is already encrypted, so we just store it as-is
-            byte[] originalFilenameBytes = System.Text.Encoding.UTF8.GetBytes(originalEncryptedFilename);
-            
-            // Open the name.c9s file for writing and write as plaintext
-            var nameFileHandle = await _underlyingStorage.OpenAsync(nameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
-            
-            try
-            {
-                // Write the encrypted filename as plaintext (no additional encryption)
-                IntPtr dataPtr = System.Runtime.InteropServices.Marshal.AllocHGlobal(originalFilenameBytes.Length);
-                try
-                {
-                    System.Runtime.InteropServices.Marshal.Copy(originalFilenameBytes, 0, dataPtr, originalFilenameBytes.Length);
-                    await _underlyingStorage.WriteAsync(nameFilePath, nameFileHandle, 0, originalFilenameBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    System.Runtime.InteropServices.Marshal.FreeHGlobal(dataPtr);
-                }
-            }
-            finally
-            {
-                await _underlyingStorage.CloseAsync(nameFilePath, nameFileHandle, cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        #endregion
-
     }
-} 
+}
+

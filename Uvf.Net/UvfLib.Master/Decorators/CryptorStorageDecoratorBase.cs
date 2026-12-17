@@ -14,7 +14,7 @@ namespace UvfLib.Master.Decorators
     /// format-specific implementations of path translation and directory operations.
     /// Implements both IStorage (IntPtr-based) and IStreamStorage (Stream-based) for maximum flexibility.
     /// </summary>
-    public abstract class CryptorStorageDecoratorBase : IStorage, IStreamStorage
+    public abstract partial class CryptorStorageDecoratorBase : IStorage, IStreamStorage
     {
         protected readonly IStorage _underlyingStorage;
         private protected readonly UnderlyingFiles _underlyingFiles;
@@ -378,52 +378,6 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="FileNotFoundException">There is no such entry.</exception>
         private protected virtual Task<string> GetStoredEntryPathAsync(string virtualPath, CancellationToken cancellationToken)
             => Task.FromResult(virtualPath);
-
-        /// <summary>
-        /// Like <see cref="ReserveFileAsync"/>, for a file that is created there if it does not exist. The result is
-        /// disposed as soon as the file exists.
-        /// </summary>
-        private protected virtual Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
-            => ReserveNewFileAsync(() => GetStoredPathAsync(virtualPath, cancellationToken), cancellationToken);
-
-        /// <summary>
-        /// Reserves a file and keeps its directory from being removed until the file exists.
-        /// </summary>
-        /// <param name="findPath">Finds the path in the storage. Is called again if a directory was removed meanwhile.</param>
-        /// <param name="cancellationToken">Ends the waiting for other calls on the file.</param>
-        private protected async Task<StoredFileTarget> ReserveNewFileAsync(Func<Task<string>> findPath, CancellationToken cancellationToken)
-        {
-            while (true)
-            {
-                long removals = _structure.Gates.Removals;
-                string path = await findPath().ConfigureAwait(false);
-                FileReservation reserved = await _underlyingFiles.ReserveAsync([path], cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    IDisposable gate = _structure.Gates.EnterToCreate(Path.GetDirectoryName(path)!);
-                    if (_structure.Gates.Removals == removals)
-                    {
-                        return new StoredFileTarget(path, reserved, gate);
-                    }
-
-                    gate.Dispose(); // the parent directory may have been deleted since it was found
-                }
-                catch
-                {
-                    reserved.Dispose();
-                    throw;
-                }
-
-                reserved.Dispose();
-            }
-        }
-
-        /// <summary>Finds the place of a file and waits until nobody else opens, writes, moves or deletes it.</summary>
-        private protected async Task<StoredFileTarget> ReserveFileAsync(string virtualPath, CancellationToken cancellationToken)
-        {
-            string path = await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-            return new StoredFileTarget(path, await _underlyingFiles.ReserveAsync([path], cancellationToken).ConfigureAwait(false));
-        }
 
         /// <summary>The directory a virtual path is in, by the path rules of the format.</summary>
         private protected virtual string? ParentPathOf(string virtualPath) => Path.GetDirectoryName(virtualPath);

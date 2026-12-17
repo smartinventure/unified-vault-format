@@ -35,15 +35,9 @@ namespace UvfLib.Master.Decorators
                     return false;
                 }
 
-                string stored = (await _cryptomatorTranslator.TranslateToStoragePathAsync(path).ConfigureAwait(false)).StoragePath;
-                if (!stored.EndsWith(".c9s", StringComparison.Ordinal))
-                {
-                    return await _underlyingStorage.FileExistsAsync(stored, cancellationToken).ConfigureAwait(false);
-                }
-
                 // A shortened file is a .c9s folder with contents.c9r.
-                return await _underlyingStorage.DirectoryExistsAsync(stored, cancellationToken).ConfigureAwait(false)
-                    && await _underlyingStorage.FileExistsAsync(Path.Combine(stored, ShortenedContentsFileName), cancellationToken).ConfigureAwait(false);
+                string stored = (await FindStoredFileAsync(path).ConfigureAwait(false)).File;
+                return await _underlyingStorage.FileExistsAsync(stored, cancellationToken).ConfigureAwait(false);
             }, filePath);
 
         /// <summary>

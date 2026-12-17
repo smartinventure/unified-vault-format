@@ -129,17 +129,6 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        /// <inheritdoc/>
-        private protected override Task<StoredFileTarget> PrepareFileCreationAsync(string virtualPath, CancellationToken cancellationToken)
-            => ReserveNewFileAsync(
-                async () =>
-                {
-                    string stored = await GetStoredPathAsync(virtualPath, cancellationToken).ConfigureAwait(false);
-                    await ClearLeftoverForFileAsync(virtualPath, stored, cancellationToken).ConfigureAwait(false);
-                    return stored;
-                },
-                cancellationToken);
-
         /// <summary>The folder of the entry at a path, the directory ID in its dir.c9r, and the content directories above.</summary>
         /// <exception cref="DirectoryNotFoundException">A directory on the way is missing.</exception>
         private async Task<CryptomatorStoredDirectory> FindStoredDirectoryAsync(string directoryPath, CancellationToken cancellationToken)

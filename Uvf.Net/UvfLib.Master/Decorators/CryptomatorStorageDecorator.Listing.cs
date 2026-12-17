@@ -78,17 +78,17 @@ namespace UvfLib.Master.Decorators
             }
 
             string path = CryptomatorPath.Combine(virtualPath, entry.Value.Name);
-            long size = entry.Value.IsDirectory ? 0 : await CleartextSizeAsync(content, storedName, item, cancellationToken).ConfigureAwait(false);
+            FileObject stored = entry.Value.IsDirectory ? item : await StoredFileOfAsync(content, storedName, item, cancellationToken).ConfigureAwait(false);
             return new FileObject(path)
             {
                 IsDirectory = entry.Value.IsDirectory,
                 Filename = entry.Value.Name,
                 RealPath = path,
                 VirtualPath = path,
-                Size = size,
-                CreationTime = item.CreationTime,
-                LastModified = item.LastModified,
-                LastAccessTime = item.LastAccessTime,
+                Size = entry.Value.IsDirectory ? 0 : _vault.CalculateExpectedDecryptedSize(stored.Size),
+                CreationTime = stored.CreationTime,
+                LastModified = stored.LastModified,
+                LastAccessTime = stored.LastAccessTime,
                 SC = this
             };
         }
@@ -127,7 +127,7 @@ namespace UvfLib.Master.Decorators
                 string longName = await ReadOriginalFilenameFromShortenedDirectoryAsync(content, storedName, cancellationToken).ConfigureAwait(false);
                 string name = await DecryptShortenedFilenameAsync(storedName, longName, metadata, cancellationToken).ConfigureAwait(false);
                 string folder = Path.Combine(content, storedName);
-                if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, ShortenedContentsFileName), cancellationToken).ConfigureAwait(false))
+                if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false))
                 {
                     return (name, false);
                 }
@@ -147,18 +147,14 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        /// <summary>The cleartext size of a file: of its .c9r, or of the contents.c9r in its .c9s folder.</summary>
-        private async Task<long> CleartextSizeAsync(string content, string storedName, FileObject item, CancellationToken cancellationToken)
-        {
-            if (!storedName.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal))
-            {
-                return _vault.CalculateExpectedDecryptedSize(item.Size);
-            }
-
-            FileObject contents = await _underlyingStorage.GetFileInfoAsync(
-                Path.Combine(content, storedName, ShortenedContentsFileName), cancellationToken).ConfigureAwait(false);
-            return _vault.CalculateExpectedDecryptedSize(contents.Size);
-        }
+        /// <summary>
+        /// The file with the ciphertext of a listed file: the .c9r itself, or the contents.c9r in its .c9s folder. Its size
+        /// and its times are those of the file, as in Cryptomator and in <see cref="TryGetFileInfoAsync"/>.
+        /// </summary>
+        private async Task<FileObject> StoredFileOfAsync(string content, string storedName, FileObject item, CancellationToken cancellationToken)
+            => storedName.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal)
+                ? await _underlyingStorage.GetFileInfoAsync(Path.Combine(content, storedName, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false)
+                : item;
 
         /// <summary>
         /// Checks if a filename is a metadata file that should be skipped during directory enumeration.

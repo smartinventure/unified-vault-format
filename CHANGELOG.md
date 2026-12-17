@@ -158,6 +158,16 @@ Other ABI behavior:
 - Cryptomator: a listing leaves out a `.c9r` name that does not decrypt, such as the copies a sync service makes when
   two versions meet (`dirid (1).c9r`, `name (1).c9r`), and logs its ciphertext name, as Cryptomator does. Before, one
   such name made the whole listing fail.
+- Cryptomator: a file with a long name (stored as a `<hash>.c9s` folder with `contents.c9r` and `name.c9s`) works
+  through handles as through streams: opening it to create, truncate, read or write, `SetLength`, `SetTimesAsync` and
+  `GetFileInfoAsync` all use its `contents.c9r`, as Cryptomator does. Before, creating it through a handle stored a
+  plain file `<hash>.c9s` that neither a listing nor Cryptomator showed, and opening an existing one through a handle
+  failed ("Not a file"). Creating it through a handle now writes what a stream writes: the folder, `name.c9s`, then
+  `contents.c9r`. `IStreamStorage.OpenAsync` with `Create` keeps the content of such a file that somebody else created
+  meanwhile, as it does for short names; before, it truncated it.
+- Cryptomator: a listing reports the times of a file with a long name from its `contents.c9r`, as `GetFileInfoAsync`
+  does and `SetTimesAsync` sets them, and as Cryptomator does for both. Before, it reported those of the `.c9s` folder,
+  so a time that was set did not show in a listing.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

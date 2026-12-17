@@ -4,9 +4,6 @@ namespace UvfLib.Master.Decorators
 {
     public partial class CryptomatorStorageDecorator
     {
-        /// <summary>The name of the file with the ciphertext of a file whose name is shortened, in its .c9s folder.</summary>
-        private const string ShortenedContentsFileName = "contents.c9r";
-
         /// <inheritdoc/>
         private protected override string? ParentPathOf(string virtualPath) => CryptomatorPath.ParentOf(CryptomatorPath.Normalize(virtualPath));
 
@@ -18,10 +15,10 @@ namespace UvfLib.Master.Decorators
         private protected override async Task<string> GetStoredEntryPathAsync(string virtualPath, CancellationToken cancellationToken)
         {
             string path = CryptomatorPath.Normalize(virtualPath);
-            string stored = (await _cryptomatorTranslator.TranslateToStoragePathAsync(path).ConfigureAwait(false)).StoragePath;
+            CryptomatorStoredFile stored = await FindStoredFileAsync(path).ConfigureAwait(false);
             if (path == CryptomatorPath.Root || await DirectoryExistsAsync(path, cancellationToken).ConfigureAwait(false))
             {
-                return stored;
+                return stored.Entry;
             }
 
             if (!await FileExistsAsync(path, cancellationToken).ConfigureAwait(false))
@@ -29,7 +26,7 @@ namespace UvfLib.Master.Decorators
                 throw new FileNotFoundException($"Not found: {virtualPath}");
             }
 
-            return stored.EndsWith(".c9s", StringComparison.Ordinal) ? Path.Combine(stored, ShortenedContentsFileName) : stored;
+            return stored.File;
         }
     }
 }

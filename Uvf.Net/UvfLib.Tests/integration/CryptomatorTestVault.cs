@@ -83,14 +83,29 @@ namespace UvfLib.Tests.integration
             }
         }
 
-        /// <summary>Reads a file through a stream: a long name can't be opened through a handle (see <see cref="WriteLongAsync"/>).</summary>
+        /// <summary>Reads a file through a stream.</summary>
         public Task<byte[]> ReadAsync(string path) => Manager.ReadAllBytesAsync(path);
 
-        /// <summary>
-        /// Writes a file with a long name through a stream. Through a handle, a new file with a long name is stored as a
-        /// file &lt;hash&gt;.c9s instead of a folder with contents.c9r, which neither a listing nor Cryptomator shows; that
-        /// fault predates this helper and is not what these tests are about.
-        /// </summary>
+        /// <summary>Reads a whole file through a handle.</summary>
+        public async Task<byte[]> ReadHandleAsync(string path)
+        {
+            long size = (await Storage.GetFileInfoAsync(path)).Size;
+            byte[] buffer = new byte[size + 16];
+            IntPtr handle = await Storage.OpenAsync(path, OpenFlags.ReadOnly);
+            GCHandle pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                int read = await Storage.ReadAsync(path, handle, 0, buffer.Length, pin.AddrOfPinnedObject());
+                return buffer[..read];
+            }
+            finally
+            {
+                pin.Free();
+                await Storage.CloseAsync(path, handle);
+            }
+        }
+
+        /// <summary>Writes a file with a long name through a stream, the other way to write a file.</summary>
         public Task WriteLongAsync(string path, byte[]? data = null) => Manager.WriteAllBytesAsync(path, data ?? Content);
 
         /// <summary>
