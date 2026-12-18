@@ -359,9 +359,12 @@ Other ABI behavior:
   it and the first one overwrote each other's data. Now a later handle shares the file with the first one. That is also so
   for any other failed move on a local folder that left the files as they were. On other storages, it is still not so if
   nothing was written yet to the file at the destination: what is there then can be a part of the moved file.
-- On Windows, the storage below a vault gets paths with `/` only. Before, they had `\` in places
-  (`/d/44/XYZ\name.uvf`). StorageLib's local, SFTP, rclone and memory storages read both alike, so nothing changes with
-  them. Another `IStorage` that takes `\` as part of a name, as object stores do, got a layout that no other system finds.
+- A folder of the vault that is given with a double `/` (`/vault//`), or on Windows with a `\` at its end, did not stop a
+  file from being created in a directory that was deleted at that moment. The file was reported as stored, but belonged to
+  no directory. Now the deletion or the creation fails, as with any other folder.
+- On Windows, the storage below a vault gets paths with `/` only, also if the folder of the vault was given with `\`.
+  Before, they had `\` in places (`/d/44/XYZ\name.uvf`). StorageLib's local, SFTP, rclone and memory storages read both
+  alike, so nothing changes with them. Another `IStorage` that takes `\` as part of a name, as object stores do, got a layout that no other system finds.
 - Seeds are also wiped when a decrypted `vault.uvf` is refused (for instance an older one, with pins), and when a
   recovery fails because the new password is not valid.
 

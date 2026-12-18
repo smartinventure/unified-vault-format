@@ -136,7 +136,7 @@ namespace UvfLib.Master
         private async Task InitializeNewCryptomatorVaultAsync(IStorage storage, char[] password, string vaultBasePath, bool ownsStorage)
         {
             _baseStorage = storage ?? throw new ArgumentNullException(nameof(storage));
-            _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
+            _vaultBasePath = Common.StoragePaths.BaseOf(vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath)));
             _ownsStorage = ownsStorage;
             _vaultFormat = VaultFormat.CryptomatorV8;
 
@@ -202,7 +202,7 @@ namespace UvfLib.Master
         private async Task InitializeExistingCryptomatorVaultAsync(IStorage storage, char[] password, string vaultBasePath, bool ownsStorage)
         {
             _baseStorage = storage;
-            _vaultBasePath = vaultBasePath;
+            _vaultBasePath = Common.StoragePaths.BaseOf(vaultBasePath);
             _ownsStorage = ownsStorage;
             _vaultFormat = VaultFormat.CryptomatorV8;
 

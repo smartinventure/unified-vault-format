@@ -36,7 +36,7 @@ namespace UvfLib.Master.Decorators
             _underlyingFiles = new UnderlyingFiles(underlyingStorage);
             _structure = new StructureLocks(_underlyingFiles.Guard);
             _vault = vault ?? throw new ArgumentNullException(nameof(vault));
-            _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
+            _vaultBasePath = StoragePaths.BaseOf(vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath)));
         }
 
         #region Property Delegation

@@ -90,6 +90,7 @@ namespace UvfLib.Master
             bool isNew = false)
         {
             ArgumentNullException.ThrowIfNull(storage);
+            vaultBasePath = StoragePaths.BaseOf(vaultBasePath);
             var manager = new VaultManager
             {
                 _baseStorage = storage,

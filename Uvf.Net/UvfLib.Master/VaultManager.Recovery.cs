@@ -237,7 +237,7 @@ namespace UvfLib.Master
 
             using (payload)
             {
-                return await new Common.UvfVaultRecovery(storage, vaultBasePath)
+                return await new Common.UvfVaultRecovery(storage, Common.StoragePaths.BaseOf(vaultBasePath))
                     .RecoverAsync(payload, newPassword, pins ?? SeedPins.None, cancellationToken).ConfigureAwait(false);
             }
         }

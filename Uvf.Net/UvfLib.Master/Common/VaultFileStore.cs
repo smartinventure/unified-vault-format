@@ -40,7 +40,7 @@ namespace UvfLib.Master.Common
             ArgumentNullException.ThrowIfNull(storage);
             ArgumentException.ThrowIfNullOrEmpty(vaultBasePath);
             _storage = storage;
-            _vaultBasePath = vaultBasePath;
+            _vaultBasePath = StoragePaths.BaseOf(vaultBasePath);
         }
 
         public string PathOf(string fileName) => StoragePaths.Combine(_vaultBasePath, fileName);

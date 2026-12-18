@@ -7,6 +7,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using StorageLib.Abstractions;
+using UvfLib.Core.Uvf;
+using UvfLib.Master;
 
 namespace UvfLib.Tests.integration
 {
@@ -28,9 +30,18 @@ namespace UvfLib.Tests.integration
             [TestVaultFormat.Cryptomator, LongName],
         ];
 
-        private static async Task<RecordedVault> CreateAsync(TestVaultFormat format, params string[] directories)
+        /// <summary>Folders of a vault that are written in an unusual way. On Windows, <c>\</c> is a separator too.</summary>
+        public static IEnumerable<object[]> FormatsAndBases =>
+            from TestVaultFormat format in new[] { TestVaultFormat.Uvf, TestVaultFormat.Cryptomator }
+            from string basePath in OperatingSystem.IsWindows() ? new[] { "/vault//", @"vault\", @"\my\vault\" } : ["/vault//", "/my//vault"]
+            select new object[] { format, basePath };
+
+        private static Task<RecordedVault> CreateAsync(TestVaultFormat format, params string[] directories)
+            => CreateInAsync(VaultManager.StorageRoot, format, directories);
+
+        private static async Task<RecordedVault> CreateInAsync(string basePath, TestVaultFormat format, params string[] directories)
         {
-            RecordedVault vault = await RecordedVault.CreateAsync(format);
+            RecordedVault vault = await RecordedVault.CreateAsync(format, basePath: basePath);
             foreach (string directory in directories)
             {
                 await vault.Manager.EncryptingStorage.CreateDirectoryAsync(directory);
@@ -41,6 +52,9 @@ namespace UvfLib.Tests.integration
 
         /// <summary>Not one of the small files that are read to find a directory.</summary>
         private static bool IsContent(string path) => Path.GetFileName(path) is not ("dir.uvf" or "dir.c9r" or "name.c9s");
+
+        private static int CountContent(RecordedVault vault)
+            => vault.PhysicalFiles().Count(path => IsContent(path) && Path.GetFileName(path) != "dirid.c9r" && !NameShortening.IsSidecar(Path.GetFileName(path)));
 
         /// <summary>Runs two calls at the same time that cannot both succeed. Returns whether the second one did.</summary>
         private static async Task<bool> FinishAsync(StorageGate gate, Task second)
@@ -63,7 +77,14 @@ namespace UvfLib.Tests.integration
         public async Task DeleteDirectoryAsync_WhileAFileIsCreatedInIt_FileIsNotLost(TestVaultFormat format, string name)
         {
             await using RecordedVault vault = await CreateAsync(format, "/d");
+            await AssertNotLostWhileDeletedAsync(vault, name);
+        }
+
+        /// <summary>Deletes the folder "/d" while a file is created in it.</summary>
+        private static async Task AssertNotLostWhileDeletedAsync(RecordedVault vault, string name)
+        {
             IStorage storage = vault.Manager.EncryptingStorage;
+            int before = CountContent(vault);
             var gate = new StorageGate(vault.Recorder, nameof(IStorage.OpenAsync), IsContent);
             Task create = Task.Run(() => vault.Manager.WriteAllBytesAsync($"/d/{name}", Content));
             await gate.Reached;
@@ -72,11 +93,21 @@ namespace UvfLib.Tests.integration
             await create.WaitAsync(Soon);
 
             Assert.IsFalse(isDeleted && await storage.DirectoryExistsAsync("/d"), "deleted, but still there");
+            Assert.AreEqual(isDeleted ? before : before + 1, CountContent(vault), "a file that belongs to no directory");
             if (!isDeleted)
             {
                 CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync($"/d/{name}"));
                 Assert.AreEqual(1, (await storage.ReadDirAsync("/d")).Count());
             }
+        }
+
+        /// <summary>Both must mean the same directory, however the folder of the vault is written.</summary>
+        [DataTestMethod]
+        [DynamicData(nameof(FormatsAndBases))]
+        public async Task DeleteDirectoryAsync_WhileAFileIsCreatedInItInAnUnusualBase_FileIsNotLost(TestVaultFormat format, string basePath)
+        {
+            await using RecordedVault vault = await CreateInAsync(basePath, format, "/d");
+            await AssertNotLostWhileDeletedAsync(vault, "new.bin");
         }
 
         [DataTestMethod]

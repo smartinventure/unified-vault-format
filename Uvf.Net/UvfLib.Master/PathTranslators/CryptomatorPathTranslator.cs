@@ -33,7 +33,7 @@ namespace UvfLib.Master.PathTranslators
             _underlyingStorage = underlyingStorage ?? throw new ArgumentNullException(nameof(underlyingStorage));
             
             // vaultBasePath is required when LocalStorage is initialized with root path
-            _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
+            _vaultBasePath = StoragePaths.BaseOf(vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath)));
             
             if (!_vault.IsCryptomatorV8())
             {
