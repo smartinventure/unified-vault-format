@@ -32,7 +32,10 @@ namespace UvfLib.Master
         /// <exception cref="InvalidOperationException">This is not an open UVF vault.</exception>
         public IReadOnlyList<VaultRecipient> Users => OpenVaultFile.Users;
 
-        /// <summary>Lets a user open the vault with a password. See <see cref="UvfVaultFile.AddPasswordUser"/>.</summary>
+        /// <summary>
+        /// Lets a user open the vault with a password. See <see cref="UvfVaultFile.AddPasswordUser"/>. The user ID is stored
+        /// unencrypted in <c>vault.uvf</c>: use a random, opaque one (for example a UUID), not a name or e-mail address.
+        /// </summary>
         /// <exception cref="UvfLib.Core.Api.InvalidCredentialException">The admin password is wrong.</exception>
         /// <exception cref="UvfLib.Core.Api.VaultFileChangedException">The stored file is not the one that was opened.</exception>
         public Task AddUserAsync(char[] adminPassword, string userId, char[] userPassword, CancellationToken cancellationToken = default)
@@ -40,7 +43,7 @@ namespace UvfLib.Master
 
         /// <summary>
         /// Lets a user open the vault with a private key (P-384). See <see cref="UvfVaultFile.AddPublicKeyUser"/> and, for
-        /// the exceptions, <see cref="AddUserAsync"/>.
+        /// the exceptions, <see cref="AddUserAsync"/>. The user ID is stored unencrypted, as there.
         /// </summary>
         public Task AddPublicKeyUserAsync(char[] adminPassword, string userId, byte[] publicKeySpki, CancellationToken cancellationToken = default)
             => EditVaultFileAsync(new VaultFileEdit(adminPassword, file => file.AddPublicKeyUser(userId, publicKeySpki)), cancellationToken);

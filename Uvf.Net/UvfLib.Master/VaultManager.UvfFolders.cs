@@ -14,7 +14,9 @@ namespace UvfLib.Master
         /// <summary>Like <see cref="AddUserAsync"/>.</summary>
         /// <param name="vaultPath">The vault's folder.</param>
         /// <param name="adminPassword">The admin password.</param>
-        /// <param name="userId">The new user.</param>
+        /// <param name="userId">
+        /// The new user. It is stored unencrypted in <c>vault.uvf</c>: use a random, opaque ID, not a name or e-mail address.
+        /// </param>
         /// <param name="userPassword">The new user's password.</param>
         /// <param name="pins">See <see cref="LoadUvfVaultAsync(string, char[], string, SeedPins, Microsoft.Extensions.Logging.ILogger)"/>.</param>
         /// <returns>The digests to pin from now on.</returns>

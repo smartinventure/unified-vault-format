@@ -12,7 +12,10 @@ namespace UvfLib.Master.Exports
         // Every function here opens vault.uvf with the seed pins and, if it changes the file, hands back the digests to
         // pin from then on (see Edit). A vault that is open at the same time has to be loaded again afterwards.
 
-        /// <summary>Lets a user open the vault with a password (requires the admin password).</summary>
+        /// <summary>
+        /// Lets a user open the vault with a password (requires the admin password). The user ID is stored unencrypted in
+        /// vault.uvf: use a random, opaque one (for example a UUID), not a name or e-mail address.
+        /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_add_user")]
         public static unsafe int AddUserToVault(
             byte* vaultPathBytes, int vaultPathLength,
@@ -40,7 +43,10 @@ namespace UvfLib.Master.Exports
             }
         }
 
-        /// <summary>Lets a user open the vault with a key pair; the user's password is not needed.</summary>
+        /// <summary>
+        /// Lets a user open the vault with a key pair; the user's password is not needed. The user ID is stored unencrypted
+        /// in vault.uvf: use a random, opaque one (for example a UUID), not a name or e-mail address.
+        /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_add_user_by_public_key")]
         public static unsafe int AddUserByPublicKey(
             byte* vaultPathBytes, int vaultPathLength,

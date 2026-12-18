@@ -326,6 +326,10 @@ int titan_vault_get_seed_digests(
  * and IDs that start with "kid:" (in any case) are reserved for the names
  * titan_vault_get_vault_users gives others: TITAN_VAULT_ERROR_INVALID_PARAMETER.
  * The same holds for titan_vault_add_user_by_public_key.
+ * The user ID is stored UNENCRYPTED in vault.uvf: anyone who can read the file
+ * can read it, without a password. Use a random, opaque ID (for example a
+ * UUID) instead of a name or e-mail address, and let the application keep the
+ * display name that belongs to it somewhere protected.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_add_user(
@@ -497,6 +501,8 @@ int titan_vault_generate_user_keypair(
 /**
  * Grant a user access by their public key (SubjectPublicKeyInfo); the user's
  * password is not needed. Compare the key's fingerprint with the user first.
+ * The user ID is stored UNENCRYPTED in vault.uvf, as for titan_vault_add_user:
+ * use a random, opaque ID, not a name or e-mail address.
  * Seed pins and digests as in the section above.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */

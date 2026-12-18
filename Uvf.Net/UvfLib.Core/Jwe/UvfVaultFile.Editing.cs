@@ -36,7 +36,11 @@ public sealed partial class UvfVaultFile
     /// <summary>
     /// Adds a user with a password. Every application that supports PBES2-HS512+A256KW can open the vault with it.
     /// </summary>
-    /// <param name="userId">1 to 128 bytes in UTF-8, without control characters. It is normalized to NFC.</param>
+    /// <param name="userId">
+    /// 1 to 128 bytes in UTF-8, without control characters. It is normalized to NFC. It is stored unencrypted in the vault
+    /// file, so anyone who can read the file can read it: use a random, opaque ID (for example a UUID) instead of a name
+    /// or e-mail address, and keep the display name that belongs to it somewhere protected.
+    /// </param>
     /// <param name="password">The password, which still belongs to the caller.</param>
     /// <exception cref="ArgumentException">The user ID is not allowed.</exception>
     /// <exception cref="InvalidOperationException">A user with this ID exists, or the file is full.</exception>
@@ -49,7 +53,11 @@ public sealed partial class UvfVaultFile
     }
 
     /// <summary>Adds a user with a key pair on the curve P-384.</summary>
-    /// <param name="userId">1 to 128 bytes in UTF-8, without control characters. It is normalized to NFC.</param>
+    /// <param name="userId">
+    /// 1 to 128 bytes in UTF-8, without control characters. It is normalized to NFC. It is stored unencrypted in the vault
+    /// file, so anyone who can read the file can read it: use a random, opaque ID (for example a UUID) instead of a name
+    /// or e-mail address, and keep the display name that belongs to it somewhere protected.
+    /// </param>
     /// <param name="spki">The public key as SubjectPublicKeyInfo.</param>
     /// <exception cref="ArgumentException">The user ID is not allowed, or the key is not a public key on P-384.</exception>
     /// <exception cref="InvalidOperationException">A user with this ID exists, or the file is full.</exception>
