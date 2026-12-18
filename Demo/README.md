@@ -17,7 +17,6 @@ the same `--format/--benchmark/--size/--cryptomator-interop` switches:
 | [`Rust/`](Rust/) | the native `TitanVault` C ABI | [`libloading`](https://crates.io/crates/libloading) |
 | [`Go/`](Go/) | the native `TitanVault` C ABI | [`purego`](https://github.com/ebitengine/purego) (no cgo) |
 | [`Swift/`](Swift/) | the native `TitanVault` C ABI | C module map + `dlopen` (macOS/Linux) |
-| [`Dart/`](Dart/) | the native `TitanVault` C ABI | `dart:ffi` |
 | [`Php/`](Php/) | the native `TitanVault` C ABI | PHP `FFI` (WSL/Linux) |
 
 The native demos all consume the canonical C header
@@ -221,5 +220,4 @@ Python and C++ demos (`delete_empty_directory` also in Rust and Go). "–" = not
 **real Cryptomator vault** and byte-verifies 3 files, and runs a quick throughput **benchmark**. See
 each folder's `README.md` for run commands and flags (`--format`, `--benchmark`, `--cryptomator-interop`).
 
-> The Dart demo's source (`Dart/bin/`) is not in the repository: the root `.gitignore` excludes every
-> `bin/` folder.
+> `Dart/` has no runnable demo yet: its source (`Dart/bin/`) is not in the repository.

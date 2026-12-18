@@ -4,7 +4,7 @@
 
 A **universal implementation of the [Unified Vault Format (UVF)](https://github.com/encryption-alliance/unified-vault-format)** — the next-generation, open vault format developed by the [Encryption Alliance](https://github.com/encryption-alliance) (teams behind Cryptomator and Cyberduck) with full **[Cryptomator](https://cryptomator.org/)** compatibility. It provides secure client-side encryption for files and folders stored locally or in the cloud, kept in a secure "vault" where file contents, file names, and the directory structure are all encrypted before anything touches the storage backend.
 
-The **core is written in C# / .NET** and compiles to a self-contained **native library** (`TitanVault`) that exposes a flat C ABI — so the *same* engine is callable from many languages. This repository ships runnable demos and bindings for **.NET, Python, Node.js, Java, C/C++, Rust, Go, Swift, Dart and PHP** (see [`Demo/`](Demo/)).
+The **core is written in C# / .NET** and compiles to a self-contained **native library** (`TitanVault`) that exposes a flat C ABI — so the *same* engine is callable from many languages. This repository ships runnable demos and bindings for **.NET, Python, Node.js, Java, C/C++, Rust, Go, Swift and PHP** (see [`Demo/`](Demo/)).
 
 The library delivers two things:
 
@@ -54,7 +54,7 @@ Every user of a vault can read everything in it, and can write valid files and a
 Users with a password are standard PBES2 recipients, so their passwords work in every UVF application. To keep them when it writes `vault.uvf`, the library stores the key derived from each user's password inside the encrypted payload, readable with the admin password. Consequence: **whoever knew the admin password can have copied these keys, and can open later versions of `vault.uvf` with them** even after the admin password changed.
 
 - `ChangeAdminPasswordAsync` / `ChangeUvfAdminPasswordAsync` (`titan_vault_change_uvf_admin_password`): routine change, all users keep their access.
-- `ReplaceCompromisedAdminPasswordAsync` / `ReplaceCompromisedUvfAdminPasswordAsync` (`titan_vault_replace_compromised_uvf_admin_password`): use it when somebody else may know the admin password. It also **removes all password users**; add them again with new passwords. Users with key pairs stay.
+- `ReplaceCompromisedAdminPasswordAsync` / `ReplaceCompromisedUvfAdminPasswordAsync` (`titan_vault_replace_compromised_uvf_admin_password`): use it when somebody else may know the admin password. It also **removes all password users**; add them again with new passwords. Users with key pairs stay. **Check the list of users afterwards**: whoever knew the password could also have added a key pair of their own, which stays too. Remove every entry you don't know.
 
 ### Password users: a fixed `p2s` (deliberate deviation from RFC 7518)
 
@@ -68,7 +68,7 @@ A password user's PBES2 salt (`p2s`) and iteration count (`p2c`) stay the same u
 
 ### Recovery key
 
-A recovery key opens a vault without a password and sets a new admin password (`CreateRecoveryKeyAsync`, `RecoverUvfVaultAsync`; C ABI `titan_vault_create_recovery_key`, `titan_vault_recover_uvf_vault`). For a UVF vault it contains the seeds that exist when it is created. **Every password change, user removal, key rotation and recovery adds a seed, so a printed key is outdated afterwards: create a new one each time.** A recovery with an outdated key stops with `RecoveryKeyOutdatedException` instead of producing a vault in which newer files can't be read. A recovery returns the new key, which replaces the old one. Recovery keys of UVF vaults created before 2.0 can't be read. `RecoveryKeyDocument.Create` formats a key for printing. A Cryptomator vault's key never changes.
+A recovery key opens a vault without a password and sets a new admin password (`CreateRecoveryKeyAsync`, `RecoverUvfVaultAsync`; C ABI `titan_vault_create_recovery_key`, `titan_vault_recover_uvf_vault`). For a UVF vault it contains the seeds that exist when it is created. **Every password change, user removal, key rotation and recovery adds a seed, so a printed key is outdated afterwards: create a new one each time.** A recovery with an outdated key stops with `RecoveryKeyOutdatedException` instead of producing a vault in which newer files can't be read. A recovery returns the new key, which replaces the old one. **A recovery removes every user except the administrator**, password users and key pairs alike: add them again afterwards. Recovery keys of UVF vaults created before 2.0 can't be read. `RecoveryKeyDocument.Create` formats a key for printing. A Cryptomator vault's key never changes.
 
 ### Several handles on one file
 
@@ -203,7 +203,6 @@ Each demo exercises the **full API for both UVF and Cryptomator** — files, dir
 | [`Demo/Rust`](Demo/Rust)      | native `TitanVault` via [`libloading`](https://crates.io/crates/libloading) |
 | [`Demo/Go`](Demo/Go)          | native `TitanVault` via [`purego`](https://github.com/ebitengine/purego) (no cgo) |
 | [`Demo/Swift`](Demo/Swift)    | native `TitanVault` via a C module map + `dlopen` |
-| [`Demo/Dart`](Demo/Dart)      | native `TitanVault` via `dart:ffi` |
 | [`Demo/Php`](Demo/Php)        | native `TitanVault` via PHP `FFI` |
 
 #### Getting the native library (for the non-.NET demos)
@@ -235,7 +234,7 @@ The repository is intentionally layered so that the cryptographic library has **
 | `UvfLib.Core` | Cryptographic core (UVF spec v1/v2 + Cryptomator v8) | **None** (BouncyCastle/System.* NuGet only) |
 | `UvfLib.Vault` | Vault streams & file-header orchestration | **None** (depends only on `UvfLib.Core`) |
 | `UvfLib.Master` | Optional high-level + Native-AOT facade (`TitanVault`) | **StorageLib** (`SmartInVenture.StorageLib`, separate MIT library) |
-| [`Demo/`](Demo) (.NET, Python, Node.js, Java, C/C++, Rust, Go, Swift, Dart, PHP) | Runnable usage examples | `.NET` via the NuGet package; others via the native `TitanVault` C ABI |
+| [`Demo/`](Demo) (.NET, Python, Node.js, Java, C/C++, Rust, Go, Swift, PHP) | Runnable usage examples | `.NET` via the NuGet package; others via the native `TitanVault` C ABI |
 | `UvfLib.Tests` | Test suite | references all of the above |
 
 **The AGPL deliverable is `UvfLib.Core` + `UvfLib.Vault`.** They build cleanly with nothing beyond public NuGet packages:
@@ -251,7 +250,7 @@ dotnet build Uvf.Net/UvfLib.Vault/UvfLib.Vault.csproj  -c Release
 
 `UvfLib.Master` compiles **Ahead-of-Time (AOT)** to a self-contained native shared library with no .NET runtime dependency, exposing a flat **C-style ABI** via `[UnmanagedCallersOnly]` exports (`TitanVault.dll` / `.so` / `.dylib`). Get it from [Releases or by building it](#getting-the-native-library-for-the-non-net-demos).
 
-Because the ABI is a stable flat C interface, the library is consumable from **any language with C FFI**. **The fastest way to see how is the runnable [`Demo/`](Demo/) — ten languages, all calling the same exports** (P/Invoke, `ctypes`, koffi, JNA, `dlopen`, `libloading`, `purego`, `dart:ffi`, PHP `FFI`). The canonical, compiler-checked contract is the C header [`Bindings/include/titan_vault.h`](Bindings/include/titan_vault.h) (all 54 functions, grouped, with ownership/in-out docs); [`Demo/README.md`](Demo/README.md) lists the full function table and the conventions below.
+Because the ABI is a stable flat C interface, the library is consumable from **any language with C FFI**. **The fastest way to see how is the runnable [`Demo/`](Demo/) — nine languages, all calling the same exports** (P/Invoke, `ctypes`, koffi, JNA, `dlopen`, `libloading`, `purego`, PHP `FFI`). The canonical, compiler-checked contract is the C header [`Bindings/include/titan_vault.h`](Bindings/include/titan_vault.h) (all 54 functions, grouped, with ownership/in-out docs); [`Demo/README.md`](Demo/README.md) lists the full function table and the conventions below.
 
 ### ABI conventions (the essentials)
 
@@ -268,7 +267,7 @@ Because the ABI is a stable flat C interface, the library is consumable from **a
 
 ## Conclusion
 
-The UVF library provides powerful, standards-based, client-side encryption for files — fully interoperable with the UVF and Cryptomator ecosystems. Use it as a managed .NET library, or as a single native component callable from a dozen languages; the runnable [`Demo/`](Demo/) shows every one end to end.
+The UVF library provides powerful, standards-based, client-side encryption for files — fully interoperable with the UVF and Cryptomator ecosystems. Use it as a managed .NET library, or as a single native component callable from many languages; the runnable [`Demo/`](Demo/) shows every one end to end.
 
 ## Credits & acknowledgements
 
