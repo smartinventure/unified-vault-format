@@ -70,7 +70,11 @@ namespace UvfLib.Tests.integration
         {
             await using var vault = await RecordedVault.CreateAsync(format);
             await CreateDirectoriesAsync(vault, "/share", "/share/sub");
-            const string temporary = "/share/sub/.::TMPNAME:D:9577%6063686373490437066:deeper";
+
+            // In a UVF vault, Windows refuses names with a colon.
+            string temporary = OperatingSystem.IsWindows() && format == TestVaultFormat.Uvf
+                ? "/share/sub/.__TMPNAME_D_9577%6063686373490437066_deeper"
+                : "/share/sub/.::TMPNAME:D:9577%6063686373490437066:deeper";
 
             await vault.Manager.CreateDirectoryAsync(temporary);
             await vault.Manager.MoveAsync(temporary, "/share/sub/deeper", overwrite: true);

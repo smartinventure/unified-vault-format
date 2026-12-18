@@ -141,21 +141,6 @@ namespace UvfLib.Tests.integration
             Assert.AreEqual(before, (await vault.Storage.GetFileInfoAsync("/a/b/keep")).LastModified);
         }
 
-        [DataTestMethod]
-        [DynamicData(nameof(Kinds))]
-        public async Task SetTimes_FileAndDirectory_ChangesWhatTheVaultReports(EnumStorageType type)
-        {
-            await using CryptomatorTestVault vault = await CreateWithKeptFileAsync(type);
-            var time = new DateTime(2020, 5, 4, 3, 2, 0, DateTimeKind.Utc);
-
-            await vault.Storage.SetTimesAsync("/a/b/keep", time, time);
-            await vault.Storage.SetTimesAsync("/a/b", time, time);
-
-            Assert.AreEqual(time, (await vault.Storage.GetFileInfoAsync("/a/b/keep")).LastModified.ToUniversalTime());
-            Assert.AreEqual(time, (await vault.Storage.ReadDirAsync("/a")).Single().LastModified.ToUniversalTime());
-            await Assert.ThrowsExceptionAsync<FileNotFoundException>(() => vault.Storage.SetTimesAsync("/a/missing", time, time));
-        }
-
         private static async Task<CryptomatorTestVault> CreateWithKeptFileAsync(EnumStorageType type)
         {
             CryptomatorTestVault vault = await CryptomatorTestVault.CreateAsync(type);

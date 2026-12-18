@@ -19,15 +19,6 @@ namespace UvfLib.Tests.integration
         private const EnumStorageType Sftp = EnumStorageType.SSH;
         private const EnumStorageType Rclone = EnumStorageType.Rclone;
 
-        [TestInitialize]
-        public void RequireUnixPaths()
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.Inconclusive("The storage in this test needs Unix paths.");
-            }
-        }
-
         [TestMethod]
         [DataRow("link")]
         [DataRow("copy")]
@@ -37,6 +28,11 @@ namespace UvfLib.Tests.integration
         [DataRow("symlink")]
         public async Task DeleteDirectory_RejectedFolderMayBeInUse_ThrowsBeforeTheFirstChange(string kind)
         {
+            if (kind is "link" or "parent" or "symlink")
+            {
+                SymbolicLinks.Require();
+            }
+
             await using RecordedVault vault = await CreateAsync(Rclone);
             await vault.Manager.CreateDirectoryAsync("/Q");
             StoredDirectory live = await StoredDirectory.CreateAsync(vault, "/Q/def");
@@ -122,6 +118,7 @@ namespace UvfLib.Tests.integration
         [DataRow("/P/y/abc", "/P/x/abc")]
         public async Task DeleteDirectory_LinkToWhatIsDeletedToo_LeavesNoContent(string path, string other)
         {
+            SymbolicLinks.Require();
             await using RecordedVault vault = await CreateAsync(Rclone);
             foreach (string parent in new[] { "/P", "/P/x", "/P/y" })
             {
@@ -151,6 +148,7 @@ namespace UvfLib.Tests.integration
         [DataRow(Sftp, "link", true)]
         public async Task DeleteDirectory_EntryFolderCannotBeDeleted_LeavesWorkingDirectory(EnumStorageType type, string name, bool isNested)
         {
+            SymbolicLinks.Require();
             using var host = new HostFolder();
             await using RecordedVault vault = await CreateAsync(type);
             await vault.Manager.CreateDirectoryAsync("/P");
@@ -208,6 +206,7 @@ namespace UvfLib.Tests.integration
         [DataRow(false)]
         public async Task ReadDir_ConflictingCopyWhereLinksLookLikeFolders_IsLeftAlone(bool isDirectory)
         {
+            SymbolicLinks.Require();
             await using RecordedVault vault = await CreateAsync(Rclone);
             string name = new('n', 180);
             await (isDirectory ? vault.Manager.CreateDirectoryAsync("/" + name) : vault.Manager.WriteAllBytesAsync("/" + name, Content));

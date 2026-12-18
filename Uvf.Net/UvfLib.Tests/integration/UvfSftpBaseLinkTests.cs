@@ -22,7 +22,7 @@ namespace UvfLib.Tests.integration
         [DataRow("/real/vault")]
         public async Task CreateMoveDelete_LinkAboveTheVault_Work(string vaultPath)
         {
-            using TempDirectory root = CreateRoot();
+            using TempDirectory root = CreateRoot(hasLink: vaultPath.StartsWith("/home", StringComparison.Ordinal));
             using VaultManager vault = await OpenAsync(root, vaultPath);
 
             await vault.CreateDirectoryAsync("/a");
@@ -45,7 +45,7 @@ namespace UvfLib.Tests.integration
         [TestMethod]
         public async Task DeleteDirectory_LinkAboveAndInTheVault_Throws()
         {
-            using TempDirectory root = CreateRoot();
+            using TempDirectory root = CreateRoot(hasLink: true);
             using VaultManager vault = await OpenAsync(root, "/home/vault");
             await vault.CreateDirectoryAsync("/a");
             await vault.WriteAllBytesAsync("/a/file", Content);
@@ -60,16 +60,20 @@ namespace UvfLib.Tests.integration
                 before, Directory.GetFiles(Path.Combine(root.Path, "elsewhere"), "*", SearchOption.AllDirectories));
         }
 
-        private static TempDirectory CreateRoot()
+        private static TempDirectory CreateRoot(bool hasLink)
         {
-            if (OperatingSystem.IsWindows())
+            if (hasLink)
             {
-                Assert.Inconclusive("The storage in this test needs Unix paths.");
+                SymbolicLinks.Require();
             }
 
             var root = new TempDirectory();
             Directory.CreateDirectory(Path.Combine(root.Path, "real", "vault"));
-            Directory.CreateSymbolicLink(Path.Combine(root.Path, "home"), Path.Combine(root.Path, "real"));
+            if (hasLink)
+            {
+                Directory.CreateSymbolicLink(Path.Combine(root.Path, "home"), Path.Combine(root.Path, "real"));
+            }
+
             return root;
         }
 

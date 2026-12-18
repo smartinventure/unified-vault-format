@@ -17,15 +17,6 @@ namespace UvfLib.Tests.integration
         private const EnumStorageType Sftp = EnumStorageType.SSH;
         private const EnumStorageType Rclone = EnumStorageType.Rclone;
 
-        [TestInitialize]
-        public void RequireUnixPaths()
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.Inconclusive("The storage in this test needs Unix paths.");
-            }
-        }
-
         [TestMethod]
         [DataRow(Sftp)]
         [DataRow(Rclone)]
@@ -59,6 +50,7 @@ namespace UvfLib.Tests.integration
         [DataRow(Rclone, "file", true)]
         public async Task DeleteDirectory_LinkInside_ThrowsAndLeavesTheTarget(EnumStorageType type, string kind, bool inEntryFolder)
         {
+            SymbolicLinks.Require();
             using var host = new HostFolder();
             await using RecordedVault vault = await CreateAsync(type);
             StoredDirectory directory = await StoredDirectory.CreateAsync(vault, "/dir");
@@ -82,6 +74,7 @@ namespace UvfLib.Tests.integration
         [DataRow(Rclone, 0)]
         public async Task DeleteDirectory_ContentDirectoryIsLinkToOtherFolder_ThrowsAndLeavesTheTarget(EnumStorageType type, int levelsUp)
         {
+            SymbolicLinks.Require();
             await using RecordedVault vault = await CreateAsync(type);
             StoredDirectory other = await StoredDirectory.CreateAsync(vault, "/other");
             await vault.Manager.WriteAllBytesAsync("/other/file", Content);
@@ -111,6 +104,7 @@ namespace UvfLib.Tests.integration
         [TestMethod]
         public async Task DeleteDirectory_EntryIsLinkOnSftp_ThrowsAndLeavesTheTarget()
         {
+            SymbolicLinks.Require();
             await using RecordedVault vault = await CreateAsync(Sftp);
             StoredDirectory directory = await StoredDirectory.CreateAsync(vault, "/dir");
             string target = Path.Combine(vault.DirectoryPath, "elsewhere");

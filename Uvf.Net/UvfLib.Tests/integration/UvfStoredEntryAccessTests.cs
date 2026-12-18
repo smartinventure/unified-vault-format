@@ -62,6 +62,11 @@ namespace UvfLib.Tests.integration
         [TestMethod]
         public async Task SetTimes_PathAlsoExistsOnTheHost_LeavesTheHostFile()
         {
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("A whole path of Windows begins with a drive (C:), and Windows refuses such a name in a vault.");
+            }
+
             using var host = new HostFolder();
             using var directory = new TempDirectory();
             DateTime before = File.GetLastWriteTimeUtc(host.FilePath);

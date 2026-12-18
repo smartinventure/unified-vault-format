@@ -20,7 +20,7 @@ namespace UvfLib.Tests.integration
         [DataRow(true)]
         public async Task AppendAllTextAsync_ParentUnreadableForAMoment_KeepsTheFile(bool hidden)
         {
-            if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+            if (!hidden && (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess))
             {
                 Assert.Inconclusive("Needs Unix permissions that apply to the user.");
             }

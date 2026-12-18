@@ -11,15 +11,6 @@ namespace UvfLib.Tests.integration
     [TestClass]
     public class UvfDeletionRepeatedTests
     {
-        [TestInitialize]
-        public void RequireUnixPaths()
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.Inconclusive("The storage in this test needs Unix paths.");
-            }
-        }
-
         [TestMethod]
         [DataRow(EnumStorageType.Local, "/P/abc", "/P")]
         [DataRow(EnumStorageType.Rclone, "/P/abc", "/P")]

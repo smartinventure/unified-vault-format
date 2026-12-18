@@ -31,7 +31,8 @@ namespace UvfLib.Tests.integration
             return proxy;
         }
 
-        private string Base => _target.BaseFolderOrContainer;
+        /// <summary>With slashes, as all paths here, also on Windows.</summary>
+        private string Base => WithSlashes(_target.BaseFolderOrContainer).TrimEnd('/');
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -98,6 +99,7 @@ namespace UvfLib.Tests.integration
 
         private IEnumerable<FileObject> List(string folder)
         {
+            folder = WithSlashes(folder);
             if (_type == EnumStorageType.SSH && !(folder + "/").StartsWith(Base + "/", StringComparison.Ordinal))
             {
                 throw new ArgumentException("The SFTP path is outside the configured base folder.");
@@ -125,8 +127,8 @@ namespace UvfLib.Tests.integration
 
         private static string Resolve(string path)
         {
-            string real = "/";
-            foreach (string name in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            string real = Path.GetPathRoot(path)!;
+            foreach (string name in WithSlashes(path[real.Length..]).Split('/', StringSplitOptions.RemoveEmptyEntries))
             {
                 string next = Path.Combine(real, name);
                 var info = new DirectoryInfo(next);
@@ -135,5 +137,7 @@ namespace UvfLib.Tests.integration
 
             return real;
         }
+
+        private static string WithSlashes(string path) => path.Replace(Path.DirectorySeparatorChar, '/');
     }
 }
