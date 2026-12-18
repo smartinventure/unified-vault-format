@@ -30,6 +30,11 @@ internal sealed class FakeRecipientKey : IRecipientKey
             throw new InvalidVaultFileException("malformed");
         }
 
+        if (entry.Algorithm == "platform error")
+        {
+            throw new System.Security.Cryptography.CryptographicException("platform error");
+        }
+
         return entry.KeyId == _fittingKeyId ? new byte[32] : null;
     }
 }

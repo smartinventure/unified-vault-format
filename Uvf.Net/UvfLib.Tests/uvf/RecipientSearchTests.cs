@@ -66,6 +66,14 @@ public class RecipientSearchTests
     }
 
     [TestMethod]
+    public void Find_CryptographicErrorBefore_Skipped()
+        => Assert.AreEqual(Bob, Find(new FakeRecipientKey(Bob), Entry(Admin, "platform error"), Entry(Bob)).KeyId);
+
+    [TestMethod]
+    public void Find_OnlyCryptographicErrors_Damaged()
+        => AssertFails<InvalidVaultFileException>(new FakeRecipientKey(Bob), Entry(Admin, "platform error"));
+
+    [TestMethod]
     public void Find_NothingCouldBeTried_Damaged()
         => AssertFails<InvalidVaultFileException>(new FakeRecipientKey(Bob), Entry(Admin, "malformed"), Entry(Foreign, "malformed"));
 

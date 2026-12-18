@@ -59,6 +59,11 @@ internal static class RecipientSearch
             {
                 hasMalformed = true;
             }
+            catch (System.Security.Cryptography.CryptographicException)
+            {
+                // The platform refused the entry's key material (a point, a key of an odd size): no key can open it.
+                hasMalformed = true;
+            }
         }
 
         throw CreateFailure(isLimitReached, isDamaged: hasMalformed && !hasUsable);
