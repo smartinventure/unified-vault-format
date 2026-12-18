@@ -292,7 +292,7 @@ Other ABI behavior:
   deletion, a move from or to it, a new file there, or any other open), or deletes or moves a folder above it; from then
   on it is taken for gone. A move that may not replace its destination and fails leaves a handle open on the
   destination as it is: the destination was never replaced, even if it came into being just before the move.
-  On a `MemoryStorage` (StorageLib 2.3.1) a handle refers to the file it opened: its writes stay with that file, and
+  On a `MemoryStorage` (since StorageLib 2.3.1) a handle refers to the file it opened: its writes stay with that file, and
   the vault closes it as any other. Before, such a handle overwrote the new file on `MemoryStorage` and numbered-handle
   storages. A handle open on a file that is moved keeps working, and what it writes after the move reaches the moved
   file, also on `MemoryStorage`, where it was lost before.
@@ -370,9 +370,9 @@ Other ABI behavior:
 
 ### Build
 
-- `UvfLib.Master` depends on `SmartInVenture.StorageLib` 2.3.1 (was 2.2.1). Its `MemoryStorage` handles refer to the
+- `UvfLib.Master` depends on `SmartInVenture.StorageLib` 2.3.2 (was 2.2.1). Its `MemoryStorage` handles refer to the
   file they opened and follow moves, so the vault no longer keeps a `MemoryStorage` handle open after its file was
-  deleted, replaced or moved while something else is at that path.
+  deleted, replaced or moved while something else is at that path. On Windows, the times of a folder can be set.
 - A Release build of `UvfLib.Master` without `-r` targets the machine that builds it instead of always `win-x64`, so
   `dotnet test -c Release` works on Linux x64/arm64 and Windows. A publish with `-r` is unchanged.
 - CI (`.github/workflows/tests.yml`) runs the tests on Linux and Windows.
