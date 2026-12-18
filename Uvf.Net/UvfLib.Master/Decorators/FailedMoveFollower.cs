@@ -15,7 +15,9 @@ namespace UvfLib.Master.Decorators
     {
         /// <summary>
         /// Remembers the headers of both files if the one at the destination is open, so that it can be recognized after the
-        /// move has failed. Null if it is not open, or if a file could not be read.
+        /// move has failed. Null if it is not open, or if a file could not be read. An open file that was only created may
+        /// have no header yet: then it is recognized by that, but only on a local disk. Elsewhere, a copy of the source that
+        /// was interrupted can look the same.
         /// </summary>
         public async Task<ReplacedFile?> LookAtAsync(string source, string destination)
         {
@@ -23,6 +25,8 @@ namespace UvfLib.Master.Decorators
             if (!isOpen
                 || await TryReadHeaderAsync(destination).ConfigureAwait(false) is not byte[] ownHeader
                 || await TryReadHeaderAsync(source).ConfigureAwait(false) is not byte[] newHeader
+                || (ownHeader.Length < BlockLayout.FileHeaderSize && storage.Type != EnumStorageType.Local)
+                || newHeader.Length < BlockLayout.FileHeaderSize
                 || ownHeader.AsSpan().SequenceEqual(newHeader))
             {
                 return null;
@@ -109,6 +113,7 @@ namespace UvfLib.Master.Decorators
         private async Task<bool> HasHeaderAsync(string path, byte[] header) =>
             await TryReadHeaderAsync(path).ConfigureAwait(false) is byte[] found && found.AsSpan().SequenceEqual(header);
 
+        /// <summary>The header, or what there is of it, or null if the file can't be read.</summary>
         private async Task<byte[]?> TryReadHeaderAsync(string path)
         {
             byte[] header = new byte[BlockLayout.FileHeaderSize];
@@ -119,7 +124,7 @@ namespace UvfLib.Master.Decorators
                 try
                 {
                     int count = await storage.ReadAsync(path, handle, 0, header.Length, pin.AddrOfPinnedObject(), CancellationToken.None).ConfigureAwait(false);
-                    return count == header.Length ? header : null;
+                    return header[..count];
                 }
                 finally
                 {

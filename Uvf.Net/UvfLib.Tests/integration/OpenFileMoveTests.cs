@@ -87,6 +87,25 @@ namespace UvfLib.Tests.integration
             OpenVaultFile moved = await OpenVaultFile.OpenAsync(vault.Manager, MovedPath, asStream);
             await replaced.WriteAsync(0, Data(10));
             await moved.WriteAsync(0, newContent[..Block]);
+            if (OperatingSystem.IsWindows())
+            {
+                // Windows does not replace an open file. Both handles must go on with their own files.
+                await moved.FlushAsync();
+                await RefusedReplacement.AssertChangesNothingAsync(
+                    vault.Manager,
+                    MovedPath,
+                    FilePath,
+                    async () =>
+                    {
+                        await replaced.WriteAsync(0, Data(2 * Block));
+                        await replaced.CloseAsync();
+                    },
+                    Data(2 * Block));
+                await moved.WriteAsync(Block, newContent[Block..]);
+                await moved.CloseAsync();
+                CollectionAssert.AreEqual(newContent, await vault.Manager.ReadAllBytesAsync(FilePath));
+                return;
+            }
 
             await vault.Manager.EncryptingStorage.MoveAsync(MovedPath, FilePath, overwrite: true);
             await replaced.WriteAsync(0, Data(2 * Block));

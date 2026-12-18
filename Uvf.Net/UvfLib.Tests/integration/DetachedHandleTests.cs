@@ -58,6 +58,21 @@ namespace UvfLib.Tests.integration
             await WriteAsync(vault, old, Old);
             await vault.Storage.FlushToDiskAsync(FilePath, old);
             await vault.Manager.WriteAllBytesAsync(OtherPath, New);
+            if (OperatingSystem.IsWindows() && storage == "Local")
+            {
+                // Windows does not replace an open file, so there is no new file that the old handle could reach.
+                await RefusedReplacement.AssertChangesNothingAsync(
+                    vault.Manager,
+                    OtherPath,
+                    FilePath,
+                    async () =>
+                    {
+                        await WriteAsync(vault, old, New);
+                        await vault.Storage.CloseAsync(FilePath, old);
+                    },
+                    New.Concat(Old.Skip(New.Length)).ToArray());
+                return;
+            }
 
             await vault.Manager.MoveAsync(OtherPath, FilePath, overwrite: true);
 
