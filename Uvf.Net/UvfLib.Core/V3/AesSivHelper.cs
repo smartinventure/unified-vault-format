@@ -5,7 +5,6 @@
 using System;
 using System.Security.Cryptography;
 using UvfLib.Core.Api; // Add this for InvalidCiphertextException
-using System.Diagnostics; // Added for Debug.WriteLine
 using System.Linq; // Added for LINQ
 using System.Text; // Added for Encoding
 // BouncyCastle Imports
@@ -84,13 +83,6 @@ namespace UvfLib.Core.V3
         /// </summary>
         private static byte[] S2V(byte[] key, byte[] plaintext, byte[][] associatedData)
         {
-#if DEBUG_VERBOSE_AES_SIV
-            for (int i = 0; i < associatedData.Length; i++)
-            {
-                Debug.WriteLine($"    [AesSivHelper.S2V] AD[{i}]: {(associatedData[i] == null ? "null" : Convert.ToBase64String(associatedData[i]))}");
-            }
-            if (plaintext != null) Debug.WriteLine($"    [AesSivHelper.S2V] Plaintext: {Convert.ToBase64String(plaintext)}");
-#endif
             if (associatedData.Length > 126)
             {
                 throw new ArgumentException("too many Associated Data fields");
