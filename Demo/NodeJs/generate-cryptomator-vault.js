@@ -57,8 +57,17 @@ const u8 = (s) => Buffer.byteLength(s, 'utf8');
 
 function load(libPath) {
   const lib = koffi.load(libPath);
+  const getLastErrorPointer = lib.func('titan_vault_get_last_error', 'void *', []);
+  const freeString = lib.func('titan_vault_free_string', 'void', ['void *']);
   return {
-    getLastError: lib.func('titan_vault_get_last_error', 'char *', []),
+    // The text of the last error. The library returns a heap char*, which is released here.
+    getLastError: () => {
+      const ptr = getLastErrorPointer();
+      if (!ptr) return '(no error)';
+      const s = koffi.decode(ptr, 'char', -1);
+      freeString(ptr);
+      return s;
+    },
     createCryptomator: lib.func('titan_vault_create_cryptomator_vault', 'int', ['char *', 'int', 'char *', 'int']),
     loadCryptomator: lib.func('titan_vault_load_cryptomator_vault', 'void *', ['char *', 'int', 'char *', 'int']),
     createDirectory: lib.func('titan_vault_create_directory', 'int', ['void *', 'char *', 'int']),

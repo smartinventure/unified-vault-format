@@ -78,8 +78,7 @@ The `purego.RegisterLibFunc` typed funcs map the C ABI as follows:
 - **int64 stream offsets/lengths** → `int64`.
 - **handles / streams (`void*`)** → `uintptr` (close with `close_vault` / `close_stream`).
 - **returned `char*`** (`get_version`, `get_last_error`, `read_all_text`) → `uintptr`, read with a small
-  `unsafe` NUL-terminated copy helper; heap strings are freed with `free_string` (the static
-  `get_last_error` buffer is **not** freed).
+  `unsafe` NUL-terminated copy helper; all of them are heap strings and are freed with `free_string`.
 - **`char*[]`** (`list_directory`, `get_vault_users`) → a `[]uintptr` of length 256 (its data pointer is
   the `char*[]`) + an `int32` capacity; the return value is the count, and each entry is read then freed
   with `free_string`.
