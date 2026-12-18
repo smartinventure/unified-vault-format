@@ -115,7 +115,9 @@ Other ABI behavior:
 - `titan_vault_free_string` overwrites the string before freeing it. Returned strings are encoded straight into
   native memory, so no managed copy of a returned recovery key stays behind.
 - `titan_vault_get_vault_users` lists a recipient without user ID as `kid:` and its key ID (before: the bare key ID),
-  so nobody can be listed as `admin` but the administrator, and no two entries are the same. `titan_vault_remove_user`
+  so nobody can be listed as `admin` but the administrator. Two recipients with the same user ID, one with a password
+  and one with a key pair, which only another program can create, are listed that way too, so no two entries are the
+  same; before, an added key pair could hide behind a user's name. `titan_vault_remove_user`
   takes such a name and removes that recipient. `titan_vault_add_user` and `titan_vault_add_user_by_public_key` refuse
   the user ID `admin` and IDs that start with `kid:`, in any case, with `INVALID_PARAMETER` (`-1`). Before, a user
   named `admin`, or a foreign recipient whose key ID was `admin`, looked exactly like the administrator.
@@ -134,6 +136,9 @@ Other ABI behavior:
   replaced its key file, after which nothing in it could be read. If only files of interrupted saves of `vault.uvf` are
   left, the code is `VAULT_FILE_MISSING` (`-10`). `titan_vault_create_cryptomator_vault` gives the same codes for other
   errors as the other calls (before, always `INTERNAL`, `-100`).
+- `titan_vault_backup_files` gives the same codes as the other calls: `VAULT_CORRUPTED` (`-5`) for a vault file that is too
+  large to be one, `INTERNAL` (`-100`) for an existing backup without `overwrite_existing` and for a full disk. Before,
+  every one of these was `ACCESS_DENIED` (`-4`), which now only means missing permissions.
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
   (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
 
@@ -175,6 +180,8 @@ Other ABI behavior:
 - New exceptions: `DamagedFileException`, `FileBusyException`, `VaultFileRolledBackException`,
   `VaultFileChangedException`, `VaultFileMissingException`, `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`,
   `VaultExistsException` (an `IOException`: `CreateUvfVaultAsync` and `CreateCryptomatorVaultAsync` never replace a vault).
+  `VaultHandler.CreateNewCryptomatorV8Vault` and `CreateNewCryptomatorV8VaultComplete` throw it too; before, they replaced
+  the key files.
 - A wrong password of a Cryptomator vault throws `InvalidCredentialException` (before: `UnauthorizedAccessException`, which
   now only the storage throws), a damaged `masterkey.cryptomator` `InvalidVaultFileException`.
 - `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
@@ -193,6 +200,7 @@ Other ABI behavior:
 - User IDs `admin` and those that start with `kid:` (in any case) are reserved: adding such a user throws
   `ArgumentException`, and a recipient whose kid holds one has no `VaultRecipient.UserId`. `VaultRecipient.Name` gives
   the name to list (`UserId`, or `kid:` and the kid); `VaultRecipient.AdminName` is the administrator's.
+  `VaultRecipient.IsUserIdShared` says that another recipient has the same user ID; `Name` is `kid:` and the kid then.
   `VaultManager.RemoveRecipientFromVaultAsync` removes a recipient of a vault folder by kid.
 - `UvfLib.Vault.VaultHelpers.CryptomatorVault` is gone. Nothing used it, and it turned `\` into `/` in names, which
   Cryptomator keeps as they are. Open Cryptomator vaults through `VaultManager`.
@@ -331,6 +339,11 @@ Other ABI behavior:
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
+- Creating a Cryptomator vault that fails half-way deletes the key files it has written, so it can be repeated.
+- `ChangeCryptomatorVaultPasswordAsync` (`titan_vault_change_cryptomator_password`) writes a new `masterkey.cryptomator` and
+  renames it over the old one. Before, it wrote over the only copy of the keys, so a power cut could destroy it. The
+  folder must be writable now, not only the file.
+- Seeds are also wiped when a decrypted `vault.uvf` is refused (for instance an older one, with pins).
 
 ### Build
 

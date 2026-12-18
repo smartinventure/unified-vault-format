@@ -1498,43 +1498,12 @@ namespace UvfLib.Master.Exports
                     return Fail(TITAN_VAULT_ERROR_INVALID_PARAMETER, "Failed to decode parameters");
                 }
 
-                try
-                {
-                    VaultManager.BackupVaultFilesAsync(vaultPath, backupPath, overwriteExisting != 0).Wait();
-                    return TITAN_VAULT_SUCCESS;
-                }
-                catch (AggregateException ex) when (ex.InnerException is DirectoryNotFoundException)
-                {
-                    return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Vault directory not found");
-                }
-                catch (AggregateException ex) when (ex.InnerException is FileNotFoundException)
-                {
-                    return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Required vault files not found");
-                }
-                catch (AggregateException ex) when (ex.InnerException is IOException)
-                {
-                    return Fail(TITAN_VAULT_ERROR_ACCESS_DENIED, $"I/O error during backup: {ex.InnerException.Message}");
-                }
-                catch (AggregateException ex) when (ex.InnerException != null)
-                {
-                    return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to backup vault files: {ex.InnerException.Message}");
-                }
-            }
-            catch (DirectoryNotFoundException)
-            {
-                return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Vault directory not found");
-            }
-            catch (FileNotFoundException)
-            {
-                return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, "Required vault files not found");
-            }
-            catch (IOException ex)
-            {
-                return Fail(TITAN_VAULT_ERROR_ACCESS_DENIED, $"I/O error during backup: {ex.Message}");
+                VaultManager.BackupVaultFilesAsync(vaultPath, backupPath, overwriteExisting != 0).Wait();
+                return TITAN_VAULT_SUCCESS;
             }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to backup vault files: {ex.Message}");
+                return Fail(ex, "Failed to backup vault files");
             }
         }
 

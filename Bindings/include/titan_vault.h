@@ -351,7 +351,9 @@ int titan_vault_add_user(
  * on. Files that existed before stay readable for somebody who kept a copy of
  * the old vault.uvf. The user is named by user ID, or by the name
  * titan_vault_get_vault_users gives ("kid:" and its key ID) for a recipient
- * without user ID, such as one another application added.
+ * without user ID, such as one another application added, or for one of two with
+ * the same user ID. A listed name removes only the recipient listed under it.
+ * The shared user ID of two recipients is not a listed name; it removes both.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_remove_user(
@@ -442,6 +444,10 @@ int titan_vault_rotate_keys(
  * List who can open the vault: "admin" first, then every other recipient by
  * user ID, or as "kid:" followed by its key ID for a recipient without user ID
  * (one another application added, or one whose key ID holds a reserved ID).
+ * Two recipients with the same user ID, one with a password and one with a key
+ * pair, are both listed as "kid:" and their key IDs. This library never adds the
+ * second one: somebody may have added it to hide behind the name of the first.
+ * Control characters and backslashes in a key ID are written as \uXXXX.
  * Only the real admin is listed as "admin", and no two entries are the same:
  * no user ID is "admin" or starts with "kid:". Check this list before every
  * change: any user can write vault.uvf and add entries.
@@ -980,8 +986,13 @@ void titan_vault_secure_zero_memory(unsigned char* buffer, int size);
  * Back up the vault files to a target directory: masterkey.cryptomator and
  * vault.cryptomator, or vault.uvf together with any files of interrupted saves
  * of it (vault.uvf.<32 hex>.tmp), one of which can be the latest version.
- * @param overwrite_existing 1 to overwrite existing files, 0 to keep them.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @param overwrite_existing 1 to overwrite existing files, 0 to fail if there is
+ *                           one (TITAN_VAULT_ERROR_INTERNAL).
+ * @return TITAN_VAULT_SUCCESS or a negative error code:
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND, TITAN_VAULT_ERROR_ACCESS_DENIED
+ *         only for missing permissions, TITAN_VAULT_ERROR_VAULT_CORRUPTED for a
+ *         vault file that is too large to be one, or TITAN_VAULT_ERROR_INTERNAL
+ *         for other errors of the disk.
  */
 int titan_vault_backup_files(
     const unsigned char* vault_path_bytes,
