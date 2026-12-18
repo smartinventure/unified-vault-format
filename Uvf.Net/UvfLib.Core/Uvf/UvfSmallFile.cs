@@ -46,9 +46,10 @@ public static class UvfSmallFile
     /// <param name="file">The complete file.</param>
     /// <param name="seedId">The seed the file's header refers to.</param>
     /// <returns>The content.</returns>
-    /// <exception cref="InvalidCiphertextException">The file is truncated, or its spec version or seed is unknown.</exception>
+    /// <exception cref="InvalidCiphertextException">
+    /// The file is truncated, does not start with the UVF signature, or its spec version or seed is unknown.
+    /// </exception>
     /// <exception cref="AuthenticationFailedException">The file is damaged or belongs to another node type.</exception>
-    /// <exception cref="ArgumentException">The file does not start like a UVF file.</exception>
     public static byte[] Decrypt(UvfNodeType nodeType, CryptorImpl cryptor, ReadOnlyMemory<byte> file, out int seedId)
     {
         ArgumentNullException.ThrowIfNull(cryptor);

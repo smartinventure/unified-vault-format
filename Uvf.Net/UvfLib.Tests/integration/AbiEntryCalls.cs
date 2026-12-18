@@ -172,7 +172,6 @@ namespace UvfLib.Tests.integration
             }
         }
 
-        /// <summary>Asks for the size with a NULL buffer, then reads into a buffer of that size.</summary>
         /// <summary>Calls read_file once with a buffer of the given capacity. Returns the code and *buffer_size after it.</summary>
         public static (int Code, int Size) ReadFileOnce(IntPtr vault, string? path, int capacity)
         {
@@ -188,6 +187,7 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        /// <summary>Asks for the size with a NULL buffer, then reads into a buffer of that size.</summary>
         public static int ReadFile(IntPtr vault, string path)
         {
             delegate* unmanaged<IntPtr, byte*, int, IntPtr, IntPtr, int> function = &TitanVaultExports.ReadFile;

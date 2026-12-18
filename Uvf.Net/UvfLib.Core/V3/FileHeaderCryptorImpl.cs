@@ -140,8 +140,6 @@ namespace UvfLib.Core.V3
         /// </summary>
         /// <param name="ciphertextHeader">The encrypted header</param>
         /// <returns>The decrypted header</returns>
-        /// <exception cref="ArgumentException">If the header is too short or does not start with the UVF signature</exception>
-        /// <exception cref="InvalidCiphertextException">If the spec version is not supported or the vault has no such seed</exception>
         /// <exception cref="InvalidCiphertextException">If the header is too short, does not start with the UVF signature, or names an unknown version or seed</exception>
         /// <exception cref="AuthenticationFailedException">If the header cannot be authenticated, e.g. because it belongs to another node type</exception>
         public FileHeader DecryptHeader(ReadOnlyMemory<byte> ciphertextHeader)
