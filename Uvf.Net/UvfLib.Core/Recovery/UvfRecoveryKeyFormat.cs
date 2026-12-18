@@ -24,6 +24,10 @@ namespace UvfLib.Core.Recovery
         private const int SeedCountOffset = SaltOffset + UvfSpec.KdfSaltLength;
         private const int SeedsOffset = SeedCountOffset + sizeof(ushort);
         private const int ChecksumLength = 4;
+        private const int MaxPaddingLength = 1;
+
+        /// <summary>The most bytes the words of a key can stand for: all seeds, the checksum and a padding byte.</summary>
+        public const int MaxLength = SeedsOffset + (MaxSeeds * UvfSpec.SeedLength) + ChecksumLength + MaxPaddingLength;
 
         /// <summary>The caller wipes the result.</summary>
         public static byte[] Write(int specVersion, int? threshold, byte[] kdfSalt, IReadOnlyList<byte[]> seeds)

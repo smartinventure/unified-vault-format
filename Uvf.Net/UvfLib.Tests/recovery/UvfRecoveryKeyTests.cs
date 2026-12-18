@@ -245,6 +245,25 @@ namespace UvfLib.Tests.recovery
             Assert.ThrowsException<InvalidVaultFileException>(() => UvfRecoveryKey.FromPayload(payload, UvfSpec.DefaultVersion));
         }
 
+        [TestMethod]
+        public void Parse_MoreWordsThanAnyKey_ThrowsFormatException()
+        {
+            // The longest key (65535 seeds) has 1,525,211 words.
+            string words = string.Join(' ', Enumerable.Repeat("abandon", 1_525_212));
+
+            FormatException exception = AssertRejected(words);
+
+            StringAssert.Contains(exception.Message, "more words");
+        }
+
+        [TestMethod]
+        public void Parse_OneHugeToken_ThrowsFormatException()
+        {
+            FormatException exception = AssertRejected("abandon " + new string('a', 10_000_000));
+
+            StringAssert.Contains(exception.Message, "Word 2");
+        }
+
         private static FormatException AssertRejected(string words)
         {
             var exception = Assert.ThrowsException<FormatException>(() => UvfRecoveryKey.Parse(words));

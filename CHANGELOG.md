@@ -282,6 +282,9 @@ Other ABI behavior:
   AES instead of BouncyCastle, whose engine kept unwiped copies of every key encryption key and its round keys. The
   bytes are the same (RFC 3394 vectors). Wrapping an empty key throws `ArgumentException`; before,
   `CryptographicException`.
+- A UVF recovery key with more words than the longest possible key (65535 seeds, 1,525,211 words), or with a word or
+  list number longer than 16 characters, is refused with a `FormatException` before anything is allocated (C ABI:
+  `INVALID_RECOVERY_KEY`). Before, any input was split and decoded, so a huge paste could exhaust the memory.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
