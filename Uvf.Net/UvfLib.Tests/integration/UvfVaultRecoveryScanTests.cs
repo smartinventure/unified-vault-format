@@ -114,6 +114,9 @@ namespace UvfLib.Tests.integration
             Directory.CreateDirectory(outside);
             string file = Path.Combine(outside, "unknown.uvf");
             File.WriteAllBytes(file, RecoveryScene.UnknownHeader());
+
+            // SFTP tells a link from its target only by size and time, and the length of the path can equal the size.
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-1));
             string link = kind == "shard" ? Path.Combine(scene.Folder.Path, "d", "ZZ") : Path.Combine(scene.RootContent, kind);
             _ = kind switch
             {

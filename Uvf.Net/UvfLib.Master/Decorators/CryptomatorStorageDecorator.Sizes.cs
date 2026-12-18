@@ -6,8 +6,9 @@ namespace UvfLib.Master.Decorators
     {
         /// <summary>
         /// The cleartext size to show for a stored file. A ciphertext size that no file can have (a torn write, a sync
-        /// client) gives 0 and a warning that names only the ciphertext, as cryptofs does; reading the file reports
-        /// what is wrong with it.
+        /// client) gives 0 and a warning that names only the ciphertext, as cryptofs does. Reading a file that is
+        /// shorter than its header fails; one whose last block is cut off within its nonce and tag is read without that
+        /// block and without an error.
         /// </summary>
         /// <param name="ciphertextSize">The size of the stored file.</param>
         /// <param name="ciphertextName">The encrypted name of the entry, the only part of it that is logged.</param>

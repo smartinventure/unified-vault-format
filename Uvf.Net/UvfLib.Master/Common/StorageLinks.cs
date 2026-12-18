@@ -48,7 +48,8 @@ namespace UvfLib.Master.Common
                 return false;
             }
 
-            // The listing describes the link itself, this call what it points to.
+            // The listing describes the link itself, this call what it points to. A link is missed if its target is a file
+            // that is exactly as long as the path in the link and was changed in the same second as the link.
             FileObject? target = await storage.TryGetFileInfoAsync(path, cancellationToken).ConfigureAwait(false);
             return target is null || target.IsDirectory || target.Size != listed.Size || target.LastModified != listed.LastModified;
         }
