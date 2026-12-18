@@ -119,6 +119,9 @@ Other ABI behavior:
   takes such a name and removes that recipient. `titan_vault_add_user` and `titan_vault_add_user_by_public_key` refuse
   the user ID `admin` and IDs that start with `kid:`, in any case, with `INVALID_PARAMETER` (`-1`). Before, a user
   named `admin`, or a foreign recipient whose key ID was `admin`, looked exactly like the administrator.
+- `titan_vault_read_all_text` of an empty file returns an allocated empty string (free it with
+  `titan_vault_free_string`). Before, it returned NULL, which looked like an error, and the last error code was stale.
+  No other function that returns a string returns NULL on success either.
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
   (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
 

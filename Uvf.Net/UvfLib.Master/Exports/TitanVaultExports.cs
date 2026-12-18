@@ -1572,10 +1572,13 @@ namespace UvfLib.Master.Exports
 
         #region Helper Methods
 
+        /// <summary>
+        /// Copies the text to a NUL-terminated UTF-8 string the caller frees with titan_vault_free_string. An empty
+        /// text is an allocated empty string, never NULL: NULL is what every export returns on failure.
+        /// </summary>
         private static unsafe IntPtr AllocateUtf8String(string str)
         {
-            if (string.IsNullOrEmpty(str))
-                return IntPtr.Zero;
+            ArgumentNullException.ThrowIfNull(str);
 
             // Encoded straight into the native buffer: a recovery key passes through here, and a managed copy of its
             // bytes would stay in the heap until the collector happens to overwrite it.

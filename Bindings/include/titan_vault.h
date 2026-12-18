@@ -624,7 +624,8 @@ int titan_vault_delete_file(
 /**
  * Read a text file from the vault as a UTF-8 string.
  * @return Heap-allocated, NUL-terminated UTF-8 string; free with
- *         titan_vault_free_string(). NULL on error; then
+ *         titan_vault_free_string(). An empty file gives an allocated empty
+ *         string, never NULL. NULL on error; then
  *         titan_vault_get_last_error_code() is the code, for example
  *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND for a missing file or
  *         TITAN_VAULT_ERROR_VAULT_CORRUPTED for a damaged one.
