@@ -24,6 +24,11 @@
  *     calling thread (like errno): read them on the thread that made the call,
  *     before its next call. Calls that succeed don't reset them. This is the
  *     only way to get the code of a call that returns a handle or a string.
+ *     "Thread" is the operating system's. A runtime that moves its own light
+ *     threads between OS threads must prevent that from the call until the
+ *     error is read: in Go, runtime.LockOSThread() before the call and
+ *     runtime.UnlockOSThread() after titan_vault_get_last_error*(). Otherwise
+ *     the code and message can be those of another call.
  *   - Functions returning char*: the result is a heap-allocated, NUL-terminated
  *     UTF-8 string owned by the caller. Free it with titan_vault_free_string(),
  *     which overwrites it first (recovery keys are secrets). The same applies to

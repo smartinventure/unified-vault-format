@@ -1111,6 +1111,11 @@ func contains(v []string, s string) bool {
 }
 
 func main() {
+	// The library keeps the last error per OS thread, and Go may move a goroutine to another one between a call and
+	// lastError(). This demo makes all calls from this goroutine, so it locks it once. A program that calls from several
+	// goroutines locks around each call and the read of its error, and unlocks afterwards.
+	runtime.LockOSThread()
+
 	exeDir := "."
 	if exe, err := os.Executable(); err == nil {
 		exeDir = filepath.Dir(exe)
