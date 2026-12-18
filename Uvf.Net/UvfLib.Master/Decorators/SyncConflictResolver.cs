@@ -27,7 +27,7 @@ namespace UvfLib.Master.Decorators
         {
             await CallerContext.LeaveAsync();
             resolver.EnsureStorable(node);
-            string source = Path.Combine(node.ParentContentPath, found.Filename);
+            string source = StoragePaths.Combine(node.ParentContentPath, found.Filename);
 
             // The file has a name that cannot be opened, so no handle has content for it. Does not wait, as a listing must not depend on a file that hangs. The next one tries again.
             using FileReservation reserved = files.TryReserve([source, node.StoredPath])

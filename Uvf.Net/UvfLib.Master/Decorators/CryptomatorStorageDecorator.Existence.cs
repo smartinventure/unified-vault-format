@@ -55,7 +55,7 @@ namespace UvfLib.Master.Decorators
                 return null;
             }
 
-            return await _inspector.TryReadDirectoryIdAsync(Path.Combine(reference, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
+            return await _inspector.TryReadDirectoryIdAsync(StoragePaths.Combine(reference, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>

@@ -148,7 +148,7 @@ namespace UvfLib.Master.Decorators
             foreach (int[] group in folders.Chunk(FoldersAtOnce))
             {
                 UvfEntryKind[] kinds = await Task.WhenAll(group.Select(
-                    i => ReadFolderKindAsync(Path.Combine(contentPath, entries[i].StoredName), cancellationToken))).ConfigureAwait(false);
+                    i => ReadFolderKindAsync(StoragePaths.Combine(contentPath, entries[i].StoredName), cancellationToken))).ConfigureAwait(false);
                 for (int i = 0; i < group.Length; i++)
                 {
                     UvfListedEntry entry = entries[group[i]] with { Kind = kinds[i] };

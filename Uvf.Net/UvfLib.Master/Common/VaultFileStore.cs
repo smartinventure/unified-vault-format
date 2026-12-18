@@ -43,7 +43,7 @@ namespace UvfLib.Master.Common
             _vaultBasePath = vaultBasePath;
         }
 
-        public string PathOf(string fileName) => PathNormalizer.CombineWithMountPoint(_vaultBasePath, fileName);
+        public string PathOf(string fileName) => StoragePaths.Combine(_vaultBasePath, fileName);
 
         public async Task<bool> ExistsAsync(string fileName, CancellationToken cancellationToken = default)
         {

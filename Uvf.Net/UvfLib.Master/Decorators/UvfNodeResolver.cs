@@ -12,13 +12,13 @@ namespace UvfLib.Master.Decorators
     internal sealed class UvfNodeResolver(VaultHandler vault, string vaultBasePath, NameShortening shortening, UvfEntryInspector inspector)
     {
         /// <summary>The folder with the entries of a directory.</summary>
-        public string ContentPath(DirectoryMetadata directory) => Path.Combine(vaultBasePath, vault.GetDirectoryPath(directory));
+        public string ContentPath(DirectoryMetadata directory) => StoragePaths.Combine(vaultBasePath, vault.GetDirectoryPath(directory));
 
         /// <summary>The node for an encrypted name in a directory.</summary>
         public UvfNode NodeOf(DirectoryMetadata parent, string ciphertextName)
         {
             string content = ContentPath(parent);
-            return new UvfNode(content, ciphertextName, Path.Combine(content, shortening.StoredName(ciphertextName)), parent);
+            return new UvfNode(content, ciphertextName, StoragePaths.Combine(content, shortening.StoredName(ciphertextName)), parent);
         }
 
         /// <summary>Finds the node for a path other than the root.</summary>

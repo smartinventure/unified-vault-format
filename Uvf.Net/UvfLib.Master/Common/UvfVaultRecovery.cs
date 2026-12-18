@@ -51,8 +51,7 @@ namespace UvfLib.Master.Common
             string rootDirectoryPath;
             using (VaultHandler vault = VaultHandler.LoadUvfVault(payload, payload.SpecVersion))
             {
-                rootDirectoryPath = PathNormalizer.CombineWithMountPoint(
-                    vaultBasePath, PathNormalizer.NormalizeVaultDirectoryPath(vault.GetRootDirectoryPath()));
+                rootDirectoryPath = StoragePaths.Combine(vaultBasePath, vault.GetRootDirectoryPath());
             }
 
             if (!await storage.DirectoryExistsAsync(rootDirectoryPath, cancellationToken).ConfigureAwait(false))

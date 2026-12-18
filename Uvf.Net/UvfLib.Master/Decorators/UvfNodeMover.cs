@@ -1,4 +1,5 @@
 using StorageLib.Abstractions;
+using UvfLib.Master.Common;
 
 namespace UvfLib.Master.Decorators
 {
@@ -27,7 +28,7 @@ namespace UvfLib.Master.Decorators
             await storage.CreateDirectoryAsync(target, cancellationToken).ConfigureAwait(false);
             foreach (string name in names)
             {
-                await storage.MoveAsync(Path.Combine(source, name), Path.Combine(target, name), overwrite, cancellationToken).ConfigureAwait(false);
+                await storage.MoveAsync(StoragePaths.Combine(source, name), StoragePaths.Combine(target, name), overwrite, cancellationToken).ConfigureAwait(false);
             }
         }
     }

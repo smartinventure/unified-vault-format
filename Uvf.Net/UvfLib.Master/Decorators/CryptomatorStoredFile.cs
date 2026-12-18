@@ -1,3 +1,5 @@
+using UvfLib.Master.Common;
+
 namespace UvfLib.Master.Decorators
 {
     /// <summary>
@@ -12,10 +14,10 @@ namespace UvfLib.Master.Decorators
         public bool IsShortened => LongName is not null;
 
         /// <summary>The file with the ciphertext, which handles open and which has the times of the file.</summary>
-        public string File => IsShortened ? Path.Combine(Entry, CryptomatorFolderFiles.Contents) : Entry;
+        public string File => IsShortened ? StoragePaths.Combine(Entry, CryptomatorFolderFiles.Contents) : Entry;
 
         /// <summary>For a shortened name, the file with the whole encrypted name.</summary>
-        public string InflatedNameFile => Path.Combine(Entry, CryptomatorFolderFiles.InflatedName);
+        public string InflatedNameFile => StoragePaths.Combine(Entry, CryptomatorFolderFiles.InflatedName);
 
         /// <summary>What an open file can be known by: the file, and for a shortened name its folder too.</summary>
         public string[] Keys => IsShortened ? [Entry, File] : [Entry];
@@ -23,10 +25,10 @@ namespace UvfLib.Master.Decorators
         /// <summary>The content directory of the directory that holds a stored file, also for the contents.c9r of a .c9s folder.</summary>
         public static string ContentDirectoryOf(string storedFile)
         {
-            string folder = Path.GetDirectoryName(storedFile)!;
+            string folder = StoragePaths.DirectoryOf(storedFile)!;
             return Path.GetFileName(storedFile) == CryptomatorFolderFiles.Contents
                 && folder.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal)
-                    ? Path.GetDirectoryName(folder)!
+                    ? StoragePaths.DirectoryOf(folder)!
                     : folder;
         }
     }

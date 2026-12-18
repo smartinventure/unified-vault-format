@@ -266,8 +266,8 @@ namespace UvfLib.Master
                 return;
             }
 
-            string rootDirPath = Common.PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-            string rootContentDir = Common.PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPath);
+            string rootDirPath = _vault.GetRootDirectoryPath();
+            string rootContentDir = Common.StoragePaths.Combine(_vaultBasePath, rootDirPath);
             if (!await _baseStorage.DirectoryExistsAsync(rootContentDir).ConfigureAwait(false))
             {
                 await Common.StorageDirectory.CreateWithParentsAsync(_baseStorage, rootContentDir).ConfigureAwait(false);

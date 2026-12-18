@@ -108,7 +108,7 @@ namespace UvfLib.Master.Common
             return header.AsSpan().StartsWith(Constants.UVF_MAGIC_BYTES) ? SeedId.FromDigest(header.AsSpan(FileHeaderImpl.SEED_ID_POS)) : null;
         }
 
-        private string StoragePath(string path) => PathNormalizer.CombineWithMountPoint(vaultBasePath, path);
+        private string StoragePath(string path) => StoragePaths.Combine(vaultBasePath, path);
 
         // MemoryStorage calls a file by its whole path.
         private static string NameOf(FileObject item) => item.Filename[(item.Filename.LastIndexOf('/') + 1)..];

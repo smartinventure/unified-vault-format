@@ -141,7 +141,7 @@ namespace UvfLib.Master.Decorators
         {
             (string folder, List<string> parents) = await _cryptomatorTranslator.FindEntryAsync(directoryPath).ConfigureAwait(false);
             DirectoryMetadata? metadata = await _inspector.TryReadDirectoryIdAsync(
-                Path.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
+                StoragePaths.Combine(folder, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false);
             return new CryptomatorStoredDirectory(folder, metadata, parents);
         }
 

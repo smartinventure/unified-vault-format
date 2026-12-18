@@ -34,9 +34,9 @@ namespace UvfLib.Master.Decorators
         public async Task DeleteSidecarAsync(string contentPath, string node, FileObject listed, CancellationToken cancellationToken)
         {
             using IDisposable entered = await changes.EnterAsync(cancellationToken).ConfigureAwait(false);
-            if (!await inspector.ExistsAsync(Path.Combine(contentPath, node), cancellationToken).ConfigureAwait(false))
+            if (!await inspector.ExistsAsync(StoragePaths.Combine(contentPath, node), cancellationToken).ConfigureAwait(false))
             {
-                await DeleteUnusedFileAsync(Path.Combine(contentPath, listed.Filename), listed, cancellationToken).ConfigureAwait(false);
+                await DeleteUnusedFileAsync(StoragePaths.Combine(contentPath, listed.Filename), listed, cancellationToken).ConfigureAwait(false);
             }
         }
     }

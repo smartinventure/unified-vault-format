@@ -170,8 +170,8 @@ namespace UvfLib.Master.Decorators
         /// <param name="cancellationToken">Only stops the first step; later it would only leave garbage.</param>
         private async Task RetireAsync(string folder, DirectoryMetadata? metadata, ISet<string> passed, CancellationToken cancellationToken)
         {
-            string dirFile = Path.Combine(folder, UvfFolderFiles.Directory);
-            string retired = Path.Combine(folder, UvfFolderFiles.NewTemporaryName(UvfFolderFiles.Directory));
+            string dirFile = StoragePaths.Combine(folder, UvfFolderFiles.Directory);
+            string retired = StoragePaths.Combine(folder, UvfFolderFiles.NewTemporaryName(UvfFolderFiles.Directory));
             await storage.MoveAsync(dirFile, retired, overwrite: false, cancellationToken).ConfigureAwait(false);
             if (metadata is not null)
             {
@@ -194,7 +194,7 @@ namespace UvfLib.Master.Decorators
             var rejected = new List<string>();
             foreach (FileObject item in found.Where(item => item.IsDirectory))
             {
-                string path = Path.Combine(content, item.Filename);
+                string path = StoragePaths.Combine(content, item.Filename);
                 if (await links.IsLinkAsync(path, item, cancellationToken).ConfigureAwait(false))
                 {
                     await DeleteLinkAsync(path, cancellationToken).ConfigureAwait(false);
@@ -217,7 +217,7 @@ namespace UvfLib.Master.Decorators
             {
                 await (sidecars.ContainsKey(item.Filename) && NameShortening.NodeOfSidecar(item.Filename) is string node
                     ? _files.DeleteSidecarAsync(content, node, item, cancellationToken)
-                    : _files.DeleteFileAsync(Path.Combine(content, item.Filename), item, cancellationToken)).ConfigureAwait(false);
+                    : _files.DeleteFileAsync(StoragePaths.Combine(content, item.Filename), item, cancellationToken)).ConfigureAwait(false);
             }
         }
 

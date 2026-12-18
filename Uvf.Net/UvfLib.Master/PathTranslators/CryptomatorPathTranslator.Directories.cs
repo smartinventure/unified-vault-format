@@ -50,11 +50,11 @@ namespace UvfLib.Master.PathTranslators
                 // 4. Create reference directory IN THE PARENT'S CONTENT directory (where its children
                 //    live), not under the previous reference directory — otherwise nested dirs (a/b/c)
                 //    are placed wrongly.
-                string subDirReferenceDir = Path.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
+                string subDirReferenceDir = StoragePaths.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
 
                 // If it already exists (mkdir -p over an existing parent), navigate into it instead of
                 // recreating it with a new id (which would orphan the parent's existing contents).
-                if (await _underlyingStorage.FileExistsAsync(Path.Combine(subDirReferenceDir, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false))
+                if (await _underlyingStorage.FileExistsAsync(StoragePaths.Combine(subDirReferenceDir, CryptomatorFolderFiles.Directory), cancellationToken).ConfigureAwait(false))
                 {
                     currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(subDirReferenceDir, cancellationToken).ConfigureAwait(false);
 
@@ -79,7 +79,7 @@ namespace UvfLib.Master.PathTranslators
                 // 4. Create dir.c9r file (plaintext UUID) using IStorage interface
                 byte[] decodedDirIdBytes = Convert.FromBase64String(subDirMetadata.DirId);
                 string rawUuidString = System.Text.Encoding.ASCII.GetString(decodedDirIdBytes);
-                string dirC9rPath = Path.Combine(subDirReferenceDir, CryptomatorFolderFiles.Directory);
+                string dirC9rPath = StoragePaths.Combine(subDirReferenceDir, CryptomatorFolderFiles.Directory);
                 
                 // Write dir.c9r file using IStorage interface for consistency
                 byte[] uuidBytes = System.Text.Encoding.UTF8.GetBytes(rawUuidString);
@@ -117,17 +117,15 @@ namespace UvfLib.Master.PathTranslators
         {
             // 5. Create actual content directory
             string vaultDirPath = _vault.GetDirectoryPath(subDirMetadata);
-            // Use PathNormalizer for consistent path handling
-            string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
-            string actualContentPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
+            string actualContentPath = StoragePaths.Combine(_vaultBasePath, vaultDirPath);
             await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken).ConfigureAwait(false);
             
             // 6. Create dirid.c9r in content directory (encrypted own UUID)
             // CRITICAL: Root directory has empty dirid.c9r, subdirectories have their own UUID
-            string diridFilePath = Path.Combine(actualContentPath, CryptomatorFolderFiles.DirectoryIdBackup);
+            string diridFilePath = StoragePaths.Combine(actualContentPath, CryptomatorFolderFiles.DirectoryIdBackup);
             
             // Ensure parent directory exists using IStorage
-            string? diridParentDir = Path.GetDirectoryName(diridFilePath);
+            string? diridParentDir = StoragePaths.DirectoryOf(diridFilePath);
             if (!string.IsNullOrEmpty(diridParentDir) && !await _underlyingStorage.DirectoryExistsAsync(diridParentDir, cancellationToken).ConfigureAwait(false))
             {
                 await _underlyingStorage.CreateDirectoryAsync(diridParentDir, cancellationToken).ConfigureAwait(false);

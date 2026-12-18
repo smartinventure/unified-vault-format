@@ -182,7 +182,7 @@ namespace UvfLib.Master.Decorators
                 }
             }
 
-            await _underlyingStorage.DeleteAsync(Path.Combine(target.StoredPath, UvfFolderFiles.Directory), CancellationToken.None).ConfigureAwait(false);
+            await _underlyingStorage.DeleteAsync(StoragePaths.Combine(target.StoredPath, UvfFolderFiles.Directory), CancellationToken.None).ConfigureAwait(false);
         }
 
         private async Task<UvfEntry> FindSourceAsync(string path, UvfNode node, CancellationToken cancellationToken)

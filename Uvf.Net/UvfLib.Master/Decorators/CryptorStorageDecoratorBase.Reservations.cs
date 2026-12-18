@@ -1,3 +1,5 @@
+using UvfLib.Master.Common;
+
 namespace UvfLib.Master.Decorators
 {
     public abstract partial class CryptorStorageDecoratorBase
@@ -52,6 +54,6 @@ namespace UvfLib.Master.Decorators
         /// The folder in the storage that stands for the directory a stored file is in: the one that is closed when the
         /// directory is removed. By default the folder the file is in.
         /// </summary>
-        private protected virtual string DirectoryOfStoredFile(string storedPath) => Path.GetDirectoryName(storedPath)!;
+        private protected virtual string DirectoryOfStoredFile(string storedPath) => StoragePaths.DirectoryOf(storedPath)!;
     }
 }

@@ -106,7 +106,7 @@ namespace UvfLib.Master.Decorators
                 return null;
             }
 
-            if (item.IsDirectory && !await HoldsEntryAsync(Path.Combine(content, storedName), cancellationToken).ConfigureAwait(false))
+            if (item.IsDirectory && !await HoldsEntryAsync(StoragePaths.Combine(content, storedName), cancellationToken).ConfigureAwait(false))
             {
                 return null;
             }
@@ -117,10 +117,10 @@ namespace UvfLib.Master.Decorators
         /// <summary>Whether a .c9r folder holds a directory that can be entered, or a symbolic link.</summary>
         private async Task<bool> HoldsEntryAsync(string folder, CancellationToken cancellationToken)
         {
-            string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
+            string dirFile = StoragePaths.Combine(folder, CryptomatorFolderFiles.Directory);
             return await _underlyingStorage.FileExistsAsync(dirFile, cancellationToken).ConfigureAwait(false)
                 ? await CanBeEnteredAsync(dirFile, cancellationToken).ConfigureAwait(false)
-                : await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+                : await _underlyingStorage.FileExistsAsync(StoragePaths.Combine(folder, CryptomatorFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -133,7 +133,7 @@ namespace UvfLib.Master.Decorators
 
             if (metadata is null || !await _underlyingStorage.DirectoryExistsAsync(_inspector.ContentPathOf(metadata), cancellationToken).ConfigureAwait(false))
             {
-                _logger?.LogWarning("A broken directory is left out of the listing: {CiphertextName}", Path.GetFileName(Path.GetDirectoryName(dirFile)));
+                _logger?.LogWarning("A broken directory is left out of the listing: {CiphertextName}", Path.GetFileName(StoragePaths.DirectoryOf(dirFile)));
                 return false;
             }
 
@@ -153,13 +153,13 @@ namespace UvfLib.Master.Decorators
                 return null;
             }
 
-            string folder = Path.Combine(content, storedName);
-            if (await _underlyingStorage.FileExistsAsync(Path.Combine(folder, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false))
+            string folder = StoragePaths.Combine(content, storedName);
+            if (await _underlyingStorage.FileExistsAsync(StoragePaths.Combine(folder, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false))
             {
                 return (name, false);
             }
 
-            string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
+            string dirFile = StoragePaths.Combine(folder, CryptomatorFolderFiles.Directory);
             if (await _underlyingStorage.FileExistsAsync(dirFile, cancellationToken).ConfigureAwait(false))
             {
                 return await CanBeEnteredAsync(dirFile, cancellationToken).ConfigureAwait(false) ? (name, true) : null;
@@ -206,7 +206,7 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         private async Task<FileObject> StoredFileOfAsync(string content, string storedName, FileObject item, CancellationToken cancellationToken)
             => storedName.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal)
-                ? await _underlyingStorage.GetFileInfoAsync(Path.Combine(content, storedName, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false)
+                ? await _underlyingStorage.GetFileInfoAsync(StoragePaths.Combine(content, storedName, CryptomatorFolderFiles.Contents), cancellationToken).ConfigureAwait(false)
                 : item;
 
         /// <summary>

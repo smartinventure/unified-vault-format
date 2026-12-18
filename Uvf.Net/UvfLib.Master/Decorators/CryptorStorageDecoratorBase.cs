@@ -488,7 +488,7 @@ namespace UvfLib.Master.Decorators
                 string physicalPath = target.Path;
                 
                 // 3. Ensure physical parent directory exists
-                string? physicalParentDir = Path.GetDirectoryName(physicalPath);
+                string? physicalParentDir = StoragePaths.DirectoryOf(physicalPath);
                 if (!string.IsNullOrEmpty(physicalParentDir) && !await _underlyingStorage.DirectoryExistsAsync(physicalParentDir, cancellationToken).ConfigureAwait(false))
                 {
                     await _underlyingStorage.CreateDirectoryAsync(physicalParentDir, cancellationToken).ConfigureAwait(false);

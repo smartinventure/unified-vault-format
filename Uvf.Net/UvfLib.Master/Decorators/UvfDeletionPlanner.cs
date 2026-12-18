@@ -52,7 +52,7 @@ namespace UvfLib.Master.Decorators
             Dictionary<string, FileObject> sidecars = reader.FindSidecars(found);
             foreach (FileObject item in found.Where(item => item.IsDirectory))
             {
-                string entryFolder = Path.Combine(content, item.Filename);
+                string entryFolder = StoragePaths.Combine(content, item.Filename);
                 if (!await reader.IsNameAcceptedAsync(metadata, item, sidecars, cancellationToken).ConfigureAwait(false))
                 {
                     survey.Rejected.Add((entryFolder, path));
@@ -123,7 +123,7 @@ namespace UvfLib.Master.Decorators
 
         private async Task<byte[]?> TryReadSymlinkAsync(string folder, CancellationToken cancellationToken)
         {
-            string file = Path.Combine(folder, UvfFolderFiles.Symlink);
+            string file = StoragePaths.Combine(folder, UvfFolderFiles.Symlink);
             FileObject? info = await storage.TryGetFileInfoAsync(file, cancellationToken).ConfigureAwait(false);
             return info is { IsDirectory: false } && info.Size > 0 && info.Size <= UvfFolderFiles.MaxSize
                 ? await StorageFileContent.ReadAsync(storage, file, info.Size, cancellationToken).ConfigureAwait(false)

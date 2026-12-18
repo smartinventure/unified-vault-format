@@ -75,7 +75,7 @@ namespace UvfLib.Master.Decorators
         {
             StorageLinks.EnsureAddressable(plan.Content, item);
             string name = CryptomatorFolderFiles.NameOf(item);
-            string path = Path.Combine(plan.Content, name);
+            string path = StoragePaths.Combine(plan.Content, name);
             if (!item.IsDirectory)
             {
                 if (name != CryptomatorFolderFiles.DirectoryIdBackup)

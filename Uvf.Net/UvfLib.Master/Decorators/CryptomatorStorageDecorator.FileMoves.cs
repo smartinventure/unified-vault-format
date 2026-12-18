@@ -1,3 +1,5 @@
+using UvfLib.Master.Common;
+
 namespace UvfLib.Master.Decorators
 {
     public partial class CryptomatorStorageDecorator
@@ -32,7 +34,7 @@ namespace UvfLib.Master.Decorators
         /// <exception cref="IOException">The directory has been deleted meanwhile.</exception>
         private async Task<IDisposable> KeepParentAsync(string virtualPath, string storedEntry, long removals, CancellationToken cancellationToken)
         {
-            IDisposable gate = _structure.Gates.EnterToCreate(Path.GetDirectoryName(storedEntry)!);
+            IDisposable gate = _structure.Gates.EnterToCreate(StoragePaths.DirectoryOf(storedEntry)!);
             try
             {
                 if (_structure.Gates.Removals != removals

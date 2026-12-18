@@ -59,7 +59,7 @@ namespace UvfLib.Master.Decorators
                 }
 
                 UvfNode node = await _resolver.ResolveAsync(symlinkPath, cancellationToken).ConfigureAwait(false);
-                string file = Path.Combine(node.StoredPath, UvfFolderFiles.Symlink);
+                string file = StoragePaths.Combine(node.StoredPath, UvfFolderFiles.Symlink);
                 FileObject info = await _underlyingStorage.GetFileInfoAsync(file, cancellationToken).ConfigureAwait(false);
                 if (info.Size > UvfFolderFiles.MaxSize)
                 {

@@ -171,7 +171,7 @@ namespace UvfLib.Master.Decorators
         /// <summary>The dir.uvf in it is written last, so it also tells whether an earlier attempt was completed.</summary>
         private async Task RestoreContentDirectoryAsync(DirectoryMetadata metadata, CancellationToken cancellationToken)
         {
-            string copy = Path.Combine(_resolver.ContentPath(metadata), UvfFolderFiles.Directory);
+            string copy = StoragePaths.Combine(_resolver.ContentPath(metadata), UvfFolderFiles.Directory);
             if (!await _inspector.ExistsAsync(copy, cancellationToken).ConfigureAwait(false))
             {
                 await CreateContentDirectoryAsync(metadata, cancellationToken).ConfigureAwait(false);
@@ -179,7 +179,7 @@ namespace UvfLib.Master.Decorators
         }
 
         private Task WriteNewAsync(string folder, string fileName, byte[] content, CancellationToken cancellationToken)
-            => StorageFileContent.WriteNewAsync(_underlyingStorage, Path.Combine(folder, fileName), content, cancellationToken);
+            => StorageFileContent.WriteNewAsync(_underlyingStorage, StoragePaths.Combine(folder, fileName), content, cancellationToken);
 
         private Task<bool> HasContentAsync(UvfEntry directory, CancellationToken cancellationToken)
             => _inspector.IsFolderAsync(_resolver.ContentPath(directory.Metadata!), cancellationToken);

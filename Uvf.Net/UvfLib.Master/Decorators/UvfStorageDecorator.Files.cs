@@ -245,7 +245,7 @@ namespace UvfLib.Master.Decorators
             }
 
             // Without its symlink.uvf the folder is no entry any more.
-            await _underlyingStorage.DeleteAsync(Path.Combine(node.StoredPath, UvfFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+            await _underlyingStorage.DeleteAsync(StoragePaths.Combine(node.StoredPath, UvfFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
             await TidyUpAsync(() => _links.DeleteFolderAsync(node.StoredPath, UvfFolderFiles.IsOwn, CancellationToken.None)).ConfigureAwait(false);
         }
 

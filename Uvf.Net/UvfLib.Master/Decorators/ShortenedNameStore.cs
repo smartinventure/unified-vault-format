@@ -97,7 +97,7 @@ namespace UvfLib.Master.Decorators
         }
 
         private static string SidecarPath(string contentPath, string nameHash)
-            => Path.Combine(contentPath, NameShortening.SidecarNameOfHash(nameHash));
+            => StoragePaths.Combine(contentPath, NameShortening.SidecarNameOfHash(nameHash));
 
         private async Task<string?> ReadNameAsync(string path, string nameHash, FileObject info, CancellationToken cancellationToken)
         {

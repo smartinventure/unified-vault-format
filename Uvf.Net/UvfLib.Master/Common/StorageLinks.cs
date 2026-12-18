@@ -63,7 +63,7 @@ namespace UvfLib.Master.Common
             }
 
             string name = Path.GetFileName(path);
-            var siblings = await storage.ReadDirAsync(Path.GetDirectoryName(path)!, readOnly: true, cancellationToken).ConfigureAwait(false);
+            var siblings = await storage.ReadDirAsync(StoragePaths.DirectoryOf(path)!, readOnly: true, cancellationToken).ConfigureAwait(false);
             FileObject? listed = siblings.FirstOrDefault(item => item.Filename == name);
 
             // The listed path has all links resolved, so it also tells about the folders between this one and the base.
@@ -80,7 +80,7 @@ namespace UvfLib.Master.Common
                 var found = await storage.ReadDirAsync(vaultBasePath, readOnly: true, cancellationToken).ConfigureAwait(false);
                 FileObject item = found.FirstOrDefault()
                     ?? throw new IOException($"The folder of the vault cannot be listed, so links cannot be recognized: {vaultBasePath}");
-                _resolvedBasePath = Normalize(Path.GetDirectoryName(item.RealPath)!);
+                _resolvedBasePath = Normalize(StoragePaths.DirectoryOf(item.RealPath)!);
             }
 
             return Normalize(_resolvedBasePath + "/" + Normalize(path)[Normalize(vaultBasePath).Length..]);
@@ -93,7 +93,7 @@ namespace UvfLib.Master.Common
             string folder = contentPath;
             for (int i = 1; i < ContentPathDepth && !isLink; i++)
             {
-                folder = Path.GetDirectoryName(folder)!;
+                folder = StoragePaths.DirectoryOf(folder)!;
 
                 // Servers that do not resolve links in a listed path describe the link itself here.
                 isLink = IsSftp
@@ -120,7 +120,7 @@ namespace UvfLib.Master.Common
         /// <exception cref="IOException">It does not.</exception>
         public static void EnsureAddressable(string folder, FileObject listed)
         {
-            string path = Path.Combine(folder, listed.Filename);
+            string path = StoragePaths.Combine(folder, listed.Filename);
 
             // MemoryStorage calls a file by its whole path.
             if (!PathHelper.NormalizePath(path).EndsWith('/' + listed.Filename.TrimStart('/'), StringComparison.Ordinal))
@@ -177,7 +177,7 @@ namespace UvfLib.Master.Common
 
             foreach (FileObject item in await ReadDeletableAsync(folder, isOwnFile, cancellationToken).ConfigureAwait(false))
             {
-                string path = Path.Combine(folder, item.Filename);
+                string path = StoragePaths.Combine(folder, item.Filename);
                 await (item.IsDirectory
                     ? EnsureFolderCanBeDeletedAsync(path, isOwnFile, cancellationToken)
                     : EnsureFileCanBeDeletedAsync(path, item, cancellationToken)).ConfigureAwait(false);
@@ -202,7 +202,7 @@ namespace UvfLib.Master.Common
 
             foreach (FileObject item in found)
             {
-                string path = Path.Combine(folder, item.Filename);
+                string path = StoragePaths.Combine(folder, item.Filename);
                 if (item.IsDirectory)
                 {
                     await DeleteFolderAsync(path, isOwnFile, cancellationToken).ConfigureAwait(false);

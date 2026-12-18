@@ -1,4 +1,5 @@
 using UvfLib.Core.Api;
+using UvfLib.Master.Common;
 
 namespace UvfLib.Master.Decorators
 {
@@ -10,7 +11,7 @@ namespace UvfLib.Master.Decorators
     internal sealed record CryptomatorEntry(string Folder, CryptomatorEntryKind Kind, DirectoryMetadata? Metadata, IReadOnlyList<string> Files)
     {
         /// <summary>The retired dir.c9r files in the folder, of deletions that were interrupted.</summary>
-        public IEnumerable<string> Retired => Files.Where(CryptomatorFolderFiles.IsRetired).Select(name => Path.Combine(Folder, name));
+        public IEnumerable<string> Retired => Files.Where(CryptomatorFolderFiles.IsRetired).Select(name => StoragePaths.Combine(Folder, name));
 
         /// <summary>Whether it holds what an entry consists of, and not only what an interrupted change left behind.</summary>
         public bool HoldsData => Files.Any(name => name is CryptomatorFolderFiles.Directory or CryptomatorFolderFiles.Contents or CryptomatorFolderFiles.Symlink);

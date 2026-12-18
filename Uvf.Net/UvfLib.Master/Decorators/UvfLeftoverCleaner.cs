@@ -107,7 +107,7 @@ namespace UvfLib.Master.Decorators
         {
             string content = resolver.ContentPath(metadata);
             DirectoryMetadata? stored = found.FirstOrDefault(item => item.Filename == UvfFolderFiles.Directory) is { } copy
-                ? await TryReadCopyAsync(Path.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
+                ? await TryReadCopyAsync(StoragePaths.Combine(content, UvfFolderFiles.Directory), copy, cancellationToken).ConfigureAwait(false)
                 : null;
             return stored is null ? ContentOwner.Unknown
                 : resolver.ContentPath(stored) == content ? ContentOwner.This
@@ -128,7 +128,7 @@ namespace UvfLib.Master.Decorators
             {
                 logger?.LogWarning(
                     "The dir.uvf in a content directory cannot be read: {CiphertextName} ({ErrorType})",
-                    Path.GetFileName(Path.GetDirectoryName(path)), ex.GetType().Name);
+                    Path.GetFileName(StoragePaths.DirectoryOf(path)), ex.GetType().Name);
                 return null;
             }
         }
@@ -166,7 +166,7 @@ namespace UvfLib.Master.Decorators
             var found = await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false);
             foreach (FileObject item in found.Where(item => !item.IsDirectory && UvfFolderFiles.IsTemporary(item.Filename)).ToArray())
             {
-                string path = Path.Combine(folder, item.Filename);
+                string path = StoragePaths.Combine(folder, item.Filename);
                 if (UvfFolderFiles.IsTemporaryOf(item.Filename, UvfFolderFiles.Directory)
                     && await inspector.TryReadMetadataAsync(path, item, cancellationToken).ConfigureAwait(false) is { } metadata)
                 {
@@ -190,7 +190,7 @@ namespace UvfLib.Master.Decorators
             var found = await storage.ReadDirAsync(folder, readOnly: true, cancellationToken).ConfigureAwait(false);
             foreach (FileObject item in found.Where(item => !item.IsDirectory && UvfFolderFiles.IsTemporaryOf(item.Filename, UvfFolderFiles.Directory)))
             {
-                if (await inspector.TryReadMetadataAsync(Path.Combine(folder, item.Filename), item, cancellationToken).ConfigureAwait(false) is { } metadata
+                if (await inspector.TryReadMetadataAsync(StoragePaths.Combine(folder, item.Filename), item, cancellationToken).ConfigureAwait(false) is { } metadata
                     && !parents.Contains(resolver.ContentPath(metadata))
                     && await IsOwnAndEmptyAsync(metadata, cancellationToken).ConfigureAwait(false))
                 {
@@ -231,7 +231,7 @@ namespace UvfLib.Master.Decorators
                     continue;
                 }
 
-                string path = Path.Combine(content, item.Filename);
+                string path = StoragePaths.Combine(content, item.Filename);
                 await (await IsEmptyLeftoverAsync(content, item, cancellationToken).ConfigureAwait(false)
                     ? await reader.IsNameAcceptedAsync(metadata, item, sidecars, cancellationToken).ConfigureAwait(false)
                         ? DeleteListedLeftoverAsync(path, passed, cancellationToken)
@@ -289,7 +289,7 @@ namespace UvfLib.Master.Decorators
 
         private async Task<bool> IsEmptyLeftoverAsync(string content, FileObject folder, CancellationToken cancellationToken)
         {
-            string path = Path.Combine(content, folder.Filename);
+            string path = StoragePaths.Combine(content, folder.Filename);
             return !await links.IsLinkAsync(path, folder, cancellationToken).ConfigureAwait(false)
                 && (await storage.ReadDirAsync(path, readOnly: true, cancellationToken).ConfigureAwait(false))
                     .All(item => !item.IsDirectory && UvfFolderFiles.IsTemporary(item.Filename));

@@ -55,8 +55,8 @@ namespace UvfLib.Master.Decorators
         /// <param name="cancellationToken">Only stops the first step; later it would only leave garbage.</param>
         public async Task RetireAsync(string folder, string content, CancellationToken cancellationToken)
         {
-            string dirFile = Path.Combine(folder, CryptomatorFolderFiles.Directory);
-            string retired = Path.Combine(folder, CryptomatorFolderFiles.NewRetiredName());
+            string dirFile = StoragePaths.Combine(folder, CryptomatorFolderFiles.Directory);
+            string retired = StoragePaths.Combine(folder, CryptomatorFolderFiles.NewRetiredName());
             await storage.MoveAsync(dirFile, retired, overwrite: false, cancellationToken).ConfigureAwait(false);
             await DeleteRetiredContentAsync(content).ConfigureAwait(false);
             await links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, CancellationToken.None).ConfigureAwait(false);
@@ -77,7 +77,7 @@ namespace UvfLib.Master.Decorators
                 return false;
             }
 
-            using FileReservation? reserved = files.TryReserve([folder, Path.Combine(folder, CryptomatorFolderFiles.Contents)]);
+            using FileReservation? reserved = files.TryReserve([folder, StoragePaths.Combine(folder, CryptomatorFolderFiles.Contents)]);
             CryptomatorEntry entry = await inspector.LookIntoFolderAsync(folder, cancellationToken).ConfigureAwait(false);
             if (reserved is null || entry.Kind != CryptomatorEntryKind.Leftover || entry.HoldsData)
             {
@@ -169,7 +169,7 @@ namespace UvfLib.Master.Decorators
         /// <summary>The folder of an entry that is no directory, e.g. a file with a shortened name and its contents.c9r.</summary>
         private async Task DeleteEntryFolderAsync(string folder, CancellationToken cancellationToken)
         {
-            using FileReservation reserved = Reserve([folder, Path.Combine(folder, CryptomatorFolderFiles.Contents)]);
+            using FileReservation reserved = Reserve([folder, StoragePaths.Combine(folder, CryptomatorFolderFiles.Contents)]);
             await files.DeleteAsync(folder, () => links.DeleteFolderAsync(folder, CryptomatorFolderFiles.IsOwn, cancellationToken)).ConfigureAwait(false);
         }
 

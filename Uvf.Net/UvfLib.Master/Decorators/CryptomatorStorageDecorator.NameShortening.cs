@@ -31,7 +31,7 @@ namespace UvfLib.Master.Decorators
             string shortenedDirectoryName,
             CancellationToken cancellationToken)
         {
-            string nameFilePath = Path.Combine(contentDirectoryPath, shortenedDirectoryName, CryptomatorFolderFiles.InflatedName);
+            string nameFilePath = StoragePaths.Combine(contentDirectoryPath, shortenedDirectoryName, CryptomatorFolderFiles.InflatedName);
             FileObject info = await _underlyingStorage.TryGetFileInfoAsync(nameFilePath, cancellationToken).ConfigureAwait(false)
                 ?? throw new FileNotFoundException($"Name file not found in shortened directory: {nameFilePath}");
             if (info.IsDirectory || info.Size <= 0 || info.Size > MaxInflatedNameSize)
@@ -91,7 +91,7 @@ namespace UvfLib.Master.Decorators
             string originalEncryptedFilename,
             CancellationToken cancellationToken)
         {
-            string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedDirectoryName);
+            string shortenedDirectoryPath = StoragePaths.Combine(contentDirectoryPath, shortenedDirectoryName);
             
             // Ensure the shortened directory exists
             if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false))
@@ -100,7 +100,7 @@ namespace UvfLib.Master.Decorators
             }
 
             string nameFilePath = NameShorteningHelper.GetInflatedNameFilePath(shortenedDirectoryName);
-            string fullNameFilePath = Path.Combine(contentDirectoryPath, nameFilePath);
+            string fullNameFilePath = StoragePaths.Combine(contentDirectoryPath, nameFilePath);
 
             // Write the original filename to the name.c9s file
             byte[] filenameBytes = Encoding.UTF8.GetBytes(originalEncryptedFilename);

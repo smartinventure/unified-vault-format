@@ -354,6 +354,9 @@ Other ABI behavior:
   folder must be writable now, not only the file. The new file keeps the permissions of the old one (on Linux and
   macOS), but belongs to the user and group of the process; an owner that has to stay must be set again. If
   `masterkey.cryptomator` is a symbolic link, the file it leads to is replaced and the link stays.
+- On Windows, the storage below a vault gets paths with `/` only. Before, they had `\` in places
+  (`/d/44/XYZ\name.uvf`). StorageLib's local, SFTP, rclone and memory storages read both alike, so nothing changes with
+  them. Another `IStorage` that takes `\` as part of a name, as object stores do, got a layout that no other system finds.
 - Seeds are also wiped when a decrypted `vault.uvf` is refused (for instance an older one, with pins), and when a
   recovery fails because the new password is not valid.
 

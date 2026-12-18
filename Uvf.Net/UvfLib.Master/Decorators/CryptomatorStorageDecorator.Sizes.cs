@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using UvfLib.Master.Common;
 
 namespace UvfLib.Master.Decorators
 {
@@ -32,7 +33,7 @@ namespace UvfLib.Master.Decorators
         private static string CiphertextNameOf(string storedFile)
         {
             string name = Path.GetFileName(storedFile);
-            return name == CryptomatorFolderFiles.Contents ? Path.GetFileName(Path.GetDirectoryName(storedFile) ?? name) : name;
+            return name == CryptomatorFolderFiles.Contents ? Path.GetFileName(StoragePaths.DirectoryOf(storedFile) ?? name) : name;
         }
     }
 }

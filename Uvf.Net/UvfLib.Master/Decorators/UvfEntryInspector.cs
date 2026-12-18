@@ -45,9 +45,9 @@ namespace UvfLib.Master.Decorators
         /// <summary>What a folder is. One that does not exist counts as a leftover.</summary>
         public async Task<UvfEntry> LookIntoFolderAsync(string folder, CancellationToken cancellationToken)
         {
-            string dirFile = Path.Combine(folder, UvfFolderFiles.Directory);
+            string dirFile = StoragePaths.Combine(folder, UvfFolderFiles.Directory);
             FileObject? directory = await storage.TryGetFileInfoAsync(dirFile, cancellationToken).ConfigureAwait(false);
-            bool isSymlink = await ExistsAsync(Path.Combine(folder, UvfFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
+            bool isSymlink = await ExistsAsync(StoragePaths.Combine(folder, UvfFolderFiles.Symlink), cancellationToken).ConfigureAwait(false);
             if (directory is null)
             {
                 return new UvfEntry(isSymlink ? UvfEntryKind.Symlink : UvfEntryKind.Leftover);
