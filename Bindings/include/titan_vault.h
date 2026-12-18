@@ -301,6 +301,10 @@ int titan_vault_get_seed_digests(
  * Let a user open the vault with a password. The user is a standard PBES2
  * recipient (210000 iterations), so the password also works in other UVF
  * applications that allow that many iterations.
+ * A user ID has 1 to 128 bytes of UTF-8 without control characters. "admin"
+ * and IDs that start with "kid:" (in any case) are reserved for the names
+ * titan_vault_get_vault_users gives others: TITAN_VAULT_ERROR_INVALID_PARAMETER.
+ * The same holds for titan_vault_add_user_by_public_key.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_add_user(
@@ -320,7 +324,9 @@ int titan_vault_add_user(
 /**
  * Remove a user and add a seed, which the vault uses for new files from then
  * on. Files that existed before stay readable for somebody who kept a copy of
- * the old vault.uvf.
+ * the old vault.uvf. The user is named by user ID, or by the name
+ * titan_vault_get_vault_users gives ("kid:" and its key ID) for a recipient
+ * without user ID, such as one another application added.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
 int titan_vault_remove_user(
@@ -409,8 +415,11 @@ int titan_vault_rotate_keys(
 
 /**
  * List who can open the vault: "admin" first, then every other recipient by
- * user ID (or by key ID for one another application added). Check this list
- * before every change: any user can write vault.uvf and add entries.
+ * user ID, or as "kid:" followed by its key ID for a recipient without user ID
+ * (one another application added, or one whose key ID holds a reserved ID).
+ * Only the real admin is listed as "admin", and no two entries are the same:
+ * no user ID is "admin" or starts with "kid:". Check this list before every
+ * change: any user can write vault.uvf and add entries.
  *
  * Fills users_buffer (and, if not NULL, fingerprints_buffer at the same index)
  * with one heap-allocated string per user; free each with

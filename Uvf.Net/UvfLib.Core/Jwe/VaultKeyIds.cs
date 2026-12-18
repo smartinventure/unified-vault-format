@@ -17,14 +17,22 @@ internal static class VaultKeyIds
     public static bool IsOurs(string keyId) => keyId.StartsWith(UvfSpec.VendorPrefix, StringComparison.Ordinal);
 
     /// <summary>The user ID in Normalization Form C.</summary>
-    /// <exception cref="ArgumentException">The ID is empty, too long, not valid Unicode or contains control characters.</exception>
+    /// <exception cref="ArgumentException">
+    /// The ID is empty, too long, not valid Unicode, contains control characters, or is reserved: "admin" and IDs that
+    /// start with "kid:", in any case, which lists of users use for others (<see cref="VaultRecipient.Name"/>).
+    /// </exception>
     /// <exception cref="PlatformNotSupportedException">The ID is not ASCII, and .NET runs without ICU.</exception>
     public static string NormalizeUserId(string userId)
     {
         ArgumentNullException.ThrowIfNull(userId);
-        return TryNormalize(userId)
+        string normalized = TryNormalize(userId)
             ?? throw new ArgumentException(
                 $"A user ID has 1 to {MaxUserIdLength} bytes in UTF-8 and contains no control characters.", nameof(userId));
+        return IsReserved(normalized)
+            ? throw new ArgumentException(
+                $"The user ID '{VaultRecipient.AdminName}' and those that start with '{VaultRecipient.KeyIdNamePrefix}' are reserved.",
+                nameof(userId))
+            : normalized;
     }
 
     /// <summary>The user ID in one of our kid values, or null if it is another kid or the ID breaks the rules.</summary>
@@ -38,12 +46,17 @@ internal static class VaultKeyIds
         }
 
         string userId = keyId[prefix.Length..];
-        return TryNormalize(userId) == userId ? userId : null;
+        return TryNormalize(userId) == userId && !IsReserved(userId) ? userId : null;
     }
 
     /// <summary>Whether a name given by the caller, a kid or a user ID, means the recipient with this kid.</summary>
     public static bool IsNamedBy(string keyId, string name)
         => keyId == name || (TryGetUserId(keyId) is { } userId && userId == TryNormalize(name));
+
+    // Names that lists of users give the administrator and recipients without user ID.
+    private static bool IsReserved(string normalized)
+        => normalized.Equals(VaultRecipient.AdminName, StringComparison.OrdinalIgnoreCase)
+            || normalized.StartsWith(VaultRecipient.KeyIdNamePrefix, StringComparison.OrdinalIgnoreCase);
 
     private static string? TryNormalize(string userId)
     {

@@ -10,8 +10,8 @@ namespace UvfLib.Master.Exports
     public static partial class TitanVaultExports
     {
         /// <summary>
-        /// Lists who can open the vault: "admin" first, then every other recipient by user ID, or by key ID for one that
-        /// another application added. <paramref name="fingerprintsBuffer"/> (may be NULL) gets, at the same index, the
+        /// Lists who can open the vault: "admin" first, then every other recipient by user ID, or as "kid:" and its key ID
+        /// for one without user ID (added by another application, or with a reserved one). No two entries are the same. <paramref name="fingerprintsBuffer"/> (may be NULL) gets, at the same index, the
         /// fingerprint of a public key, or NULL for the admin and password users. <paramref name="maxUsers"/> is in/out:
         /// the capacity, then the number of users. A users buffer that is NULL or too small gives INSUFFICIENT_BUFFER with
         /// the number needed, and nothing is allocated. Returns the number written, or a code.
@@ -36,8 +36,8 @@ namespace UvfLib.Master.Exports
 
                 IReadOnlyList<VaultRecipient> recipients = VaultManager.GetVaultUsersAsync(vaultPath, password, pins).GetAwaiter().GetResult();
                 (string Name, string? Fingerprint)[] users = recipients
-                    .Select(user => (user.UserId ?? user.KeyId, user.Fingerprint))
-                    .Prepend((AdminUserId, null))
+                    .Select(user => (user.Name, user.Fingerprint))
+                    .Prepend((VaultRecipient.AdminName, null))
                     .ToArray();
                 int capacity = *maxUsers;
                 *maxUsers = users.Length;

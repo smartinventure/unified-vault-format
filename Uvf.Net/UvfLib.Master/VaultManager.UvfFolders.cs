@@ -33,6 +33,11 @@ namespace UvfLib.Master
             string vaultPath, char[] adminPassword, string userId, SeedPins? pins = null)
             => EditFolderAsync(vaultPath, new VaultFileEdit(adminPassword, file => file.RemoveUser(userId)), pins);
 
+        /// <summary>Like <see cref="RemoveRecipientAsync"/>. Returns the digests to pin.</summary>
+        public static Task<IReadOnlyList<byte[]>> RemoveRecipientFromVaultAsync(
+            string vaultPath, char[] adminPassword, string keyId, SeedPins? pins = null)
+            => EditFolderAsync(vaultPath, new VaultFileEdit(adminPassword, file => file.RemoveRecipient(keyId)), pins);
+
         /// <summary>Like <see cref="ChangeUserPasswordAsync"/>. Returns the digests to pin.</summary>
         public static Task<IReadOnlyList<byte[]>> ChangeUvfUserPasswordAsync(
             string vaultPath, char[] adminPassword, string userId, char[] newUserPassword, SeedPins? pins = null)

@@ -58,6 +58,28 @@ public class UvfVaultFileUsersTests
     [DataRow("c1\u0085")]
     public void AddUser_InvalidId_Throws(string id) => AssertIdRefused(id);
 
+    [TestMethod]
+    [DataRow("admin")]
+    [DataRow("Admin")]
+    [DataRow("ADMIN")]
+    [DataRow("kid:x")]
+    [DataRow("KID:admin")]
+    public void AddUser_ReservedId_Throws(string id) => AssertIdRefused(id);
+
+    [TestMethod]
+    public void Users_EntryOfAReservedId_HasNoUserId()
+    {
+        VaultFileSample sample = VaultFileSample.Load(Content, BobKeyId, BobPassword);
+        sample.Rename(BobKeyId, "io.speedbits.uvf.user.admin");
+
+        using UvfVaultFile vault = OpenWithAnyPassword(sample.ToBytes());
+
+        VaultRecipient renamed = vault.Users.Single(user => user.KeyId == "io.speedbits.uvf.user.admin");
+        Assert.IsNull(renamed.UserId);
+        Assert.AreEqual("kid:io.speedbits.uvf.user.admin", renamed.Name);
+        Assert.AreEqual("anna", vault.Users.Single(user => user.KeyId == AnnaKeyId).Name);
+    }
+
     // Not a data row: an attribute can't hold an unpaired surrogate.
     [TestMethod]
     public void AddUser_IdNotUnicode_Throws() => AssertIdRefused("\ud800");

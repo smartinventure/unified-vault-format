@@ -63,9 +63,6 @@ namespace UvfLib.Master.Exports
         public const int TITAN_VAULT_KDF_PBKDF2 = 0;
         public const int TITAN_VAULT_KDF_SCRYPT = 1;
 
-        // How the list of users names the administrator.
-        private const string AdminUserId = "admin";
-
         // Open flags constants (matches StorageLib.Abstractions.OpenFlags)
         public const int TITAN_VAULT_O_RDONLY = 0x0000;      // Open for read-only access
         public const int TITAN_VAULT_O_WRONLY = 0x0001;      // Open for write-only access

@@ -126,6 +126,58 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
+        [DataRow("admin")]
+        [DataRow("Admin")]
+        [DataRow("kid:alice")]
+        public void AddUser_ReservedUserId_ReturnsInvalidParameter(string userId)
+        {
+            byte[] pins = PinsOfNewVault();
+            (byte[] publicKey, _) = VaultManager.GenerateUserKeyPair("key password".ToCharArray());
+
+            int password = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, userId, AlicePassword).Code;
+            int key = AbiCalls.Edit(AbiEdits.AddUserByPublicKey, pins, new[]
+            {
+                AbiCalls.Utf8(VaultPath)!, AbiCalls.Utf8(AdminPassword)!, AbiCalls.Utf8(userId)!, publicKey,
+            }).Code;
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PARAMETER, password);
+            Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PARAMETER, key);
+        }
+
+        // Any user can write vault.uvf. Alice renames her entry to look like the admin; the list must still tell them apart.
+        [TestMethod]
+        [DataRow("io.speedbits.uvf.user.admin")]
+        [DataRow("admin")]
+        public void GetVaultUsers_RecipientNamedAdmin_IsDistinguishable(string keyId)
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            var sample = Uvf.VaultFileSample.Load(System.IO.File.ReadAllBytes(VaultFile), "io.speedbits.uvf.user.alice", AlicePassword);
+            sample.Rename("io.speedbits.uvf.user.alice", keyId);
+            System.IO.File.WriteAllBytes(VaultFile, sample.ToBytes());
+
+            (int count, string?[] users, _) = AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins);
+
+            Assert.AreEqual(2, count, AbiCalls.LastErrorCode().ToString());
+            CollectionAssert.AreEqual(new[] { "admin", "kid:" + keyId }, users);
+        }
+
+        [TestMethod]
+        public void RemoveUser_NameOfARecipientWithoutUserId_RemovesIt()
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            var sample = Uvf.VaultFileSample.Load(System.IO.File.ReadAllBytes(VaultFile), "io.speedbits.uvf.user.alice", AlicePassword);
+            sample.Rename("io.speedbits.uvf.user.alice", "io.speedbits.uvf.user.admin");
+            System.IO.File.WriteAllBytes(VaultFile, sample.ToBytes());
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.RemoveUser, pins, VaultPath, AdminPassword, "kid:io.speedbits.uvf.user.admin");
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code, AbiCalls.LastError());
+            CollectionAssert.AreEqual(new[] { "admin" }, AbiQueries.GetVaultUsers(VaultPath, AdminPassword, newPins).Users);
+        }
+
+        [TestMethod]
         public void GetVaultUsers_CapacityTooSmall_ReturnsInsufficientBufferWithTotal()
         {
             byte[] pins = PinsWithTwoMoreUsers();

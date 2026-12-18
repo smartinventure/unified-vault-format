@@ -15,6 +15,25 @@ namespace UvfLib.Core.Jwe;
 public sealed record VaultRecipient(string KeyId, string? UserId, VaultRecipientKind Kind, string? Fingerprint)
 {
     /// <summary>
+    /// The name of the administrator in a list of users. No user can have it as user ID (in any case), so nobody else can
+    /// be listed under it.
+    /// </summary>
+    public const string AdminName = "admin";
+
+    /// <summary>
+    /// What <see cref="Name"/> puts before the kid of a recipient without user ID. No user ID starts with it (in any
+    /// case), so such a name can't be taken for a user's.
+    /// </summary>
+    public const string KeyIdNamePrefix = "kid:";
+
+    /// <summary>
+    /// The name under which to list the recipient: the user ID, or <see cref="KeyIdNamePrefix"/> and the kid for a
+    /// recipient that another application added or whose kid holds no valid user ID. Different recipients never have the
+    /// same name, and none is <see cref="AdminName"/>.
+    /// </summary>
+    public string Name => UserId ?? KeyIdNamePrefix + KeyId;
+
+    /// <summary>
     /// The <see cref="Fingerprint"/> that a user with this public key has, computed from the user's own key, for comparing
     /// it with the one in the list of users.
     /// </summary>

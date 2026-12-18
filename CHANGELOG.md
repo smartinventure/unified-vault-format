@@ -114,6 +114,11 @@ Other ABI behavior:
   nothing allocated. Before, the list was cut to the capacity without telling the caller.
 - `titan_vault_free_string` overwrites the string before freeing it. Returned strings are encoded straight into
   native memory, so no managed copy of a returned recovery key stays behind.
+- `titan_vault_get_vault_users` lists a recipient without user ID as `kid:` and its key ID (before: the bare key ID),
+  so nobody can be listed as `admin` but the administrator, and no two entries are the same. `titan_vault_remove_user`
+  takes such a name and removes that recipient. `titan_vault_add_user` and `titan_vault_add_user_by_public_key` refuse
+  the user ID `admin` and IDs that start with `kid:`, in any case, with `INVALID_PARAMETER` (`-1`). Before, a user
+  named `admin`, or a foreign recipient whose key ID was `admin`, looked exactly like the administrator.
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
   (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
 
@@ -167,6 +172,10 @@ Other ABI behavior:
   also after the vault was locked.
 - `UVFMasterkeyImpl.SubKey` derives only with the one output length the spec gives each KDF context and throws an
   `ArgumentException` for any other (or an unknown context), as `UvfKdf.Derive` does.
+- User IDs `admin` and those that start with `kid:` (in any case) are reserved: adding such a user throws
+  `ArgumentException`, and a recipient whose kid holds one has no `VaultRecipient.UserId`. `VaultRecipient.Name` gives
+  the name to list (`UserId`, or `kid:` and the kid); `VaultRecipient.AdminName` is the administrator's.
+  `VaultManager.RemoveRecipientFromVaultAsync` removes a recipient of a vault folder by kid.
 - `UvfLib.Vault.VaultHelpers.CryptomatorVault` is gone. Nothing used it, and it turned `\` into `/` in names, which
   Cryptomator keeps as they are. Open Cryptomator vaults through `VaultManager`.
 
