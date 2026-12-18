@@ -54,6 +54,7 @@ namespace UvfLib.Tests.integration
             if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
             {
                 Assert.Inconclusive("Needs Unix permissions that apply to this user.");
+                return;
             }
 
             File.SetUnixFileMode(KeyFile, UnixFileMode.None);

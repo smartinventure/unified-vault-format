@@ -79,7 +79,7 @@ public class VaultFileSafetyTests
         using var directory = new TempDirectory();
         File.WriteAllBytes(directory.VaultFile, s_old);
 
-        await Assert.ThrowsExceptionAsync<IOException>(
+        await Assert.ThrowsExceptionAsync<VaultExistsException>(
             () => VaultManager.CreateUvfVaultAsync(directory.Path, AdminPassword.ToCharArray()));
 
         CollectionAssert.AreEqual(s_old, File.ReadAllBytes(directory.VaultFile));
