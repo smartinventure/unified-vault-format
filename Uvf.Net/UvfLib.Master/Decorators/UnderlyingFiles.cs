@@ -93,10 +93,10 @@ namespace UvfLib.Master.Decorators
                 Stream stream = await GetStreamAsync(opened, reference, isTruncated, cancellationToken).ConfigureAwait(false);
                 return new OpenedFile(opened, stream, reference, DetachedHandleRules.RefusesWritesWhenGone(_storage, stream));
             }
-            catch
+            catch (Exception error)
             {
                 reference.Dispose();
-                await _storage.CloseAsync(path, handle, CancellationToken.None).ConfigureAwait(false);
+                await CloseAfterFailure.RunAsync(() => _storage.CloseAsync(path, handle, CancellationToken.None), error).ConfigureAwait(false);
                 throw;
             }
         }

@@ -24,6 +24,9 @@ namespace UvfLib.Tests.integration
         /// </summary>
         public bool LosesConnectionOnDelete { get; set; }
 
+        /// <summary>Closing a handle throws after the handle is gone, as a storage whose connection broke may do.</summary>
+        public bool FailsClose { get; set; }
+
         public EnumStorageType Type { get => _inner.Type; set => _inner.Type = value; }
 
         public string BaseFolderOrContainer { get => _inner.BaseFolderOrContainer; set => _inner.BaseFolderOrContainer = value; }
@@ -50,6 +53,11 @@ namespace UvfLib.Tests.integration
             if (_handles.TryRemove(fileHandle, out IntPtr innerHandle))
             {
                 await _inner.CloseAsync(path, innerHandle, cancellationToken);
+            }
+
+            if (FailsClose)
+            {
+                throw new System.IO.IOException("close failed");
             }
         }
 

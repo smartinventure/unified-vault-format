@@ -874,10 +874,10 @@ namespace UvfLib.Master.Decorators
                     .RunAsync(() => access.CompleteOpening(use, canBeNew, cancellationToken)).ConfigureAwait(false);
                 return access;
             }
-            catch
+            catch (Exception error)
             {
                 access.CancelOpening();
-                await file.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+                await CloseAfterFailure.RunAsync(() => file.CloseAsync(CancellationToken.None), error).ConfigureAwait(false);
                 throw;
             }
         }

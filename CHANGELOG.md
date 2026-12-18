@@ -298,6 +298,9 @@ Other ABI behavior:
   loading, editing, recovery, recovery keys, backups and the Cryptomator password change. Before, any size was
   allocated, so one such file could exhaust the memory at every unlock, and one over 2 GiB failed with an
   `OverflowException`.
+- An open that fails closes the file again; if that close fails too, the error of the open is thrown (the close's
+  error is kept in its `Exception.Data`). Before, the close's error replaced it, so a damaged file could come out as a
+  storage error instead of `DamagedFileException` (C ABI `-5`).
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.
