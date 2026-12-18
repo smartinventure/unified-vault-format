@@ -49,5 +49,49 @@ namespace UvfLib.Tests.Common
             CollectionAssert.AreEqual(expectedKeyData, unwrapped,
                 "Unwrapping the RFC 3394 Section 4.6 ciphertext must recover the original key data.");
         }
+
+        [TestMethod]
+        [DataRow("000102030405060708090A0B0C0D0E0F", "00112233445566778899AABBCCDDEEFF",
+            "1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5")] // 4.1
+        [DataRow("000102030405060708090A0B0C0D0E0F1011121314151617", "00112233445566778899AABBCCDDEEFF",
+            "96778B25AE6CA435F92B5B97C050AED2468AB8A17AD84E5D")] // 4.2
+        [DataRow("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F", "00112233445566778899AABBCCDDEEFF",
+            "64E8C3F9CE0F5BA263E9777905818A2A93C8191E7D6E8AE7")] // 4.3
+        public void Rfc3394_OtherSections_WrapAndUnwrapMatchVector(string kek, string keyData, string wrapped)
+        {
+            CollectionAssert.AreEqual(Hex(wrapped), AesKeyWrap.Wrap(Hex(kek), Hex(keyData)));
+            CollectionAssert.AreEqual(Hex(keyData), AesKeyWrap.Unwrap(Hex(kek), Hex(wrapped)));
+        }
+
+        // The former implementation, kept as the reference for every size the library uses and for one semiblock.
+        [TestMethod]
+        [DataRow(16, 8)]
+        [DataRow(32, 8)]
+        [DataRow(32, 32)]
+        [DataRow(32, 64)]
+        [DataRow(24, 40)]
+        public void Wrap_RandomInput_SameAsBouncyCastle(int kekLength, int keyLength)
+        {
+            byte[] kek = System.Security.Cryptography.RandomNumberGenerator.GetBytes(kekLength);
+            byte[] key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(keyLength);
+            var engine = new Org.BouncyCastle.Crypto.Engines.AesWrapEngine();
+            engine.Init(true, new Org.BouncyCastle.Crypto.Parameters.KeyParameter(kek));
+            byte[] expected = engine.Wrap(key, 0, key.Length);
+
+            byte[] wrapped = AesKeyWrap.Wrap(kek, key);
+
+            CollectionAssert.AreEqual(expected, wrapped);
+            CollectionAssert.AreEqual(key, AesKeyWrap.Unwrap(kek, wrapped));
+        }
+
+        [TestMethod]
+        public void Unwrap_WrongKek_ThrowsCryptographicException()
+        {
+            byte[] wrapped = AesKeyWrap.Wrap(new byte[32], new byte[32]);
+            byte[] otherKek = new byte[32];
+            otherKek[31] = 1;
+
+            Assert.ThrowsException<System.Security.Cryptography.CryptographicException>(() => AesKeyWrap.Unwrap(otherKek, wrapped));
+        }
     }
 }
