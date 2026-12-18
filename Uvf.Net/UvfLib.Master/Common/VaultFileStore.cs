@@ -26,6 +26,12 @@ namespace UvfLib.Master.Common
         /// </summary>
         public const int MaxFileSize = 4 * 1024 * 1024;
 
+        /// <summary>The files of which each one shows that the folder has a vault. UVF first: its leftovers count too.</summary>
+        private static readonly string[] VaultFileNames =
+        {
+            VaultManager.UvfVaultFileName, VaultManager.CryptomatorMasterkeyFileName, VaultManager.CryptomatorVaultConfigFileName,
+        };
+
         private readonly IStorage _storage;
         private readonly string _vaultBasePath;
 
@@ -151,13 +157,25 @@ namespace UvfLib.Master.Common
             await new VaultFileReplacement(this, fileName, content).CreateAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>Fails if the folder has a vault of any format, or if that can't be determined.</summary>
+        /// <exception cref="VaultExistsException">There is a file of a UVF or Cryptomator vault.</exception>
+        /// <exception cref="IOException">There is a file of an interrupted save, or the storage failed.</exception>
+        public async Task EnsureNoVaultAsync(CancellationToken cancellationToken = default)
+        {
+            foreach (string fileName in VaultFileNames)
+            {
+                await EnsureMissingAsync(fileName, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         /// <summary>Fails if the file or one of an interrupted save exists, and also if that can't be determined.</summary>
-        /// <exception cref="IOException">There is such a file, or the storage failed.</exception>
+        /// <exception cref="VaultExistsException">The file exists.</exception>
+        /// <exception cref="IOException">There is a file of an interrupted save, or the storage failed.</exception>
         public async Task EnsureMissingAsync(string fileName, CancellationToken cancellationToken = default)
         {
             if (!await IsMissingAsync(PathOf(fileName), cancellationToken).ConfigureAwait(false))
             {
-                throw new IOException($"The folder already contains a vault: {fileName} exists.");
+                throw new VaultExistsException(fileName);
             }
 
             IReadOnlyList<string> temporaryFiles = await ListTemporaryFilesAsync(fileName, cancellationToken).ConfigureAwait(false);

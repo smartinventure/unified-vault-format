@@ -127,6 +127,11 @@ Other ABI behavior:
   errors that have nothing to do with the password too. Now a `masterkey.cryptomator` without read permission is
   `ACCESS_DENIED` (`-4`), a damaged one `VAULT_CORRUPTED` (`-5`) and a missing one `VAULT_NOT_FOUND` (`-2`), for load,
   password change and recovery key alike.
+- Creating a vault in a folder that already has one, UVF or Cryptomator, fails with the new code `VAULT_EXISTS` (`-15`)
+  and leaves it untouched. Before, `titan_vault_create_uvf_vault` and `titan_vault_create_cryptomator_vault` silently
+  replaced its key file, after which nothing in it could be read. If only files of interrupted saves of `vault.uvf` are
+  left, the code is `VAULT_FILE_MISSING` (`-10`). `titan_vault_create_cryptomator_vault` gives the same codes for other
+  errors as the other calls (before, always `INTERNAL`, `-100`).
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
   (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
 
@@ -166,7 +171,10 @@ Other ABI behavior:
 - Deleting a Cryptomator directory while a file inside is being read or written throws `FileBusyException`, an
   `IOException`, unwrapped. Before, a plain `IOException` wrapped in another one.
 - New exceptions: `DamagedFileException`, `FileBusyException`, `VaultFileRolledBackException`,
-  `VaultFileChangedException`, `VaultFileMissingException`, `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`.
+  `VaultFileChangedException`, `VaultFileMissingException`, `RecoveryKeyOutdatedException`, `DirectoryNotEmptyException`,
+  `VaultExistsException` (an `IOException`: `CreateUvfVaultAsync` and `CreateCryptomatorVaultAsync` never replace a vault).
+- A wrong password of a Cryptomator vault throws `InvalidCredentialException` (before: `UnauthorizedAccessException`, which
+  now only the storage throws), a damaged `masterkey.cryptomator` `InvalidVaultFileException`.
 - `CryptomatorPathTranslator.DeleteDirectoryAsync` is gone. It deleted the content directory of the directory itself
   and its folder, but left those of the directories below. Delete directories through the vault
   (`VaultManager.DeleteDirectoryAsync` or the decorator).

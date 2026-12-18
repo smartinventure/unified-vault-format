@@ -105,6 +105,10 @@ extern "C" {
  * refused instead of waiting. What was deleted before stays deleted; repeat the
  * call later. Not an error of the storage, and nothing is damaged. */
 #define TITAN_VAULT_ERROR_FILE_BUSY           -14
+/* titan_vault_create_*_vault: the folder already has a vault (vault.uvf,
+ * masterkey.cryptomator or vault.cryptomator). Nothing was changed. Load that
+ * vault, or choose another folder. */
+#define TITAN_VAULT_ERROR_VAULT_EXISTS        -15
 #define TITAN_VAULT_ERROR_INTERNAL            -100
 
 /* Name shortening threshold (name_shortening_threshold argument of
@@ -182,7 +186,9 @@ int titan_vault_detect_vault_format(
 
 /**
  * Create a new Cryptomator V8 vault.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS or a negative error code:
+ *         TITAN_VAULT_ERROR_VAULT_EXISTS if the folder already has a vault of
+ *         either format, which is not changed.
  */
 int titan_vault_create_cryptomator_vault(
     const unsigned char* vault_path_bytes,
@@ -232,7 +238,10 @@ int titan_vault_change_cryptomator_password(
  * @param kdf_method     A TITAN_VAULT_KDF_* constant for the admin password.
  * @param kdf_iterations PBKDF2 iteration count, 210000..1000000; 0 = 210000.
  *                       Ignored for scrypt (N = 2^15, r = 8, p = 1).
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS or a negative error code:
+ *         TITAN_VAULT_ERROR_VAULT_EXISTS if the folder already has a vault of
+ *         either format, and TITAN_VAULT_ERROR_VAULT_FILE_MISSING if only files
+ *         of interrupted saves of one are left. Neither is changed.
  */
 int titan_vault_create_uvf_vault(
     const unsigned char* vault_path_bytes,

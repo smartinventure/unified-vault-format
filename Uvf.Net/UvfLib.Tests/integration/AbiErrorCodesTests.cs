@@ -23,6 +23,7 @@ namespace UvfLib.Tests.integration
             new object[] { new InvalidVaultFileException("damaged"), TITAN_VAULT_ERROR_VAULT_CORRUPTED },
             new object[] { new DamagedFileException("damaged", new AuthenticationFailedException()), TITAN_VAULT_ERROR_VAULT_CORRUPTED },
             new object[] { new FileBusyException("busy"), TITAN_VAULT_ERROR_FILE_BUSY },
+            new object[] { new VaultExistsException("vault.uvf"), TITAN_VAULT_ERROR_VAULT_EXISTS },
             new object[] { new FileNotFoundException(), TITAN_VAULT_ERROR_VAULT_NOT_FOUND },
             new object[] { new DirectoryNotFoundException(), TITAN_VAULT_ERROR_VAULT_NOT_FOUND },
             new object[] { new ArgumentException("bad"), TITAN_VAULT_ERROR_INVALID_PARAMETER },
@@ -63,7 +64,7 @@ namespace UvfLib.Tests.integration
                 TITAN_VAULT_ERROR_ACCESS_DENIED, TITAN_VAULT_ERROR_VAULT_CORRUPTED, TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER,
                 TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT, TITAN_VAULT_ERROR_VAULT_ROLLED_BACK, TITAN_VAULT_ERROR_VAULT_FILE_CHANGED,
                 TITAN_VAULT_ERROR_VAULT_FILE_MISSING, TITAN_VAULT_ERROR_RECOVERY_KEY_OUTDATED, TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY,
-                TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY, TITAN_VAULT_ERROR_FILE_BUSY, TITAN_VAULT_ERROR_INTERNAL,
+                TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY, TITAN_VAULT_ERROR_FILE_BUSY, TITAN_VAULT_ERROR_VAULT_EXISTS, TITAN_VAULT_ERROR_INTERNAL,
             };
 
             CollectionAssert.AllItemsAreUnique(codes);

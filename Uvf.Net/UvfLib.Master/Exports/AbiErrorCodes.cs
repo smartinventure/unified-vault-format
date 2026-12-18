@@ -25,6 +25,7 @@ namespace UvfLib.Master.Exports
             (typeof(DirectoryNotEmptyException), TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY),
             (typeof(InvalidVaultFileException), TITAN_VAULT_ERROR_VAULT_CORRUPTED),
             (typeof(DamagedFileException), TITAN_VAULT_ERROR_VAULT_CORRUPTED),
+            (typeof(VaultExistsException), TITAN_VAULT_ERROR_VAULT_EXISTS),
             (typeof(FileBusyException), TITAN_VAULT_ERROR_FILE_BUSY),
             (typeof(UnsupportedVaultFormatException), TITAN_VAULT_ERROR_UNSUPPORTED_FORMAT),
         };

@@ -41,6 +41,7 @@ namespace UvfLib.Master
         /// <summary>
         /// Creates a new Cryptomator V8 vault at the specified path using LocalStorage
         /// </summary>
+        /// <exception cref="UvfLib.Core.Api.VaultExistsException">The folder already has a vault, which is not changed.</exception>
         public static async Task<VaultManager> CreateCryptomatorVaultAsync(string vaultPath, char[] password)
         {
             var storage = await CreateLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
@@ -61,6 +62,7 @@ namespace UvfLib.Master
         /// <paramref name="vaultBasePath"/> is the vault's folder inside <paramref name="storage"/>
         /// (<c>"/"</c> for the storage root), not a path on this computer.
         /// </summary>
+        /// <exception cref="UvfLib.Core.Api.VaultExistsException">The folder already has a vault, which is not changed.</exception>
         public static async Task<VaultManager> CreateCryptomatorVaultAsync(IStorage storage, char[] password, string vaultBasePath, bool ownsStorage = false)
         {
             var manager = new VaultManager();
@@ -140,12 +142,14 @@ namespace UvfLib.Master
 
             try
             {
+                var vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
+                await vaultFiles.EnsureNoVaultAsync().ConfigureAwait(false);
+
                 // TODO: Update VaultHandler to use char[] passwords
                 byte[] passwordBytes = System.Text.Encoding.UTF8.GetBytes(password);
                 try
                 {
                     var (masterkeyContent, vaultConfigContent) = VaultHandler.CreateNewCryptomatorV8VaultFiles(passwordBytes);
-                    var vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
                     await vaultFiles.WriteAllBytesAsync(CryptomatorMasterkeyFileName, masterkeyContent).ConfigureAwait(false);
                     await vaultFiles.WriteAllBytesAsync(CryptomatorVaultConfigFileName, vaultConfigContent).ConfigureAwait(false);
                 }

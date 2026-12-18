@@ -17,9 +17,8 @@ namespace UvfLib.Master
         /// <param name="adminPassword">The admin password.</param>
         /// <param name="options">Spec version, name shortening and key derivation; null for the defaults.</param>
         /// <param name="logger">Gets what the storage layer reports, with encrypted names only.</param>
-        /// <exception cref="IOException">
-        /// The folder already contains a UVF vault or files of an interrupted save, or the storage failed.
-        /// </exception>
+        /// <exception cref="UvfLib.Core.Api.VaultExistsException">The folder already has a vault, which is not changed.</exception>
+        /// <exception cref="IOException">The folder has files of an interrupted save, or the storage failed.</exception>
         /// <exception cref="ArgumentException">An option is out of bounds, see <see cref="UvfVaultFile.Create(UvfVaultOptions, char[])"/>.</exception>
         public static async Task<VaultManager> CreateUvfVaultAsync(string vaultPath, char[] adminPassword, UvfVaultOptions? options = null, ILogger? logger = null)
         {

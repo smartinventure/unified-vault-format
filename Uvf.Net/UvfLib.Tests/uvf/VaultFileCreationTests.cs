@@ -1,5 +1,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using StorageLib.Abstractions;
+using UvfLib.Core.Api;
 using UvfLib.Master;
 
 namespace UvfLib.Tests.Uvf;
@@ -15,7 +16,7 @@ public class VaultFileCreationTests
         (await folder.CreateVaultAsync()).Dispose();
         folder.Recorder.ClearCalls();
 
-        await Assert.ThrowsExceptionAsync<IOException>(folder.CreateVaultAsync);
+        await Assert.ThrowsExceptionAsync<VaultExistsException>(folder.CreateVaultAsync);
 
         CollectionAssert.DoesNotContain(folder.Recorder.Calls, nameof(IStorage.OpenAsync));
         CollectionAssert.DoesNotContain(folder.Recorder.Calls, nameof(IStorage.MoveAsync));

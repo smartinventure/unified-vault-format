@@ -27,11 +27,12 @@ namespace UvfLib.Master.Common
         public IReadOnlyList<byte[]> SeedDigests { get; }
 
         /// <summary>Creates the file of a new vault. An existing one is never replaced.</summary>
-        /// <exception cref="IOException">There is a vault file already, or the storage failed.</exception>
+        /// <exception cref="VaultExistsException">The folder has a vault already, of any format.</exception>
+        /// <exception cref="IOException">There are files of an interrupted save, or the storage failed.</exception>
         public static async Task<(StoredVaultFile Stored, UvfPayload Payload)> CreateAsync(
             VaultFileStore store, UvfVaultOptions options, char[] adminPassword, CancellationToken cancellationToken)
         {
-            await store.EnsureMissingAsync(FileName, cancellationToken).ConfigureAwait(false);
+            await store.EnsureNoVaultAsync(cancellationToken).ConfigureAwait(false);
             using UvfVaultFile file = UvfVaultFile.Create(options, adminPassword);
             byte[] content = file.Save(adminPassword);
             await store.CreateAsync(FileName, content, cancellationToken).ConfigureAwait(false);

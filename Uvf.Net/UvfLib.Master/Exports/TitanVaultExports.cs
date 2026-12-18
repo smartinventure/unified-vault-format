@@ -49,6 +49,7 @@ namespace UvfLib.Master.Exports
         public const int TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY = -12;   // DirectoryNotEmptyException
         public const int TITAN_VAULT_ERROR_INVALID_RECOVERY_KEY = -13;  // mistyped, old format, or of another vault
         public const int TITAN_VAULT_ERROR_FILE_BUSY = -14;             // FileBusyException
+        public const int TITAN_VAULT_ERROR_VAULT_EXISTS = -15;          // VaultExistsException
         public const int TITAN_VAULT_ERROR_INTERNAL = -100;
 
         // Vault format constants
@@ -231,13 +232,9 @@ namespace UvfLib.Master.Exports
                         Array.Clear(passwordChars, 0, passwordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create Cryptomator vault: {ex.InnerException.Message}");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to create Cryptomator vault: {ex.Message}");
+                return Fail(ex, "Failed to create Cryptomator vault");
             }
         }
 
