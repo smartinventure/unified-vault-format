@@ -26,9 +26,18 @@ public sealed partial class UvfVaultFile
         get
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
-            return _details
+            VaultRecipient[] users = _details
                 .Where(entry => entry.Key != _adminKeyId || entry.Value.Jwk is not null)
                 .Select(entry => Describe(entry.Key, entry.Value))
+                .ToArray();
+            HashSet<string> shared = users
+                .Where(user => user.UserId is not null)
+                .GroupBy(user => user.UserId!, StringComparer.Ordinal)
+                .Where(group => group.Count() > 1)
+                .Select(group => group.Key)
+                .ToHashSet(StringComparer.Ordinal);
+            return users
+                .Select(user => user.UserId is not null && shared.Contains(user.UserId) ? user with { IsUserIdShared = true } : user)
                 .ToArray();
         }
     }
@@ -70,7 +79,8 @@ public sealed partial class UvfVaultFile
 
     /// <summary>
     /// Removes a user and adds a seed, so that the user can't read what is created from then on. What existed before
-    /// stays readable for somebody who kept a copy of the old file.
+    /// stays readable for somebody who kept a copy of the old file. If two recipients have this user ID
+    /// (<see cref="VaultRecipient.IsUserIdShared"/>), both are removed; <see cref="RemoveRecipient"/> removes one.
     /// </summary>
     /// <exception cref="KeyNotFoundException">There is no such user.</exception>
     public void RemoveUser(string userId)

@@ -75,7 +75,8 @@ namespace UvfLib.Master.Exports
 
         /// <summary>
         /// Removes a user and adds a seed (requires the admin password). The name is a user ID, or a name that
-        /// titan_vault_get_vault_users gives, "kid:" and a key ID, for a recipient without user ID.
+        /// titan_vault_get_vault_users gives, "kid:" and a key ID. A listed name removes only that recipient; a user ID that
+        /// two recipients have is not listed, and removes both.
         /// </summary>
         [UnmanagedCallersOnly(EntryPoint = "titan_vault_remove_user")]
         public static unsafe int RemoveUserFromVault(
@@ -92,9 +93,7 @@ namespace UvfLib.Master.Exports
                     string vaultPath = Text(vaultPathBytes, vaultPathLength, "vault path");
                     admin = Password(adminPasswordBytes, adminPasswordLength, "admin password");
                     string userId = Text(userIdToRemoveBytes, userIdToRemoveLength, "user ID");
-                    return userId.StartsWith(VaultRecipient.KeyIdNamePrefix, StringComparison.Ordinal)
-                        ? VaultManager.RemoveRecipientFromVaultAsync(vaultPath, admin, userId[VaultRecipient.KeyIdNamePrefix.Length..], pins)
-                        : VaultManager.RemoveUserFromVaultAsync(vaultPath, admin, userId, pins);
+                    return VaultManager.RemoveListedUserFromVaultAsync(vaultPath, admin, userId, pins);
                 });
             }
             finally

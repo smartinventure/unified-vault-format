@@ -194,15 +194,23 @@ public sealed partial class UvfVaultFile : IDisposable
         JweRecipientEntry opened = RecipientSearch.Find(
             RecipientSearch.Order(file.Recipients, expectedRecipient), key, RecipientSearchLimits.Default, out byte[] cek);
         UvfPayload payload = ReadPayload(file, cek, pins);
-        string? adminKeyId = AdminSession.FindAdminKeyId(payload, opened.KeyId);
-        return new UvfVaultFile(file.ProtectedHeader, payload, settings)
+        try
         {
-            _file = file,
-            _adminKeyId = adminKeyId,
-            _adminCost = opened.KeyId == adminKeyId && key is PasswordKey // a key pair proves nothing about a password
-                ? AdminKeyCost.ReadProven(payload.RecipientDetails[adminKeyId], opened, settings.MinIterations)
-                : null,
-        };
+            string? adminKeyId = AdminSession.FindAdminKeyId(payload, opened.KeyId);
+            return new UvfVaultFile(file.ProtectedHeader, payload, settings)
+            {
+                _file = file,
+                _adminKeyId = adminKeyId,
+                _adminCost = opened.KeyId == adminKeyId && key is PasswordKey // a key pair proves nothing about a password
+                    ? AdminKeyCost.ReadProven(payload.RecipientDetails[adminKeyId], opened, settings.MinIterations)
+                    : null,
+            };
+        }
+        catch
+        {
+            payload.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Wipes the keys of changes that were not saved, and the seeds in <see cref="Payload"/>.</summary>
@@ -243,8 +251,16 @@ public sealed partial class UvfVaultFile : IDisposable
         {
             utf8Json = file.Decrypt(cek);
             UvfPayload payload = UvfPayload.Parse(utf8Json, file.SpecVersion);
-            UvfPayloadValidator.Validate(file, payload, pins);
-            return payload;
+            try
+            {
+                UvfPayloadValidator.Validate(file, payload, pins);
+                return payload;
+            }
+            catch
+            {
+                payload.Dispose();
+                throw;
+            }
         }
         finally
         {

@@ -40,6 +40,27 @@ namespace UvfLib.Master
             string vaultPath, char[] adminPassword, string keyId, SeedPins? pins = null)
             => EditFolderAsync(vaultPath, new VaultFileEdit(adminPassword, file => file.RemoveRecipient(keyId)), pins);
 
+        /// <summary>
+        /// Like <see cref="RemoveUserFromVaultAsync"/>, also for a <see cref="VaultRecipient.Name"/> that a list of users
+        /// shows. Such a name removes only the recipient that is listed under it.
+        /// </summary>
+        internal static Task<IReadOnlyList<byte[]>> RemoveListedUserFromVaultAsync(
+            string vaultPath, char[] adminPassword, string name, SeedPins? pins = null)
+            => EditFolderAsync(
+                vaultPath,
+                new VaultFileEdit(adminPassword, file =>
+                {
+                    if (file.Users.FirstOrDefault(user => user.Name == name) is { } listed)
+                    {
+                        file.RemoveRecipient(listed.KeyId);
+                    }
+                    else
+                    {
+                        file.RemoveUser(name);
+                    }
+                }),
+                pins);
+
         /// <summary>Like <see cref="ChangeUserPasswordAsync"/>. Returns the digests to pin.</summary>
         public static Task<IReadOnlyList<byte[]>> ChangeUvfUserPasswordAsync(
             string vaultPath, char[] adminPassword, string userId, char[] newUserPassword, SeedPins? pins = null)
@@ -68,8 +89,9 @@ namespace UvfLib.Master
             IStorage storage = await OpenLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
             using (storage as IDisposable)
             {
-                (StoredVaultFile stored, _) = await StoredVaultFile.OpenAsync(
+                (StoredVaultFile stored, UvfPayload payload) = await StoredVaultFile.OpenAsync(
                     new VaultFileStore(storage, StorageRoot), password, pins ?? SeedPins.None, expectedRecipient: null, CancellationToken.None).ConfigureAwait(false);
+                payload.Dispose();
                 return stored.Users;
             }
         }
@@ -81,8 +103,9 @@ namespace UvfLib.Master
             IStorage storage = await OpenLocalVaultFolderStorageAsync(vaultPath).ConfigureAwait(false);
             using (storage as IDisposable)
             {
-                (StoredVaultFile stored, _) = await StoredVaultFile.EditAsync(
+                (StoredVaultFile stored, UvfPayload payload) = await StoredVaultFile.EditAsync(
                     new VaultFileStore(storage, StorageRoot), edit, pins ?? SeedPins.None, CancellationToken.None).ConfigureAwait(false);
+                payload.Dispose();
                 return stored.SeedDigests;
             }
         }

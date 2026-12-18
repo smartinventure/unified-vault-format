@@ -162,6 +162,33 @@ public class UvfVaultFileUsersTests
     }
 
     [TestMethod]
+    [DataRow(BobKeyId, CarolKeyId)]
+    [DataRow(CarolKeyId, BobKeyId)]
+    public void Users_TwoWithOneUserId_ListedByKidAndRemovedOneByOne(string removed, string kept)
+    {
+        byte[] content = WithTwoBobs();
+        kept = kept.Replace("carol", "bob");
+        removed = removed.Replace("carol", "bob");
+        using UvfVaultFile vault = Open(content);
+
+        CollectionAssert.AreEquivalent(
+            new[] { "kid:" + kept, "kid:" + removed, "anna" }, vault.Users.Select(user => user.Name).ToArray());
+
+        vault.RemoveRecipient(vault.Users.Single(user => user.Name == "kid:" + removed).KeyId);
+
+        CollectionAssert.AreEquivalent(new[] { kept, AnnaKeyId }, vault.Users.Select(user => user.KeyId).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "bob", "anna" }, vault.Users.Select(user => user.Name).ToArray());
+    }
+
+    // A file that a user wrote to hide an own key pair behind the name of somebody else.
+    internal static byte[] WithTwoBobs()
+    {
+        VaultFileSample sample = VaultFileSample.Load(Content, BobKeyId, BobPassword);
+        sample.Rename(CarolKeyId, CarolKeyId.Replace("carol", "bob"));
+        return sample.ToBytes();
+    }
+
+    [TestMethod]
     public void UnknownUser_Throws()
     {
         using UvfVaultFile vault = Open(Content);

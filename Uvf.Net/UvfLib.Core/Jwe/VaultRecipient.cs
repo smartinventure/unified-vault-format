@@ -21,17 +21,25 @@ public sealed record VaultRecipient(string KeyId, string? UserId, VaultRecipient
     public const string AdminName = "admin";
 
     /// <summary>
-    /// What <see cref="Name"/> puts before the kid of a recipient without user ID. No user ID starts with it (in any
+    /// What <see cref="Name"/> puts before the kid of a recipient that it can't name by user ID. No user ID starts with it (in any
     /// case), so such a name can't be taken for a user's.
     /// </summary>
     public const string KeyIdNamePrefix = "kid:";
 
     /// <summary>
-    /// The name under which to list the recipient: the user ID, or <see cref="KeyIdNamePrefix"/> and the kid for a
-    /// recipient that another application added or whose kid holds no valid user ID. Different recipients never have the
-    /// same name, and none is <see cref="AdminName"/>.
+    /// Whether another recipient of the vault file has the same <see cref="UserId"/>: one opens the vault with a password,
+    /// the other one with a key pair. This library never adds the second one, so somebody may have added it to hide behind
+    /// the name of the first.
     /// </summary>
-    public string Name => UserId ?? KeyIdNamePrefix + KeyId;
+    public bool IsUserIdShared { get; init; }
+
+    /// <summary>
+    /// The name under which to list the recipient: the user ID, or <see cref="KeyIdNamePrefix"/> and the kid for a
+    /// recipient that another application added, whose kid holds no valid user ID, or whose user ID another one has too
+    /// (<see cref="IsUserIdShared"/>). Control characters and backslashes in the kid are written as <c>\uXXXX</c>.
+    /// Different recipients of a file never have the same name, and none is <see cref="AdminName"/>.
+    /// </summary>
+    public string Name => UserId is not null && !IsUserIdShared ? UserId : KeyIdNamePrefix + Escape(KeyId);
 
     /// <summary>
     /// The <see cref="Fingerprint"/> that a user with this public key has, computed from the user's own key, for comparing
@@ -41,4 +49,8 @@ public sealed record VaultRecipient(string KeyId, string? UserId, VaultRecipient
     /// <returns>64 lowercase hexadecimal digits.</returns>
     /// <exception cref="ArgumentException">This is no public key on P-384.</exception>
     public static string FingerprintOf(byte[] subjectPublicKeyInfo) => Recipients.PublicKeyFingerprint.OfPublicKeyInfo(subjectPublicKeyInfo);
+
+    // Anybody who can open the vault can choose a kid. In C, the name would end at a NUL.
+    private static string Escape(string keyId)
+        => string.Concat(keyId.Select(c => char.IsControl(c) || c == '\\' ? $"\\u{(int)c:X4}" : c.ToString()));
 }

@@ -106,18 +106,28 @@ public sealed class UvfPayload : IDisposable
             throw new InvalidVaultFileException("A payload member is null.");
         }
 
+        using SeedReads seeds = SeedReads.Begin();
+        bool isParsed = false;
         try
         {
             UvfPayload payload = hasThreshold && !isThresholdDefined
                 ? ReadWithUnknownThreshold(root, threshold)
                 : JsonSerializer.Deserialize(utf8Json.Span, UvfJsonContext.Default.UvfPayload)!;
             payload.SpecVersion = specVersion;
+            isParsed = true;
             return payload;
         }
         catch (JsonException)
         {
             // Not passed on as the inner exception: its message can quote the content.
             throw new InvalidVaultFileException("A payload member has the wrong type.");
+        }
+        finally
+        {
+            if (!isParsed)
+            {
+                seeds.Wipe();
+            }
         }
     }
 

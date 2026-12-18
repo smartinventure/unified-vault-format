@@ -163,6 +163,56 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
+        [DataRow("user", "pubkey")]
+        [DataRow("pubkey", "user")]
+        public void GetVaultUsers_TwoWithOneUserId_EachRemovedByItsName(string removed, string kept)
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            using var key = System.Security.Cryptography.ECDiffieHellman.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384);
+            VaultManager.AddPublicKeyUserAsync(VaultPath, AdminPassword.ToCharArray(), "mallory", key.ExportSubjectPublicKeyInfo()).GetAwaiter().GetResult();
+            AlterKid("io.speedbits.uvf.pubkey.mallory", "io.speedbits.uvf.pubkey.alice");
+
+            string?[] users = AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins).Users;
+            CollectionAssert.AreEquivalent(
+                new[] { "admin", "kid:io.speedbits.uvf.user.alice", "kid:io.speedbits.uvf.pubkey.alice" }, users);
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(
+                AbiEdits.RemoveUser, pins, VaultPath, AdminPassword, $"kid:io.speedbits.uvf.{removed}.alice");
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code, AbiCalls.LastError());
+            CollectionAssert.AreEqual(new[] { "admin", Alice }, AbiQueries.GetVaultUsers(VaultPath, AdminPassword, newPins).Users);
+            StringAssert.Contains(System.IO.File.ReadAllText(VaultFile), $"io.speedbits.uvf.{kept}.alice");
+        }
+
+        // In C, a string ends at the first NUL.
+        [TestMethod]
+        public void GetVaultUsers_KidsDifferOnlyAfterANul_AreDistinguishableAndRemovable()
+        {
+            byte[] pins = PinsWithTwoMoreUsers();
+            string[] names = AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins).Users[1..]!;
+            AlterKid("io.speedbits.uvf.user." + names[0], "x\0a");
+            AlterKid("io.speedbits.uvf.user." + names[1], "x\0b");
+
+            string?[] users = AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins).Users;
+            Assert.AreEqual(3, users.Distinct().Count(), string.Join(", ", users));
+
+            // A password user under a foreign kid can't be kept in a new file, so only the removed one has such a kid.
+            AlterKid("x\0b", "io.speedbits.uvf.user." + names[1]);
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.RemoveUser, pins, VaultPath, AdminPassword, users[1]!);
+
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code, AbiCalls.LastError());
+            CollectionAssert.AreEqual(new[] { "admin", names[1] }, AbiQueries.GetVaultUsers(VaultPath, AdminPassword, newPins).Users);
+        }
+
+        private void AlterKid(string keyId, string newKeyId)
+        {
+            var sample = Uvf.VaultFileSample.Load(System.IO.File.ReadAllBytes(VaultFile), "io.speedbits.uvf.admin", AdminPassword);
+            sample.Rename(keyId, newKeyId);
+            System.IO.File.WriteAllBytes(VaultFile, sample.ToBytes());
+        }
+
+        [TestMethod]
         public void RemoveUser_NameOfARecipientWithoutUserId_RemovesIt()
         {
             byte[] pins = PinsOfNewVault();

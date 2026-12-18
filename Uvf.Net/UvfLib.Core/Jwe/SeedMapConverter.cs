@@ -39,7 +39,9 @@ internal sealed class SeedMapConverter : JsonConverter<SortedDictionary<string, 
                     throw new JsonException();
                 }
 
-                seeds[id] = DecodeSeed(ref reader);
+                byte[] seed = DecodeSeed(ref reader);
+                SeedReads.Add(seed);
+                seeds[id] = seed;
             }
 
             return reader.TokenType == JsonTokenType.EndObject ? seeds : throw new JsonException();

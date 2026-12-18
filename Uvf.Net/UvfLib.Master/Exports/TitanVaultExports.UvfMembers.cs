@@ -11,8 +11,9 @@ namespace UvfLib.Master.Exports
     {
         /// <summary>
         /// Lists who can open the vault: "admin" first, then every other recipient by user ID, or as "kid:" and its key ID
-        /// for one without user ID (added by another application, or with a reserved one). No two entries are the same. <paramref name="fingerprintsBuffer"/> (may be NULL) gets, at the same index, the
-        /// fingerprint of a public key, or NULL for the admin and password users. <paramref name="maxUsers"/> is in/out:
+        /// for one without user ID (added by another application, or with a reserved one) and for two that have the same
+        /// user ID. So no two entries are the same. <paramref name="fingerprintsBuffer"/> (may be NULL) gets, at the same
+        /// index, the fingerprint of a public key, or NULL for the admin and password users. <paramref name="maxUsers"/> is in/out:
         /// the capacity, then the number of users. A users buffer that is NULL or too small gives INSUFFICIENT_BUFFER with
         /// the number needed, and nothing is allocated. Returns the number written, or a code.
         /// </summary>
