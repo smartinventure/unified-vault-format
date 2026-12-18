@@ -255,8 +255,10 @@ int titan_vault_create_uvf_vault(
 /**
  * Load an existing UVF vault with the password of the admin or of a user.
  * @param user_id_bytes  UTF-8 user ID the password probably belongs to ("admin"
- *                       for the administrator); tried first. NULL tries the
- *                       admin first.
+ *                       for the administrator); tried first. NULL, or any
+ *                       pointer with length 0, means none: the admin is tried
+ *                       first. The same holds for
+ *                       titan_vault_load_uvf_vault_with_key.
  * @param seed_pins      Stored seed digests, 32 bytes each; NULL/0 = none.
  * @return Vault handle (close with titan_vault_close_vault) or NULL. Then
  *         titan_vault_get_last_error_code() gives INVALID_PASSWORD,

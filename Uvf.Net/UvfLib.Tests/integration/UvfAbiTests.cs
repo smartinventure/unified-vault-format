@@ -109,6 +109,19 @@ namespace UvfLib.Tests.integration
             Assert.AreEqual(TITAN_VAULT_ERROR_INVALID_PARAMETER, AbiCalls.LastErrorCode());
         }
 
+        [DataTestMethod]
+        [DataRow("", DisplayName = "valid pointer, length 0")]
+        [DataRow(null, DisplayName = "NULL")]
+        public void LoadUvfVault_NoUserId_OpensAsAdmin(string? userId)
+        {
+            PinsOfNewVault();
+
+            IntPtr vault = AbiCalls.LoadUvfVault(VaultPath, AdminPassword, userId, null);
+
+            Assert.AreNotEqual(IntPtr.Zero, vault, AbiCalls.LastErrorCode().ToString());
+            AbiCalls.CloseVault(vault);
+        }
+
         [TestMethod]
         public void LoadUvfVault_TwoLeftoversOfInterruptedSaves_FailsWithVaultFileMissing()
         {

@@ -127,6 +127,8 @@ Other ABI behavior:
   errors that have nothing to do with the password too. Now a `masterkey.cryptomator` without read permission is
   `ACCESS_DENIED` (`-4`), a damaged one `VAULT_CORRUPTED` (`-5`) and a missing one `VAULT_NOT_FOUND` (`-2`), for load,
   password change and recovery key alike.
+- `titan_vault_load_uvf_vault` and `titan_vault_load_uvf_vault_with_key` take any `user_id` pointer with length 0 as "no
+  user ID", as 1.x did.
 - Creating a vault in a folder that already has one, UVF or Cryptomator, fails with the new code `VAULT_EXISTS` (`-15`)
   and leaves it untouched. Before, `titan_vault_create_uvf_vault` and `titan_vault_create_cryptomator_vault` silently
   replaced its key file, after which nothing in it could be read. If only files of interrupted saves of `vault.uvf` are

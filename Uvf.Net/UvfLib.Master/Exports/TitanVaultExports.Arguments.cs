@@ -33,17 +33,10 @@ namespace UvfLib.Master.Exports
                 ? Encoding.UTF8.GetString(bytes, length)
                 : throw new ArgumentException($"The {name} is missing.", name);
 
-        /// <summary>An optional UTF-8 string argument: NULL and 0 mean none.</summary>
-        /// <exception cref="ArgumentException">The length does not fit the pointer.</exception>
+        /// <summary>An optional UTF-8 string argument: a length of 0 means none, with or without a pointer.</summary>
+        /// <exception cref="ArgumentException">The length is negative, or there is no pointer for it.</exception>
         private static unsafe string? OptionalText(byte* bytes, int length, string name)
-        {
-            if (bytes == null && length == 0)
-            {
-                return null;
-            }
-
-            return Text(bytes, length, name);
-        }
+            => length == 0 ? null : Text(bytes, length, name);
 
         /// <summary>A password as characters, for the caller to clear with <see cref="Clear"/>.</summary>
         /// <exception cref="ArgumentException">It is missing or empty.</exception>

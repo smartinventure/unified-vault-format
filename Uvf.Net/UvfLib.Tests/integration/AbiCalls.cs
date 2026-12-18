@@ -43,10 +43,10 @@ namespace UvfLib.Tests.integration
         {
             delegate* unmanaged<byte*, int, byte*, int, byte*, int, byte*, int, IntPtr> function = &TitanVaultExports.LoadUvfVault;
             byte[] p = Utf8(path)!, w = Utf8(password)!;
-            byte[]? u = Utf8(userId);
+            byte[]? u = UserIdBuffer(userId);
             fixed (byte* pp = p, pw = w, pu = u, pins_ = pins)
             {
-                return function(pp, p.Length, pw, w.Length, pu, u?.Length ?? 0, pins_, pinCount ?? CountOf(pins));
+                return function(pp, p.Length, pw, w.Length, pu, LengthOf(u), pins_, pinCount ?? CountOf(pins));
             }
         }
 
@@ -54,12 +54,17 @@ namespace UvfLib.Tests.integration
         {
             delegate* unmanaged<byte*, int, byte*, int, byte*, int, byte*, int, byte*, int, IntPtr> function = &TitanVaultExports.LoadUvfVaultWithKey;
             byte[] p = Utf8(path)!, w = Utf8(keyPassword)!;
-            byte[]? u = Utf8(userId);
+            byte[]? u = UserIdBuffer(userId);
             fixed (byte* pp = p, pk = privateKey, pw = w, pu = u, pins_ = pins)
             {
-                return function(pp, p.Length, pk, privateKey.Length, pw, w.Length, pu, u?.Length ?? 0, pins_, CountOf(pins));
+                return function(pp, p.Length, pk, privateKey.Length, pw, w.Length, pu, LengthOf(u), pins_, CountOf(pins));
             }
         }
+
+        /// <summary>The text and one more byte: pinning an empty array gives NULL, but "" must arrive as a real pointer with length 0.</summary>
+        private static byte[]? UserIdBuffer(string? userId) => userId is null ? null : [.. Encoding.UTF8.GetBytes(userId), 0xFF];
+
+        private static int LengthOf(byte[]? userIdBuffer) => userIdBuffer is null ? 0 : userIdBuffer.Length - 1;
 
         public static int CloseVault(IntPtr handle)
         {
