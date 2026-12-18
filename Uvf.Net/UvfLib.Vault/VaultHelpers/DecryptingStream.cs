@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Vault.VaultHelpers
 {
@@ -13,11 +14,10 @@ namespace UvfLib.Vault.VaultHelpers
     /// Stream that decrypts a UVF v3 or Cryptomator v8 file as it is read. Small or unaligned reads go through a
     /// one-chunk plaintext buffer. A read that starts on a chunk boundary and covers whole chunks fetches their
     /// ciphertext with one read and decrypts them in parallel straight into the caller's buffer.
+    /// Opening a UVF file authenticates its last chunk, so a truncated file is rejected before any content is returned.
     /// </summary>
     internal class DecryptingStream : Stream
     {
-        private const int PLAINTEXT_CHUNK_SIZE = ChunkBuffer.CLEARTEXT_CHUNK_SIZE;
-        private const int CIPHERTEXT_CHUNK_SIZE = PLAINTEXT_CHUNK_SIZE + ChunkCipher.Overhead;
         /// <summary>Whole chunks fetched per bulk read (2 MiB of ciphertext).</summary>
         private const int MAX_BULK_CHUNKS = 64;
         /// <summary>Below this many chunks a bulk read decrypts on the calling thread.</summary>
@@ -25,8 +25,11 @@ namespace UvfLib.Vault.VaultHelpers
 
         private readonly Stream _inputStream;
         private readonly bool _leaveOpen;
+        private readonly FileChangeTiming _timing;
         private readonly FileHeader _fileHeader;
-        private readonly bool _isUvf;
+        private readonly BlockLayout _layout;
+        private readonly int _plaintextChunkSize;
+        private readonly int _ciphertextChunkSize;
         private readonly ChunkCipher _cipher;
         private readonly ChunkCipherPool _cipherPool;
         private readonly byte[] _ciphertextChunkBuffer;
@@ -35,49 +38,74 @@ namespace UvfLib.Vault.VaultHelpers
         private long _currentChunkNumber = 0;
         private bool _isDisposed = false;
         private long _virtualPosition = 0;  // Track position in decrypted stream
-        private readonly long _virtualLength;  // Total decrypted length
+        private long _storedLength;  // Decrypted length of the stored blocks
+        private long _virtualLength;  // Total decrypted length; zeros follow the stored blocks
 
-        public DecryptingStream(Cryptor cryptor, Stream inputStream, bool leaveOpen)
+        public DecryptingStream(Cryptor cryptor, Stream inputStream, bool leaveOpen, FileChangeTiming? timing = null)
         {
             ArgumentNullException.ThrowIfNull(cryptor);
             _inputStream = inputStream ?? throw new ArgumentNullException(nameof(inputStream));
             _leaveOpen = leaveOpen;
+            _timing = timing ?? FileChangeTiming.Default;
 
             if (!_inputStream.CanRead) throw new ArgumentException("Input stream must be readable.", nameof(inputStream));
             if (cryptor.FileHeaderCryptor() == null || cryptor.FileContentCryptor() == null)
                 throw new InvalidOperationException("Cryptor not fully initialized for file operations.");
 
-            _virtualLength = CalculateDecryptedLength(_inputStream.Length);
-            _ciphertextChunkBuffer = new byte[CIPHERTEXT_CHUNK_SIZE];
-            _plaintextChunkBuffer = new byte[PLAINTEXT_CHUNK_SIZE];
+            bool isUvf = cryptor.FileHeaderCryptor() is UvfLib.Core.V3.FileHeaderCryptorImpl;
+            _layout = isUvf ? BlockLayout.Uvf : BlockLayout.CryptomatorV8;
+            _plaintextChunkSize = _layout.CleartextSize;
+            _ciphertextChunkSize = _layout.CiphertextSize;
+            _ciphertextChunkBuffer = new byte[_ciphertextChunkSize];
+            _plaintextChunkBuffer = new byte[_plaintextChunkSize];
 
-            // UVF v3 and Cryptomator v8 headers are both 68 bytes.
-            byte[] encryptedHeader = new byte[UvfLib.Core.V3.FileHeaderImpl.SIZE];
-            int bytesRead = ReadUpTo(_inputStream, encryptedHeader);
-            if (bytesRead < encryptedHeader.Length)
+            if (isUvf)
             {
-                throw new InvalidCiphertextException("Input stream ended before header could be fully read.");
+                (_fileHeader, _storedLength) = UvfFileOpener.Open(cryptor, _inputStream, _timing, _plaintextChunkBuffer);
+                _currentChunkNumber = GetChunkNumber(_storedLength); // the last chunk is in the buffer now
+                _plaintextBufferLength = GetOffsetInChunk(_storedLength);
+            }
+            else
+            {
+                _fileHeader = ReadCryptomatorHeader(cryptor, _inputStream);
+                _storedLength = _layout.CleartextLengthForListing(_inputStream.Length);
             }
 
-            _fileHeader = cryptor.FileHeaderCryptor().DecryptHeader(encryptedHeader);
-            _isUvf = _fileHeader is UvfLib.Core.V3.FileHeaderImpl;
+            _virtualLength = _storedLength;
             _cipher = ChunkCipher.For(_fileHeader);
             _cipherPool = new ChunkCipherPool(_fileHeader);
         }
 
-        private static long CalculateDecryptedLength(long encryptedLength)
-        {
-            long contentLength = encryptedLength - UvfLib.Core.V3.FileHeaderImpl.SIZE;
-            if (contentLength <= 0) return 0;
+        /// <summary>The cleartext length of the stored blocks.</summary>
+        public long StoredLength => _storedLength;
 
-            long completeChunks = contentLength / CIPHERTEXT_CHUNK_SIZE;
-            long remainingBytes = contentLength % CIPHERTEXT_CHUNK_SIZE;
-            long decryptedBytes = completeChunks * PLAINTEXT_CHUNK_SIZE;
-            if (remainingBytes > ChunkCipher.Overhead)
+        /// <summary>Whether these blocks can be read without the encrypted file: it is one block, and it is in the buffer.</summary>
+        public bool Holds(BlockRange range) =>
+            _plaintextBufferLength > 0 && range.First == _currentChunkNumber && range.End == range.First + 1;
+
+        /// <summary>Takes over what other handles of the file did.</summary>
+        /// <param name="length">The length now.</param>
+        /// <param name="changed">Where they may have written.</param>
+        public void Refresh(ContentLength length, BlockRange changed)
+        {
+            CheckDisposed();
+            _storedLength = length.Stored;
+            _virtualLength = length.Visible;
+            if (changed.Contains(_currentChunkNumber))
             {
-                decryptedBytes += remainingBytes - ChunkCipher.Overhead;
+                _plaintextBufferLength = 0;
             }
-            return decryptedBytes;
+        }
+
+        private static FileHeader ReadCryptomatorHeader(Cryptor cryptor, Stream input)
+        {
+            byte[] encryptedHeader = new byte[BlockLayout.FileHeaderSize];
+            if (ReadUpTo(input, encryptedHeader) < encryptedHeader.Length)
+            {
+                throw new InvalidCiphertextException("Input stream ended before header could be fully read.");
+            }
+
+            return cryptor.FileHeaderCryptor().DecryptHeader(encryptedHeader);
         }
 
         public override int Read(byte[] buffer, int offset, int count)
@@ -102,10 +130,21 @@ namespace UvfLib.Vault.VaultHelpers
                 Span<byte> rest = destination.Slice(total, count - total);
                 int n = ReadWholeChunks(rest);
                 if (n == 0) n = ReadFromChunkBuffer(rest);
+                if (n == 0) n = ReadZeros(rest);
                 if (n == 0) break; // end of the ciphertext
                 total += n;
             }
             return total;
+        }
+
+        /// <summary>Behind the stored blocks, a file that a handle has extended reads as zeros.</summary>
+        private int ReadZeros(Span<byte> destination)
+        {
+            if (_virtualPosition < _storedLength) return 0;
+
+            destination.Clear();
+            _virtualPosition += destination.Length;
+            return destination.Length;
         }
 
         /// <summary>
@@ -118,11 +157,11 @@ namespace UvfLib.Vault.VaultHelpers
             if (GetOffsetInChunk(_virtualPosition) != 0 || !_inputStream.CanSeek) return 0;
 
             long first = GetChunkNumber(_virtualPosition);
-            long fullChunksInFile = _virtualLength / PLAINTEXT_CHUNK_SIZE;
-            int chunks = (int)Math.Min(Math.Min(destination.Length / PLAINTEXT_CHUNK_SIZE, fullChunksInFile - first), MAX_BULK_CHUNKS);
+            long fullChunksInFile = _storedLength / _plaintextChunkSize;
+            int chunks = (int)Math.Min(Math.Min(destination.Length / _plaintextChunkSize, fullChunksInFile - first), MAX_BULK_CHUNKS);
             if (chunks < 2) return 0;
 
-            int ciphertextBytes = chunks * CIPHERTEXT_CHUNK_SIZE;
+            int ciphertextBytes = chunks * _ciphertextChunkSize;
             byte[] ciphertext = ArrayPool<byte>.Shared.Rent(ciphertextBytes);
             try
             {
@@ -131,16 +170,16 @@ namespace UvfLib.Vault.VaultHelpers
                 {
                     throw new InvalidCiphertextException($"Ciphertext ended inside chunk range {first}..{first + chunks - 1}. Possible truncation.");
                 }
-                DecryptAll(ciphertext, destination.Slice(0, chunks * PLAINTEXT_CHUNK_SIZE), first, chunks);
+                DecryptAll(ciphertext, destination.Slice(0, chunks * _plaintextChunkSize), first, chunks);
             }
             finally
             {
                 ArrayPool<byte>.Shared.Return(ciphertext); // ciphertext only: no need to wipe
             }
 
-            _virtualPosition += (long)chunks * PLAINTEXT_CHUNK_SIZE;
+            _virtualPosition += (long)chunks * _plaintextChunkSize;
             _plaintextBufferLength = 0; // the input moved on; the buffered path re-seeks
-            return chunks * PLAINTEXT_CHUNK_SIZE;
+            return chunks * _plaintextChunkSize;
         }
 
         private unsafe void DecryptAll(byte[] ciphertext, Span<byte> destination, long firstChunk, int chunks)
@@ -182,10 +221,10 @@ namespace UvfLib.Vault.VaultHelpers
             long chunkNumber = firstChunk + i;
             try
             {
-                cipher.Decrypt(ciphertext.AsSpan(i * CIPHERTEXT_CHUNK_SIZE, CIPHERTEXT_CHUNK_SIZE),
-                    destination.Slice(i * PLAINTEXT_CHUNK_SIZE, PLAINTEXT_CHUNK_SIZE), chunkNumber);
+                cipher.Decrypt(ciphertext.AsSpan(i * _ciphertextChunkSize, _ciphertextChunkSize),
+                    destination.Slice(i * _plaintextChunkSize, _plaintextChunkSize), chunkNumber);
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 throw AuthenticationFailure(chunkNumber, ex);
             }
@@ -194,10 +233,17 @@ namespace UvfLib.Vault.VaultHelpers
         /// <summary>The buffered path: copy from the current chunk, decrypting it first if needed.</summary>
         private int ReadFromChunkBuffer(Span<byte> destination)
         {
+            if (_virtualPosition >= _storedLength) return 0;
+
             long requiredChunk = GetChunkNumber(_virtualPosition);
             if (requiredChunk != _currentChunkNumber || _plaintextBufferLength == 0)
             {
-                if (!LoadChunk(requiredChunk)) return 0;
+                bool isLoaded = LoadChunk(requiredChunk);
+                if (_layout.HasEofBlock && _plaintextBufferLength < Math.Min(_plaintextChunkSize, _storedLength - GetChunkStart(requiredChunk)))
+                {
+                    throw new InvalidCiphertextException($"Ciphertext ended inside chunk {requiredChunk}. The file was cut after it was opened.");
+                }
+                if (!isLoaded) return 0;
             }
 
             int bufferOffset = GetOffsetInChunk(_virtualPosition);
@@ -210,8 +256,37 @@ namespace UvfLib.Vault.VaultHelpers
             return bytesToCopy;
         }
 
-        /// <summary>Reads and decrypts chunk <paramref name="chunkNumber"/> into the plaintext buffer.</summary>
+        /// <summary>
+        /// Reads and decrypts chunk <paramref name="chunkNumber"/> into the plaintext buffer. An append by another
+        /// handle replaces the last chunk of a UVF file, so that one may be half written right now.
+        /// </summary>
         private bool LoadChunk(long chunkNumber)
+        {
+            if (!_layout.HasEofBlock || chunkNumber != GetChunkNumber(_storedLength))
+            {
+                return TryLoadChunk(chunkNumber);
+            }
+
+            var watch = new FileChangeWatch(_timing);
+            while (true)
+            {
+                try
+                {
+                    return TryLoadChunk(chunkNumber);
+                }
+                catch (CryptoException)
+                {
+                    if (!watch.WaitForChange(_inputStream.Length, _ciphertextChunkBuffer))
+                    {
+                        throw;
+                    }
+
+                    UvfFileOpener.Refresh(_inputStream);
+                }
+            }
+        }
+
+        private bool TryLoadChunk(long chunkNumber)
         {
             _inputStream.Position = GetChunkStartPosition(chunkNumber);
             _currentChunkNumber = chunkNumber;
@@ -228,7 +303,7 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 _plaintextBufferLength = _cipher.Decrypt(_ciphertextChunkBuffer.AsSpan(0, bytesRead), _plaintextChunkBuffer, chunkNumber);
             }
-            catch (CryptographicException ex)
+            catch (AuthenticationTagMismatchException ex)
             {
                 _plaintextChunkBuffer.AsSpan().Clear();
                 throw AuthenticationFailure(chunkNumber, ex);
@@ -237,7 +312,7 @@ namespace UvfLib.Vault.VaultHelpers
         }
 
         /// <summary>The exception each format has always thrown for a chunk that fails authentication.</summary>
-        private Exception AuthenticationFailure(long chunkNumber, CryptographicException inner) => _isUvf
+        private Exception AuthenticationFailure(long chunkNumber, CryptographicException inner) => _layout.HasEofBlock
             ? new AuthenticationFailedException("Chunk decryption failed, possibly due to invalid authentication tag.", inner)
             : new AuthenticationTagMismatchException($"Chunk {chunkNumber} authentication failed", inner);
 
@@ -259,10 +334,7 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 if (disposing)
                 {
-                    _cipher?.Dispose();
-                    _cipherPool?.Dispose();
-                    _plaintextChunkBuffer.AsSpan().Clear();
-                    _fileHeader?.Dispose(); // Dispose the content key within the header
+                    DisposeSecrets();
 
                     if (!_leaveOpen)
                     {
@@ -272,6 +344,14 @@ namespace UvfLib.Vault.VaultHelpers
                 _isDisposed = true;
             }
             base.Dispose(disposing);
+        }
+
+        private void DisposeSecrets()
+        {
+            _cipher.Dispose();
+            _cipherPool.Dispose();
+            CryptographicOperations.ZeroMemory(_plaintextChunkBuffer);
+            _fileHeader.Dispose(); // Dispose the content key within the header
         }
 
         private void CheckDisposed()
@@ -320,12 +400,14 @@ namespace UvfLib.Vault.VaultHelpers
             return _virtualPosition;
         }
 
-        private static long GetChunkNumber(long position) => position / PLAINTEXT_CHUNK_SIZE;
+        private long GetChunkNumber(long position) => position / _plaintextChunkSize;
 
-        private static int GetOffsetInChunk(long position) => (int)(position % PLAINTEXT_CHUNK_SIZE);
+        private int GetOffsetInChunk(long position) => (int)(position % _plaintextChunkSize);
 
-        private static long GetChunkStartPosition(long chunkNumber) =>
-            UvfLib.Core.V3.FileHeaderImpl.SIZE + (chunkNumber * CIPHERTEXT_CHUNK_SIZE);
+        private long GetChunkStart(long chunkNumber) => chunkNumber * _plaintextChunkSize;
+
+        private long GetChunkStartPosition(long chunkNumber) =>
+            BlockLayout.FileHeaderSize + (chunkNumber * _ciphertextChunkSize);
 
         public override void SetLength(long value) => throw new NotSupportedException("DecryptingStream length cannot be set.");
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException("DecryptingStream does not support writing.");

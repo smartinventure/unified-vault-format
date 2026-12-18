@@ -28,7 +28,7 @@ namespace UvfLib.Tests.integration
             char[] keyPw = "alice-key-pass".ToCharArray();
             try
             {
-                using (var vmAdmin = await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, admin, encryptFilenames: true, kdfParams: null))
+                using (var vmAdmin = await VaultManager.CreateUvfVaultAsync(vaultDir, admin))
                 {
                     await WriteAllAsync(vmAdmin.EncryptingStorage, "/secret.txt", Content);
                 }
@@ -54,7 +54,7 @@ namespace UvfLib.Tests.integration
             string vaultFile = Path.Combine(vaultDir, "vault.uvf");
             try
             {
-                using (var vmAdmin = await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, admin, encryptFilenames: true, kdfParams: null))
+                using (var vmAdmin = await VaultManager.CreateUvfVaultAsync(vaultDir, admin))
                 {
                     await WriteAllAsync(vmAdmin.EncryptingStorage, "/old.txt", Content);
                 }
@@ -64,7 +64,7 @@ namespace UvfLib.Tests.integration
 
                 byte[] before = await File.ReadAllBytesAsync(vaultFile);
                 // Admin rotates the key WITHOUT Alice's password (re-wraps to her public key).
-                await VaultManager.RotateForPublicKeyMembersAsync(vaultDir, "admin-pass-123".ToCharArray());
+                await VaultManager.RotateVaultKeysAsync(vaultDir, "admin-pass-123".ToCharArray());
                 byte[] after = await File.ReadAllBytesAsync(vaultFile);
                 Assert.IsFalse(before.SequenceEqual(after), "Rotation should rewrite vault.uvf.");
 
@@ -86,7 +86,7 @@ namespace UvfLib.Tests.integration
             char[] keyPw = "alice-key-pass".ToCharArray();
             try
             {
-                using (await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, admin, encryptFilenames: true, kdfParams: null)) { }
+                using (await VaultManager.CreateUvfVaultAsync(vaultDir, admin)) { }
 
                 var (publicKey, encryptedPrivateKey) = VaultManager.GenerateUserKeyPair(keyPw);
                 await VaultManager.AddPublicKeyUserAsync(vaultDir, "admin-pass-123".ToCharArray(), "alice", publicKey);
@@ -95,7 +95,7 @@ namespace UvfLib.Tests.integration
 
                 await VaultManager.RemoveUserFromVaultAsync(vaultDir, "admin-pass-123".ToCharArray(), "alice");
 
-                await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+                await Assert.ThrowsExceptionAsync<UvfLib.Core.Api.InvalidCredentialException>(
                     () => VaultManager.LoadUvfVaultWithEncryptedKeyAsync(vaultDir, encryptedPrivateKey, "alice-key-pass".ToCharArray(), "alice"));
             }
             finally { TryDelete(vaultDir); }

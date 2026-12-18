@@ -108,8 +108,10 @@ do_aot() {
     # extension and NO "lib" prefix on Linux/macOS (i.e. TitanVault.so / TitanVault.dylib).
     # Normalize it to the conventional libTitanVault.{so,dylib} so FFI hosts and our demos
     # find it by the usual Unix name (Windows keeps TitanVault.dll, built by build.ps1).
+    # Prefer the file that publish just wrote: a libTitanVault.* in $out may be left over from an older build.
     local lib
-    lib="$(find "$out" -maxdepth 1 -type f \( -iname 'TitanVault*.so' -o -iname 'TitanVault*.dylib' -o -iname 'libTitanVault*.so' -o -iname 'libTitanVault*.dylib' \) | head -n1)"
+    lib="$(find "$out" -maxdepth 1 -type f \( -name 'TitanVault.so' -o -name 'TitanVault.dylib' \) | head -n1)"
+    [[ -z "$lib" ]] && lib="$(find "$out" -maxdepth 1 -type f \( -name 'libTitanVault.so' -o -name 'libTitanVault.dylib' \) | head -n1)"
     if [[ -z "$lib" ]]; then echo "ERROR: AOT build for $rid produced no TitanVault native library in $out" >&2; exit 1; fi
     local dir base ext
     dir="$(dirname "$lib")"; base="$(basename "$lib")"

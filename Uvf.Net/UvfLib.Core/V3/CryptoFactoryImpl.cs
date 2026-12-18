@@ -9,16 +9,16 @@ namespace UvfLib.Core.V3
     /// </summary>
     public sealed class CryptoFactoryImpl : CryptoFactory
     {
-        private readonly RevolvingMasterkey _revolvingMasterkey;
+        private readonly UVFMasterkey _masterkey;
         private readonly RandomNumberGenerator _random;
 
         /// <summary>
         /// Creates a new crypto factory.
         /// </summary>
         /// <param name="revolvingMasterkey">The revolving masterkey</param>
-        public CryptoFactoryImpl(RevolvingMasterkey revolvingMasterkey)
+        public CryptoFactoryImpl(UVFMasterkey masterkey)
         {
-            _revolvingMasterkey = revolvingMasterkey ?? throw new ArgumentNullException(nameof(revolvingMasterkey));
+            _masterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
             _random = RandomNumberGenerator.Create();
         }
 
@@ -28,7 +28,7 @@ namespace UvfLib.Core.V3
         /// <returns>A new cryptor</returns>
         public Cryptor Create()
         {
-            return new CryptorImpl(_revolvingMasterkey, _random);
+            return new CryptorImpl(_masterkey, _random);
         }
 
         /// <summary>
@@ -37,7 +37,7 @@ namespace UvfLib.Core.V3
         /// <returns>A file name cryptor</returns>
         public FileNameCryptor CreateFileNameCryptor()
         {
-            return new FileNameCryptorImpl(_revolvingMasterkey, _random);
+            return new FileNameCryptorImpl(_masterkey, _random);
         }
 
         /// <summary>
@@ -46,7 +46,7 @@ namespace UvfLib.Core.V3
         /// <returns>A file content cryptor</returns>
         public IFileContentCryptor CreateFileContentCryptor()
         {
-            return new FileContentCryptorImpl(_revolvingMasterkey, _random);
+            return new FileContentCryptorImpl(_masterkey, _random);
         }
 
         /// <summary>
@@ -57,7 +57,7 @@ namespace UvfLib.Core.V3
             _random.Dispose();
 
             // If masterkey is disposable, dispose it
-            if (_revolvingMasterkey is IDisposable disposable)
+            if (_masterkey is IDisposable disposable)
             {
                 disposable.Dispose();
             }

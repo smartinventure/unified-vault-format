@@ -1,0 +1,40 @@
+using Microsoft.Extensions.Logging;
+using UvfLib.Core.Api;
+using UvfLib.Master.Common;
+
+namespace UvfLib.Master.Decorators
+{
+    public partial class CryptomatorStorageDecorator
+    {
+        /// <summary>
+        /// Deletes a directory only if its content directory holds nothing but the directory ID backup: everything else,
+        /// also what a listing leaves out (names that don't decrypt, conflict copies), counts as content. The check and the
+        /// deletion happen under the change lock with the directory closed to new files.
+        /// </summary>
+        /// <exception cref="DirectoryNotEmptyException">It is not empty. Nothing was deleted.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such directory.</exception>
+        /// <exception cref="ArgumentException">The path is the root.</exception>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public override async Task DeleteEmptyDirectoryAsync(string path, CancellationToken cancellationToken = default)
+        {
+            await CallerContext.LeaveAsync();
+            string directoryPath = CryptomatorPath.Normalize(path);
+            if (directoryPath == PathNormalizer.VirtualRoot)
+            {
+                throw new ArgumentException("Cannot delete the root directory", nameof(path));
+            }
+
+            try
+            {
+                using IDisposable entered = await _structure.Changes.EnterAsync(cancellationToken).ConfigureAwait(false);
+                await DeleteIfEmptyAsync(directoryPath, () => new DirectoryNotEmptyException(
+                    "The directory is not empty, also counting entries that a listing leaves out."), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not (DirectoryNotEmptyException or DirectoryNotFoundException or OperationCanceledException))
+            {
+                _logger?.LogError(ex, "Error deleting empty Cryptomator directory");
+                throw new IOException($"Failed to delete directory '{path}': {ex.Message}", ex);
+            }
+        }
+    }
+}

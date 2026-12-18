@@ -1,0 +1,40 @@
+name: Tests
+
+# Runs the managed test suite on Linux and Windows for every push and pull request.
+#
+# In Release, UvfLib.Master builds for the RuntimeIdentifier of the machine that builds it (win-x64 on windows-latest,
+# linux-x64 on ubuntu-latest, linux-arm64 on an arm64 machine) unless -r is given, so the same command runs everywhere.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: dotnet test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Test
+        run: dotnet test Uvf.Net/UvfLib.Tests/UvfLib.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+      - name: Build benchmarks
+        run: dotnet build Uvf.Net/Benchmarks/Benchmarks.csproj -c Release

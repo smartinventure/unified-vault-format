@@ -10,6 +10,7 @@ using System.Text;
 using Moq;
 using UvfLib.Core.V3;
 using UvfLib.Core.Common;
+using UvfLib.Core.Uvf;
 using UvfLib.Core.Api;
 
 namespace UvfLib.Tests.V3
@@ -33,7 +34,7 @@ namespace UvfLib.Tests.V3
         [TestInitialize]
         public void Setup()
         {
-            _headerCryptor = new FileHeaderCryptorImpl(MASTERKEY, RandomMock, TestRevision);
+            _headerCryptor = new FileHeaderCryptorImpl(MASTERKEY, RandomMock, TestRevision, 2, UvfNodeType.File);
 
             // Note: Java GcmTestHelper.reset is not directly needed/translatable
             // C# AesGcm is instance-based, avoiding static state issues.
@@ -65,9 +66,9 @@ namespace UvfLib.Tests.V3
             using DestroyableSecretKey zeroContentKey = new DestroyableSecretKey(zeroKeyBytes, V3Constants.CONTENT_ENC_ALG); // "AES"
             using FileHeader header = new FileHeaderImpl(TestRevision, zeroNonce, zeroContentKey);
 
-            // Expected ciphertext from Java test (Base64 decoded)
+            // Java vector; version byte 2 instead of 0, and the tag recomputed for it
             // Java: "dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0JTkKGj3hwERhnFmZek61Xtc="
-            byte[] expectedCiphertext = Convert.FromBase64String("dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0JTkKGj3hwERhnFmZek61Xtc=");
+            byte[] expectedCiphertext = Convert.FromBase64String("dXZmAqQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0Jf9Mo1sKheyvgRL0ZX4dC9c=");
 
             // Act
             Memory<byte> actualCiphertextMemory = _headerCryptor.EncryptHeader(header);
@@ -80,8 +81,8 @@ namespace UvfLib.Tests.V3
         [DisplayName("Test Decryption Matches Java Output")]
         public void TestDecryption()
         {
-            // Arrange: Ciphertext from Java test
-            byte[] ciphertext = Convert.FromBase64String("dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0JTkKGj3hwERhnFmZek61Xtc=");
+            // Arrange: Ciphertext of TestEncryption
+            byte[] ciphertext = Convert.FromBase64String("dXZmAqQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0Jf9Mo1sKheyvgRL0ZX4dC9c=");
             ReadOnlyMemory<byte> ciphertextMemory = new ReadOnlyMemory<byte>(ciphertext);
 
             // Expected results (zeroed nonce and key from the specific encryption test)
@@ -110,8 +111,8 @@ namespace UvfLib.Tests.V3
             // Arrange: Create ciphertext shorter than required size
             ReadOnlyMemory<byte> ciphertext = new byte[FileHeaderImpl.SIZE - 1];
 
-            // Act & Assert: Expect ArgumentException (or potentially InvalidCiphertextException)
-            var ex = Assert.ThrowsException<ArgumentException>(() =>
+            // Act & Assert: a header that is too short is damaged ciphertext
+            var ex = Assert.ThrowsException<InvalidCiphertextException>(() =>
             {
                 _headerCryptor.DecryptHeader(ciphertext);
             });
@@ -122,9 +123,9 @@ namespace UvfLib.Tests.V3
         [DisplayName("Test Decryption With Invalid Tag")]
         public void TestDecryptionWithInvalidTag()
         {
-            // Arrange: Ciphertext from Java test with last byte modified (affects tag)
-            // Java: "dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0JTkKGj3hwERhnFmZek61XtX=" (note 'X' instead of 'c')
-            byte[] ciphertextBytes = Convert.FromBase64String("dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0JTkKGj3hwERhnFmZek61XtX=");
+            // Arrange: Ciphertext of TestEncryption with last byte modified (affects tag)
+            // Note 'X' instead of 'c'
+            byte[] ciphertextBytes = Convert.FromBase64String("dXZmAqQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/TCwvp3StG0Jf9Mo1sKheyvgRL0ZX4dC9X=");
             ReadOnlyMemory<byte> ciphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
 
             // Act & Assert: Expect AuthenticationFailedException
@@ -139,9 +140,9 @@ namespace UvfLib.Tests.V3
         [DisplayName("Test Decryption With Invalid Ciphertext")]
         public void TestDecryptionWithInvalidCiphertext()
         {
-            // Arrange: Ciphertext from Java test with a byte modified in the encrypted key part
-            // Java: "dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/XCwvp3StG0JTkKGj3hwERhnFmZek61Xtc=" (note 'X' instead of 'T' near middle)
-            byte[] ciphertextBytes = Convert.FromBase64String("dXZmAKQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/XCwvp3StG0JTkKGj3hwERhnFmZek61Xtc=");
+            // Arrange: Ciphertext of TestEncryption with a byte modified in the encrypted key part
+            // Note 'X' instead of 'T' near middle
+            byte[] ciphertextBytes = Convert.FromBase64String("dXZmAqQ0W7cAAAAAAAAAAAAAAAA/UGgFA8QGho7E1QTsHWyZIVFqabbGJ/XCwvp3StG0Jf9Mo1sKheyvgRL0ZX4dC9c=");
             ReadOnlyMemory<byte> ciphertext = new ReadOnlyMemory<byte>(ciphertextBytes);
 
             // Act & Assert: Expect AuthenticationFailedException

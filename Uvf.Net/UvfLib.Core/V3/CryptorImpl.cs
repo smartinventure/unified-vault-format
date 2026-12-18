@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.V3
 {
@@ -9,7 +10,7 @@ namespace UvfLib.Core.V3
     /// </summary>
     public sealed class CryptorImpl : ICryptor
     {
-        private readonly RevolvingMasterkey _masterkey;
+        private readonly UVFMasterkey _masterkey;
         private readonly FileContentCryptorImpl _fileContentCryptor;
         private readonly RandomNumberGenerator _random;
 
@@ -19,7 +20,7 @@ namespace UvfLib.Core.V3
         /// </summary>
         /// <param name="masterkey">The masterkey</param>
         /// <param name="random">The random number generator</param>
-        public CryptorImpl(RevolvingMasterkey masterkey, RandomNumberGenerator random)
+        public CryptorImpl(UVFMasterkey masterkey, RandomNumberGenerator random)
         {
             _masterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
             _random = random ?? throw new ArgumentNullException(nameof(random));
@@ -36,20 +37,30 @@ namespace UvfLib.Core.V3
         /// <inheritdoc/>
         public FileHeaderCryptor FileHeaderCryptor()
         {
-            return FileHeaderCryptor(_masterkey.GetCurrentRevision());
+            return FileHeaderCryptor(UvfNodeType.File);
         }
 
         /// <inheritdoc/>
         public FileHeaderCryptor FileHeaderCryptor(int revision)
         {
+            return FileHeaderCryptor(UvfNodeType.File, revision);
+        }
+
+        /// <summary>The header cryptor for objects of one node type.</summary>
+        /// <param name="nodeType">What the headers belong to; selects the header key.</param>
+        /// <param name="seedId">The seed that new headers refer to; the latest one if null. Reading uses the seed in the header.</param>
+        public FileHeaderCryptor FileHeaderCryptor(UvfNodeType nodeType, int? seedId = null)
+        {
             AssertNotDestroyed();
-            return new FileHeaderCryptorImpl(_masterkey, _random, revision);
+            return new FileHeaderCryptorImpl(_masterkey, _random, seedId ?? _masterkey.GetCurrentRevision(), _masterkey.SpecVersion, nodeType);
         }
 
         /// <inheritdoc/>
         public FileNameCryptor FileNameCryptor()
         {
-            throw new NotSupportedException("Direct access to FileNameCryptor without specified revision is not supported in v3");
+            throw new NotSupportedException(
+                "A UVF name cryptor needs the seed of its directory. Use FileNameCryptor(int revision), or " +
+                "DirectoryContentCryptor().FileNameEncryptor(directoryMetadata) and FileNameDecryptor(directoryMetadata).");
         }
 
         /// <inheritdoc/>

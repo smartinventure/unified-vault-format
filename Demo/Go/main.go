@@ -40,10 +40,12 @@ import (
 
 // ----- C ABI constants (from titan_vault.h) -----
 const (
-	titanVaultSuccess            = 0
-	titanVaultFormatCryptomator  = 0
-	titanVaultFormatUvf          = 1
-	maxList                      = 256
+	titanVaultSuccess                   = 0
+	titanVaultFormatCryptomator         = 0
+	titanVaultFormatUvf                 = 1
+	titanVaultNameShorteningRecommended = 0
+	titanVaultErrorDirectoryNotEmpty    = -12
+	maxList                             = 256
 )
 
 // OpenFlags (StorageLib.Abstractions) for open_stream_with_flags.
@@ -81,20 +83,20 @@ type api struct {
 	loadCryptomator         func(path []byte, pathLen int32, pw []byte, pwLen int32) uintptr
 	changeCryptomatorPassword func(path []byte, pathLen int32, oldPw []byte, oldLen int32, newPw []byte, newLen int32) int32
 
-	createUvf            func(path []byte, pathLen int32, pw []byte, pwLen int32, encryptNames, kdfMethod, kdfIters int32) int32
-	loadUvf             func(path []byte, pathLen int32, pw []byte, pwLen int32, userID []byte, userIDLen int32) uintptr
-	changeUvfAdminPassword func(path []byte, pathLen int32, oldPw []byte, oldLen int32, newPw []byte, newLen int32) int32
-	changeUvfUserPassword  func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, newPw []byte, newLen int32) int32
+	createUvf            func(path []byte, pathLen int32, pw []byte, pwLen int32, nameShorteningThreshold, kdfMethod, kdfIters int32) int32
+	loadUvf             func(path []byte, pathLen int32, pw []byte, pwLen int32, userID []byte, userIDLen int32, pins []byte, pinCount int32) uintptr
+	changeUvfAdminPassword func(path []byte, pathLen int32, oldPw []byte, oldLen int32, newPw []byte, newLen int32, pins []byte, pinCount int32, newDigests *uintptr, newDigestCount *int32) int32
+	changeUvfUserPassword  func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, newPw []byte, newLen int32, pins []byte, pinCount int32, newDigests *uintptr, newDigestCount *int32) int32
 
-	addUser       func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, userPw []byte, userPwLen int32) int32
-	removeUser    func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32) int32
-	getVaultUsers func(path []byte, pathLen int32, adminPw []byte, adminLen int32, users []uintptr, maxUsers *int32) int32
-	rotateKeys    func(path []byte, pathLen int32, adminPw []byte, adminLen int32, format int32) int32
+	addUser       func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, userPw []byte, userPwLen int32, pins []byte, pinCount int32, newDigests *uintptr, newDigestCount *int32) int32
+	removeUser    func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, pins []byte, pinCount int32, newDigests *uintptr, newDigestCount *int32) int32
+	getVaultUsers func(path []byte, pathLen int32, adminPw []byte, adminLen int32, pins []byte, pinCount int32, users []uintptr, fingerprints []uintptr, maxUsers *int32) int32
+	rotateKeys    func(path []byte, pathLen int32, adminPw []byte, adminLen int32, pins []byte, pinCount int32, newDigests *uintptr, newDigestCount *int32) int32
 
 	generateUserKeyPair func(pw []byte, pwLen int32, pubBuf []byte, pubSize *int32, privBuf []byte, privSize *int32) int32
-	addUserByPublicKey  func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, pub []byte, pubLen int32) int32
-	loadUvfWithKey      func(path []byte, pathLen int32, encPriv []byte, encPrivLen int32, keyPw []byte, keyPwLen int32, userID []byte, userIDLen int32) uintptr
-	rotateKeysPubKey    func(path []byte, pathLen int32, adminPw []byte, adminLen int32) int32
+	addUserByPublicKey  func(path []byte, pathLen int32, adminPw []byte, adminLen int32, userID []byte, userIDLen int32, pub []byte, pubLen int32, pins []byte, pinCount int32, newDigests *uintptr, newDigestCount *int32) int32
+	loadUvfWithKey      func(path []byte, pathLen int32, encPriv []byte, encPrivLen int32, keyPw []byte, keyPwLen int32, userID []byte, userIDLen int32, pins []byte, pinCount int32) uintptr
+	deleteEmptyDirectory func(h uintptr, path []byte, pathLen int32) int32
 
 	writeFile  func(h uintptr, path []byte, pathLen int32, buf []byte, bufLen int32) int32
 	readFile   func(h uintptr, path []byte, pathLen int32, buf []byte, bufSize *int32) int32
@@ -155,7 +157,7 @@ func bindAPI(handle uintptr) *api {
 	purego.RegisterLibFunc(&a.generateUserKeyPair, handle, "titan_vault_generate_user_keypair")
 	purego.RegisterLibFunc(&a.addUserByPublicKey, handle, "titan_vault_add_user_by_public_key")
 	purego.RegisterLibFunc(&a.loadUvfWithKey, handle, "titan_vault_load_uvf_vault_with_key")
-	purego.RegisterLibFunc(&a.rotateKeysPubKey, handle, "titan_vault_rotate_keys_pubkey")
+	purego.RegisterLibFunc(&a.deleteEmptyDirectory, handle, "titan_vault_delete_empty_directory")
 
 	purego.RegisterLibFunc(&a.writeFile, handle, "titan_vault_write_file")
 	purego.RegisterLibFunc(&a.readFile, handle, "titan_vault_read_file")
@@ -216,11 +218,13 @@ func goString(ptr uintptr) string {
 }
 
 func (a *api) lastError() string {
-	p := a.getLastError() // static buffer — must NOT be freed.
+	p := a.getLastError()
 	if p == 0 {
 		return "(no error)"
 	}
-	return goString(p)
+	s := goString(p)
+	a.freeString(p) // heap string — release it.
+	return s
 }
 
 func (a *api) check(rc int32, what string) {
@@ -252,6 +256,7 @@ func (a *api) readStringArray(entries []uintptr, n int) []string {
 	return out
 }
 
+// MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
 func (a *api) listDir(h uintptr, path string) []string {
 	entries := make([]uintptr, maxList)
 	maxN := int32(maxList)
@@ -314,7 +319,8 @@ func (a *api) openVault(format, vaultDir, password, userID, userPassword string)
 			uid = b(userID)
 			uidLen = int32(len(userID))
 		}
-		return a.loadUvf(b(vaultDir), int32(len(vaultDir)), b(pw), int32(len(pw)), uid, uidLen)
+		// The two trailing arguments are the seed pins; this demo keeps none (see the Python or C++ demo).
+		return a.loadUvf(b(vaultDir), int32(len(vaultDir)), b(pw), int32(len(pw)), uid, uidLen, nil, 0)
 	}
 	return a.loadCryptomator(b(vaultDir), int32(len(vaultDir)), b(password), int32(len(password)))
 }
@@ -347,7 +353,7 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 	plen := int32(len(password))
 
 	if format == "uvf" {
-		a.check(a.createUvf(b(vaultDir), vlen, b(password), plen, 1, 0, 0), "create_uvf_vault")
+		a.check(a.createUvf(b(vaultDir), vlen, b(password), plen, titanVaultNameShorteningRecommended, 0, 0), "create_uvf_vault")
 	} else {
 		a.check(a.createCryptomator(b(vaultDir), vlen, b(password), plen), "create_cryptomator_vault")
 	}
@@ -437,6 +443,15 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 			panic("rename not reflected (got " + jsonList(names) + ")")
 		}
 		fmt.Printf("    /docs now contains: %s (size of note was %d bytes)\n", jsonList(names), sz)
+
+		// delete_empty_directory refuses a directory with content (like rmdir); delete_directory doesn't.
+		empty := "/docs/empty"
+		a.check(a.createDirectory(handle, b(empty), int32(len(empty))), "create_directory /docs/empty")
+		if rc := a.deleteEmptyDirectory(handle, b(dir), int32(len(dir))); rc != titanVaultErrorDirectoryNotEmpty {
+			panic(fmt.Sprintf("delete_empty_directory /docs gave %d, expected DIRECTORY_NOT_EMPTY", rc))
+		}
+		a.check(a.deleteEmptyDirectory(handle, b(empty), int32(len(empty))), "delete_empty_directory")
+		fmt.Println("    delete_empty_directory refused /docs (not empty) and removed /docs/empty")
 	})
 
 	// 3. Streaming: multi-chunk write, then random-access read; plus the fuller stream API.
@@ -601,18 +616,12 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 
 	// 5/6. UVF-only: key rotation, public-key multi-user, password multi-user.
 	if format == "uvf" {
-		rc := a.rotateKeys(b(vaultDir), vlen, b(password), plen, titanVaultFormatUvf)
-		if rc == titanVaultSuccess {
-			fmt.Println("  Key rotation tests for UVF: PASSED")
-		} else {
-			e := a.lastError()
-			if strings.Contains(strings.ToLower(e), "not implemented") {
-				fmt.Println("  Key rotation tests for UVF: SKIPPED (not implemented)")
-			} else {
-				st.failed++
-				fmt.Printf("  Key rotation tests for UVF: FAILED — %s\n", e)
-			}
+		// Every change of vault.uvf takes the stored seed pins and hands back the new digests to store.
+		// This demo keeps no pins (nil in, nil out).
+		rotate := func() {
+			a.check(a.rotateKeys(b(vaultDir), vlen, b(password), plen, nil, 0, nil, nil), "rotate_keys")
 		}
+		st.section("Key rotation", format, rotate)
 
 		st.section("Public-key multi-user", format, func() {
 			bob, keyPw := "bob", "bob-key-pass-123"
@@ -624,10 +633,10 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 			pub = pub[:pubSize]
 			priv = priv[:privSize]
 			fmt.Printf("    generated bob key pair (public %dB, encrypted private %dB)\n", pubSize, privSize)
-			a.check(a.addUserByPublicKey(b(vaultDir), vlen, b(password), plen, b(bob), int32(len(bob)), pub, int32(len(pub))), "add_user_by_public_key")
+			a.check(a.addUserByPublicKey(b(vaultDir), vlen, b(password), plen, b(bob), int32(len(bob)), pub, int32(len(pub)), nil, 0, nil, nil), "add_user_by_public_key")
 
 			readAsBob := func() {
-				h := a.loadUvfWithKey(b(vaultDir), vlen, priv, int32(len(priv)), b(keyPw), int32(len(keyPw)), b(bob), int32(len(bob)))
+				h := a.loadUvfWithKey(b(vaultDir), vlen, priv, int32(len(priv)), b(keyPw), int32(len(keyPw)), b(bob), int32(len(bob)), nil, 0)
 				if h == 0 {
 					panic("load as bob failed: " + a.lastError())
 				}
@@ -638,17 +647,17 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 			}
 			readAsBob()
 			fmt.Println("    opened as bob (public-key user) and read the admin file OK")
-			a.check(a.rotateKeysPubKey(b(vaultDir), vlen, b(password), plen), "rotate_keys_pubkey")
+			rotate()
 			readAsBob()
 			fmt.Println("    rotated keys (no member password) and bob still reads OK")
 		})
 
 		st.section("Multi-user", format, func() {
 			alice, alicePw := "alice", "alice-passphrase-123"
-			a.check(a.addUser(b(vaultDir), vlen, b(password), plen, b(alice), int32(len(alice)), b(alicePw), int32(len(alicePw))), "add_user")
+			a.check(a.addUser(b(vaultDir), vlen, b(password), plen, b(alice), int32(len(alice)), b(alicePw), int32(len(alicePw)), nil, 0, nil, nil), "add_user")
 			users := make([]uintptr, maxList)
 			um := int32(maxList)
-			n := a.getVaultUsers(b(vaultDir), vlen, b(password), plen, users, &um)
+			n := a.getVaultUsers(b(vaultDir), vlen, b(password), plen, nil, 0, users, nil, &um)
 			if n < 0 {
 				panic(fmt.Sprintf("get_vault_users rc=%d: %s", n, a.lastError()))
 			}
@@ -658,16 +667,11 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 				panic("added user not listed (got " + jsonList(userList) + ")")
 			}
 
-			// Best-effort: open as the new user (a known library limitation — reported, not failed).
+			// Open as the new user and read the admin-written file.
 			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						fmt.Printf("    ⚠ opening as a secondary user is not yet supported by the library: %v\n", r)
-					}
-				}()
 				ah := a.openVault("uvf", vaultDir, password, alice, alicePw)
 				if ah == 0 {
-					panic(a.lastError())
+					panic("load as alice failed: " + a.lastError())
 				}
 				defer a.closeVault(ah)
 				if !bytes.Equal(a.readFileFull(ah, pp), persist) {
@@ -678,11 +682,11 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 
 			// Change a member's password (admin-driven), then remove the member and confirm they're gone.
 			aliceNewPw := "alice-passphrase-456"
-			a.check(a.changeUvfUserPassword(b(vaultDir), vlen, b(password), plen, b(alice), int32(len(alice)), b(aliceNewPw), int32(len(aliceNewPw))), "change_uvf_user_password")
-			a.check(a.removeUser(b(vaultDir), vlen, b(password), plen, b(alice), int32(len(alice))), "remove_user")
+			a.check(a.changeUvfUserPassword(b(vaultDir), vlen, b(password), plen, b(alice), int32(len(alice)), b(aliceNewPw), int32(len(aliceNewPw)), nil, 0, nil, nil), "change_uvf_user_password")
+			a.check(a.removeUser(b(vaultDir), vlen, b(password), plen, b(alice), int32(len(alice)), nil, 0, nil, nil), "remove_user")
 			users2 := make([]uintptr, maxList)
 			um2 := int32(maxList)
-			n2 := a.getVaultUsers(b(vaultDir), vlen, b(password), plen, users2, &um2)
+			n2 := a.getVaultUsers(b(vaultDir), vlen, b(password), plen, nil, 0, users2, nil, &um2)
 			if n2 < 0 {
 				n2 = 0
 			}
@@ -713,7 +717,7 @@ func runDemo(a *api, format, vaultDir, password string, st *state) {
 
 		newPw := password + "-rotated"
 		if format == "uvf" {
-			a.check(a.changeUvfAdminPassword(b(vaultDir), vlen, b(password), plen, b(newPw), int32(len(newPw))), "change_uvf_admin_password")
+			a.check(a.changeUvfAdminPassword(b(vaultDir), vlen, b(password), plen, b(newPw), int32(len(newPw)), nil, 0, nil, nil), "change_uvf_admin_password")
 		} else {
 			a.check(a.changeCryptomatorPassword(b(vaultDir), vlen, b(password), plen, b(newPw), int32(len(newPw))), "change_cryptomator_password")
 		}
@@ -876,13 +880,13 @@ func benchOne(a *api, format string, sizeBytes int64, chunkSize int) {
 	vlen := int32(len(vaultDir))
 	plen := int32(len(password))
 	if format == "uvf" {
-		a.check(a.createUvf(b(vaultDir), vlen, b(password), plen, 1, 0, 0), "create_uvf_vault")
+		a.check(a.createUvf(b(vaultDir), vlen, b(password), plen, titanVaultNameShorteningRecommended, 0, 0), "create_uvf_vault")
 	} else {
 		a.check(a.createCryptomator(b(vaultDir), vlen, b(password), plen), "create_cryptomator_vault")
 	}
 	var handle uintptr
 	if format == "uvf" {
-		handle = a.loadUvf(b(vaultDir), vlen, b(password), plen, nil, 0)
+		handle = a.loadUvf(b(vaultDir), vlen, b(password), plen, nil, 0, nil, 0)
 	} else {
 		handle = a.loadCryptomator(b(vaultDir), vlen, b(password), plen)
 	}
@@ -1109,6 +1113,11 @@ func contains(v []string, s string) bool {
 }
 
 func main() {
+	// The library keeps the last error per OS thread, and Go may move a goroutine to another one between a call and
+	// lastError(). This demo makes all calls from this goroutine, so it locks it once. A program that calls from several
+	// goroutines locks around each call and the read of its error, and unlocks afterwards.
+	runtime.LockOSThread()
+
 	exeDir := "."
 	if exe, err := os.Executable(); err == nil {
 		exeDir = filepath.Dir(exe)

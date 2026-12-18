@@ -17,6 +17,15 @@ namespace UvfLib.Tests.integration
         private readonly MemoryStorage _inner = new();
         private readonly ConcurrentDictionary<IntPtr, IntPtr> _handles = new();
         private long _nextHandle;
+        private bool _hasDeleteFailed;
+
+        /// <summary>
+        /// Deletes fail, and once one has failed, so do the exists checks: the connection is lost in the middle of a deletion.
+        /// </summary>
+        public bool LosesConnectionOnDelete { get; set; }
+
+        /// <summary>Closing a handle throws after the handle is gone, as a storage whose connection broke may do.</summary>
+        public bool FailsClose { get; set; }
 
         public EnumStorageType Type { get => _inner.Type; set => _inner.Type = value; }
 
@@ -45,6 +54,11 @@ namespace UvfLib.Tests.integration
             {
                 await _inner.CloseAsync(path, innerHandle, cancellationToken);
             }
+
+            if (FailsClose)
+            {
+                throw new System.IO.IOException("close failed");
+            }
         }
 
         public Task<int> ReadAsync(string path, IntPtr fileHandle, long offset, long size, IntPtr buffer, CancellationToken cancellationToken = default) =>
@@ -70,7 +84,9 @@ namespace UvfLib.Tests.integration
         public Task<bool> TestWriteAsync(CancellationToken cancellationToken = default) => _inner.TestWriteAsync(cancellationToken);
 
         public Task<bool> FileExistsAsync(string filePath, CancellationToken cancellationToken = default) =>
-            _inner.FileExistsAsync(filePath, cancellationToken);
+            LosesConnectionOnDelete && _hasDeleteFailed
+                ? throw new System.IO.IOException("connection lost")
+                : _inner.FileExistsAsync(filePath, cancellationToken);
 
         public Task<bool> DirectoryExistsAsync(string directoryPath, CancellationToken cancellationToken = default) =>
             _inner.DirectoryExistsAsync(directoryPath, cancellationToken);
@@ -81,8 +97,16 @@ namespace UvfLib.Tests.integration
         public Task<FileObject> GetFileInfoAsync(string filePath, CancellationToken cancellationToken = default) =>
             _inner.GetFileInfoAsync(filePath, cancellationToken);
 
-        public Task DeleteAsync(string filePath, CancellationToken cancellationToken = default) =>
-            _inner.DeleteAsync(filePath, cancellationToken);
+        public Task DeleteAsync(string filePath, CancellationToken cancellationToken = default)
+        {
+            if (LosesConnectionOnDelete)
+            {
+                _hasDeleteFailed = true;
+                throw new System.IO.IOException("connection lost");
+            }
+
+            return _inner.DeleteAsync(filePath, cancellationToken);
+        }
 
         public Task MoveAsync(string sourceFilePath, string destinationFilePath, bool overwrite, CancellationToken cancellationToken = default) =>
             _inner.MoveAsync(sourceFilePath, destinationFilePath, overwrite, cancellationToken);

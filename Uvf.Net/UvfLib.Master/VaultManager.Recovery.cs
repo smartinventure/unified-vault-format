@@ -5,6 +5,7 @@
 using System.Globalization;
 using System.Text;
 using StorageLib.Abstractions;
+using UvfLib.Core.Api;
 using UvfLib.Core.Jwe;
 using UvfLib.Core.Recovery;
 
@@ -14,7 +15,7 @@ namespace UvfLib.Master
     {
         #region Recovery Key
 
-        private const string BackupTimestampFormat = "yyyyMMddHHmmss";
+        internal const string BackupTimestampFormat = "yyyyMMddHHmmss";
 
         /// <summary>
         /// Creates the recovery key of a UVF vault as a list of words (see <see cref="UvfRecoveryKey"/>).
@@ -25,17 +26,21 @@ namespace UvfLib.Master
         /// <param name="vaultBasePath">The vault's folder inside <paramref name="storage"/></param>
         /// <param name="password">The password of any user of the vault</param>
         /// <param name="cancellationToken">Cancellation token</param>
+        /// <param name="pins">The <see cref="SeedDigests"/> stored when the vault was last used</param>
         /// <returns>The recovery key words, separated by single spaces</returns>
-        public static async Task<string> CreateUvfRecoveryKeyAsync(IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default)
+        /// <exception cref="InvalidCredentialException">The password is wrong.</exception>
+        /// <exception cref="VaultFileRolledBackException">A pinned seed is missing: the file is an older or forged version.</exception>
+        public static async Task<string> CreateUvfRecoveryKeyAsync(
+            IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default, SeedPins? pins = null)
         {
             ArgumentNullException.ThrowIfNull(storage);
             ArgumentException.ThrowIfNullOrEmpty(vaultBasePath);
             ArgumentNullException.ThrowIfNull(password);
 
-            byte[] vaultFileContent = await new Common.VaultFileStore(storage, vaultBasePath)
-                .ReadAllBytesAsync(UvfVaultFileName, cancellationToken).ConfigureAwait(false);
-            UvfMasterkeyPayload payload = MultiUserJweVaultManager.LoadMultiUserVault(Encoding.UTF8.GetString(vaultFileContent), password, null);
-            using UvfRecoveryKey recoveryKey = UvfRecoveryKey.FromPayload(payload);
+            (_, UvfPayload opened) = await Common.StoredVaultFile.OpenAsync(
+                new Common.VaultFileStore(storage, vaultBasePath), password, pins ?? SeedPins.None, expectedRecipient: null, cancellationToken).ConfigureAwait(false);
+            using UvfPayload payload = opened;
+            using UvfRecoveryKey recoveryKey = UvfRecoveryKey.FromPayload(payload, payload.SpecVersion);
             return recoveryKey.ToWords();
         }
 
@@ -48,7 +53,7 @@ namespace UvfLib.Master
         /// <param name="password">The vault's password</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <returns>The recovery key words, separated by single spaces</returns>
-        /// <exception cref="UnauthorizedAccessException">The password is wrong.</exception>
+        /// <exception cref="InvalidCredentialException">The password is wrong.</exception>
         public static async Task<string> CreateCryptomatorRecoveryKeyAsync(IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(storage);
@@ -74,16 +79,22 @@ namespace UvfLib.Master
         /// Creates the recovery key of the vault at <paramref name="vaultBasePath"/>, whichever format
         /// it has: a UVF key for a <c>vault.uvf</c>, Cryptomator's key for a <c>masterkey.cryptomator</c>.
         /// </summary>
+        /// <param name="storage">The storage that holds the vault</param>
+        /// <param name="vaultBasePath">The vault's folder inside <paramref name="storage"/></param>
+        /// <param name="password">The vault's password</param>
+        /// <param name="cancellationToken">Cancellation token</param>
+        /// <param name="pins">For a UVF vault, the <see cref="SeedDigests"/> stored when it was last used</param>
         /// <exception cref="FileNotFoundException">There is no vault at this location.</exception>
-        /// <exception cref="UnauthorizedAccessException">The password is wrong.</exception>
-        public static async Task<string> CreateRecoveryKeyAsync(IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default)
+        /// <exception cref="InvalidCredentialException">The password is wrong.</exception>
+        public static async Task<string> CreateRecoveryKeyAsync(
+            IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default, SeedPins? pins = null)
         {
             ArgumentNullException.ThrowIfNull(storage);
             ArgumentException.ThrowIfNullOrEmpty(vaultBasePath);
             var vaultFiles = new Common.VaultFileStore(storage, vaultBasePath);
             if (await vaultFiles.ExistsAsync(UvfVaultFileName, cancellationToken).ConfigureAwait(false))
             {
-                return await CreateUvfRecoveryKeyAsync(storage, vaultBasePath, password, cancellationToken).ConfigureAwait(false);
+                return await CreateUvfRecoveryKeyAsync(storage, vaultBasePath, password, cancellationToken, pins).ConfigureAwait(false);
             }
 
             if (await vaultFiles.ExistsAsync(CryptomatorMasterkeyFileName, cancellationToken).ConfigureAwait(false))
@@ -91,17 +102,23 @@ namespace UvfLib.Master
                 return await CreateCryptomatorRecoveryKeyAsync(storage, vaultBasePath, password, cancellationToken).ConfigureAwait(false);
             }
 
+            // A save of vault.uvf may have been interrupted.
+            if ((await vaultFiles.ListTemporaryFilesAsync(UvfVaultFileName, cancellationToken).ConfigureAwait(false)).Count > 0)
+            {
+                return await CreateUvfRecoveryKeyAsync(storage, vaultBasePath, password, cancellationToken, pins).ConfigureAwait(false);
+            }
+
             throw new FileNotFoundException("There is no vault at this location.");
         }
 
         /// <summary>
-        /// Creates the recovery key of this open vault. See <see cref="CreateRecoveryKeyAsync(IStorage, string, char[], CancellationToken)"/>.
+        /// Creates the recovery key of this open vault. See <see cref="CreateRecoveryKeyAsync(IStorage, string, char[], CancellationToken, SeedPins)"/>.
         /// </summary>
         public Task<string> CreateRecoveryKeyAsync(char[] password, CancellationToken cancellationToken = default)
         {
             EnsureOpen();
             return _vaultFormat == VaultFormat.UvfV3
-                ? CreateUvfRecoveryKeyAsync(_baseStorage!, _vaultBasePath!, password, cancellationToken)
+                ? CreateUvfRecoveryKeyAsync(_baseStorage!, _vaultBasePath!, password, cancellationToken, new SeedPins(SeedDigests))
                 : CreateCryptomatorRecoveryKeyAsync(_baseStorage!, _vaultBasePath!, password, cancellationToken);
         }
 
@@ -163,19 +180,45 @@ namespace UvfLib.Master
         }
 
         /// <summary>
-        /// Gives a UVF vault a new password from its recovery key, also when <c>vault.uvf</c> is
-        /// missing or damaged. An existing <c>vault.uvf</c> is kept as <c>vault.uvf.&lt;time&gt;.bak</c>.
-        /// The new <c>vault.uvf</c> has only the admin user with <paramref name="newPassword"/>; other
-        /// users have to be added again.
+        /// Gives a UVF vault a new password from its recovery key, also when <c>vault.uvf</c> is missing or damaged. The new
+        /// <c>vault.uvf</c> has only the admin user with <paramref name="newPassword"/>; other users have to be added again.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The vault gets a new seed, so <paramref name="recoveryKey"/> is outdated afterwards: show the returned one to the
+        /// user and say so. Also store the <see cref="SeedDigests"/> of the vault again when it is opened. If this call
+        /// fails after the new file was written, the vault may open with the new password nevertheless; then create the
+        /// recovery key with <see cref="CreateUvfRecoveryKeyAsync"/>.
+        /// </para>
+        /// <para>
+        /// An existing <c>vault.uvf</c> is kept as <c>vault.uvf.&lt;UTC time&gt;.&lt;32 hex digits&gt;.bak</c>, written only once
+        /// nothing can stop the recovery any more except an error of the storage. Files of interrupted saves
+        /// (<c>vault.uvf.&lt;32 hex digits&gt;.tmp</c>) get the additional extension <c>.bak</c>. Otherwise, if vault.uvf got
+        /// lost again, opening the vault could put one of them in place, and a removed user would be back. The old passwords
+        /// still open these copies, so delete them when the vault works.
+        /// </para>
+        /// <para>
+        /// Nobody should use the vault meanwhile: a file that another program writes with a newer seed during the recovery
+        /// may not be noticed. A link of the file system inside the vault's "d" folder stops the recovery with an
+        /// <see cref="IOException"/> that names it: what is behind it can't be checked.
+        /// </para>
+        /// </remarks>
         /// <param name="storage">The storage that holds the vault</param>
         /// <param name="vaultBasePath">The vault's folder inside <paramref name="storage"/></param>
         /// <param name="recoveryKey">The recovery key words</param>
         /// <param name="newPassword">The new admin password</param>
-        /// <param name="cancellationToken">Cancellation token</param>
-        /// <exception cref="FormatException">The recovery key is incomplete or contains a wrong word.</exception>
+        /// <param name="cancellationToken">Cancellation token. It has no effect any more once something is written</param>
+        /// <param name="pins">The <see cref="SeedDigests"/> stored when the vault was last used</param>
+        /// <returns>The new recovery key words, separated by single spaces</returns>
+        /// <exception cref="FormatException">The recovery key is incomplete, contains a wrong word or has an old format.</exception>
         /// <exception cref="InvalidOperationException">The recovery key belongs to a different vault.</exception>
-        public static async Task RecoverUvfVaultAsync(IStorage storage, string vaultBasePath, string recoveryKey, char[] newPassword, CancellationToken cancellationToken = default)
+        /// <exception cref="RecoveryKeyOutdatedException">
+        /// A file in the vault or a pin needs a seed that the recovery key lacks. Nothing was written.
+        /// </exception>
+        /// <exception cref="VaultFileChangedException"><c>vault.uvf</c> was changed during the recovery. Repeat it.</exception>
+        /// <exception cref="IOException">The storage failed, or the vault contains a link of the file system.</exception>
+        public static async Task<string> RecoverUvfVaultAsync(
+            IStorage storage, string vaultBasePath, string recoveryKey, char[] newPassword, CancellationToken cancellationToken = default, SeedPins? pins = null)
         {
             ArgumentNullException.ThrowIfNull(storage);
             ArgumentException.ThrowIfNullOrEmpty(vaultBasePath);
@@ -186,49 +229,16 @@ namespace UvfLib.Master
                 throw new ArgumentException("The new password must not be empty.", nameof(newPassword));
             }
 
-            UvfMasterkeyPayload payload;
+            UvfPayload payload;
             using (UvfRecoveryKey key = UvfRecoveryKey.Parse(recoveryKey))
             {
                 payload = key.ToPayload();
             }
 
-            payload.Config!.CreatedByVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString();
-            await EnsureRecoveryKeyMatchesVaultAsync(storage, vaultBasePath, payload, cancellationToken).ConfigureAwait(false);
-
-            var vaultFiles = new Common.VaultFileStore(storage, vaultBasePath);
-            if (await vaultFiles.ExistsAsync(UvfVaultFileName, cancellationToken).ConfigureAwait(false))
+            using (payload)
             {
-                byte[] previous = await vaultFiles.ReadAllBytesAsync(UvfVaultFileName, cancellationToken).ConfigureAwait(false);
-                string backupName = $"{UvfVaultFileName}.{DateTime.UtcNow.ToString(BackupTimestampFormat, CultureInfo.InvariantCulture)}.bak";
-                await vaultFiles.WriteAllBytesAsync(backupName, previous, cancellationToken).ConfigureAwait(false);
-            }
-
-            string jwe = MultiUserJweVaultManager.CreateMultiUserVault(payload, new Dictionary<string, char[]>(), newPassword, KeyDerivationParameters.Default().ToInternal());
-            await vaultFiles.WriteAllBytesAsync(UvfVaultFileName, Encoding.UTF8.GetBytes(jwe), cancellationToken).ConfigureAwait(false);
-        }
-
-        private static async Task EnsureRecoveryKeyMatchesVaultAsync(IStorage storage, string vaultBasePath, UvfMasterkeyPayload payload, CancellationToken cancellationToken)
-        {
-            char[] ephemeral = Guid.NewGuid().ToString("N").ToCharArray();
-            byte[] ephemeralBytes = Encoding.UTF8.GetBytes(ephemeral);
-            string rootDirectoryPath;
-            try
-            {
-                string singleUserJwe = MultiUserJweVaultManager.CreateSingleUserVault(payload, ephemeralBytes);
-                using UvfLib.Vault.VaultHandler vault = UvfLib.Vault.VaultHandler.LoadUvfVault(Encoding.UTF8.GetBytes(singleUserJwe), ephemeralBytes);
-                rootDirectoryPath = Common.PathNormalizer.CombineWithMountPoint(
-                    vaultBasePath,
-                    Common.PathNormalizer.NormalizeVaultDirectoryPath(vault.GetRootDirectoryPath()));
-            }
-            finally
-            {
-                System.Security.Cryptography.CryptographicOperations.ZeroMemory(ephemeralBytes);
-                Array.Clear(ephemeral, 0, ephemeral.Length);
-            }
-
-            if (!await storage.DirectoryExistsAsync(rootDirectoryPath, cancellationToken).ConfigureAwait(false))
-            {
-                throw new InvalidOperationException("The recovery key does not belong to the vault at this location.");
+                return await new Common.UvfVaultRecovery(storage, Common.StoragePaths.BaseOf(vaultBasePath))
+                    .RecoverAsync(payload, newPassword, pins ?? SeedPins.None, cancellationToken).ConfigureAwait(false);
             }
         }
 

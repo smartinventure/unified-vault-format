@@ -1,15 +1,8 @@
 using StorageLib.Abstractions;
 using StorageLib.Streaming;
 using UvfLib.Master.Decorators;
-using UvfLib.Master.PathTranslators;
 using UvfLib.Vault;
 using System.Text;
-using System.Security;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Buffers.Binary;
-using UvfLib.Core.Jwe;
-using UvfLib.Core.Api;
 
 namespace UvfLib.Master
 {
@@ -69,6 +62,8 @@ namespace UvfLib.Master
         /// <param name="backupPath">Directory where backup files will be stored</param>
         /// <param name="overwriteExisting">Whether to overwrite existing backup files</param>
         /// <returns>Array of backed up file paths</returns>
+        /// <exception cref="FileNotFoundException">The folder has no vault.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such folder.</exception>
         public static async Task<string[]> BackupVaultFilesAsync(string vaultPath, string backupPath, bool overwriteExisting = false)
         {
             if (string.IsNullOrEmpty(vaultPath))
@@ -78,13 +73,13 @@ namespace UvfLib.Master
             if (!Directory.Exists(vaultPath))
                 throw new DirectoryNotFoundException($"Vault directory not found: {vaultPath}");
 
+            // Without a vault, nothing is created.
+            VaultFormat vaultFormat = DetectVaultFormat(vaultPath);
+
             // Create backup directory if it doesn't exist
             Directory.CreateDirectory(backupPath);
 
             var backedUpFiles = new List<string>();
-
-            // Detect vault format and backup appropriate files
-            VaultFormat vaultFormat = DetectVaultFormat(vaultPath);
 
             try
             {
@@ -115,6 +110,8 @@ namespace UvfLib.Master
         /// </summary>
         /// <param name="vaultPath">Path to the vault directory</param>
         /// <returns>The detected vault format</returns>
+        /// <exception cref="FileNotFoundException">The folder has no vault.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such folder.</exception>
         public static VaultFormat DetectVaultFormat(string vaultPath)
         {
             if (string.IsNullOrEmpty(vaultPath))
@@ -136,8 +133,21 @@ namespace UvfLib.Master
                 return VaultFormat.CryptomatorV8;
             }
 
-            throw new InvalidOperationException($"No recognizable vault files found in directory: {vaultPath}");
+            // A save of vault.uvf was interrupted: loading completes it, or names the files to choose from.
+            if (FindUvfSaveLeftovers(vaultPath).Length > 0)
+            {
+                return VaultFormat.UvfV3;
+            }
+
+            throw new FileNotFoundException($"No recognizable vault files found in directory: {vaultPath}");
         }
+
+        /// <summary>The files <c>vault.uvf.&lt;32 hex digits&gt;.tmp</c> that interrupted saves of vault.uvf have left.</summary>
+        private static string[] FindUvfSaveLeftovers(string vaultPath)
+            => Directory.EnumerateFiles(vaultPath)
+                .Where(file => Common.VaultTemporaryFile.IsNameFor(UvfVaultFileName, Path.GetFileName(file)))
+                .Order(StringComparer.Ordinal)
+                .ToArray();
 
         /// <summary>
         /// Backs up Cryptomator vault files (masterkey.cryptomator and vault.cryptomator if exists)
@@ -170,22 +180,26 @@ namespace UvfLib.Master
         }
 
         /// <summary>
-        /// Backs up UVF vault files (vault.uvf)
+        /// Backs up vault.uvf and the files that interrupted saves of it have left: one of them can be the latest version.
         /// </summary>
         private static async Task<string[]> BackupUvfFilesAsync(string vaultPath, string backupPath, bool overwriteExisting)
         {
-            var backedUpFiles = new List<string>();
-
-            // Backup vault.uvf (essential file)
-            string uvfVaultPath = Path.Combine(vaultPath, "vault.uvf");
-            if (!File.Exists(uvfVaultPath))
+            string uvfVaultPath = Path.Combine(vaultPath, UvfVaultFileName);
+            string[] sources = (File.Exists(uvfVaultPath) ? new[] { uvfVaultPath } : Array.Empty<string>())
+                .Concat(FindUvfSaveLeftovers(vaultPath))
+                .ToArray();
+            if (sources.Length == 0)
             {
                 throw new FileNotFoundException($"Essential UVF vault file not found: {uvfVaultPath}");
             }
 
-            string uvfBackupPath = Path.Combine(backupPath, "vault.uvf");
-            await CopyFileWithOverwriteCheckAsync(uvfVaultPath, uvfBackupPath, overwriteExisting);
-            backedUpFiles.Add(uvfBackupPath);
+            var backedUpFiles = new List<string>();
+            foreach (string source in sources)
+            {
+                string destination = Path.Combine(backupPath, Path.GetFileName(source));
+                await CopyFileWithOverwriteCheckAsync(source, destination, overwriteExisting).ConfigureAwait(false);
+                backedUpFiles.Add(destination);
+            }
 
             return backedUpFiles.ToArray();
         }
@@ -201,6 +215,7 @@ namespace UvfLib.Master
             }
 
             // Create a backup copy
+            Common.VaultFileStore.EnsureNotTooLarge(Path.GetFileName(sourceFilePath), new FileInfo(sourceFilePath).Length);
             byte[] fileData = await File.ReadAllBytesAsync(sourceFilePath);
             await File.WriteAllBytesAsync(destinationFilePath, fileData);
         }
@@ -215,6 +230,8 @@ namespace UvfLib.Master
         /// <param name="vaultPath">Path to the vault</param>
         /// <param name="oldPassword">Current password (char[])</param>
         /// <param name="newPassword">New password (char[])</param>
+        /// <exception cref="UvfLib.Core.Api.InvalidCredentialException">The old password is wrong.</exception>
+        /// <exception cref="UvfLib.Core.Api.InvalidVaultFileException">The masterkey file is damaged.</exception>
         public static async Task ChangeCryptomatorVaultPasswordAsync(string vaultPath, char[] oldPassword, char[] newPassword)
         {
             if (string.IsNullOrEmpty(vaultPath)) throw new ArgumentNullException(nameof(vaultPath));
@@ -229,6 +246,7 @@ namespace UvfLib.Master
                 }
 
             // Read existing masterkey content
+            Common.VaultFileStore.EnsureNotTooLarge(Path.GetFileName(masterkeyPath), new FileInfo(masterkeyPath).Length);
             byte[] existingMasterkeyContent = await File.ReadAllBytesAsync(masterkeyPath);
 
             // TODO: Update VaultHandler to use char[] passwords
@@ -244,7 +262,7 @@ namespace UvfLib.Master
                 );
 
                 // Write updated masterkey content
-                await File.WriteAllBytesAsync(masterkeyPath, newMasterkeyContent);
+                await Common.LocalKeyFile.ReplaceAsync(masterkeyPath, newMasterkeyContent).ConfigureAwait(false);
             }
             finally
             {
@@ -252,71 +270,6 @@ namespace UvfLib.Master
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(oldPasswordBytes);
                 System.Security.Cryptography.CryptographicOperations.ZeroMemory(newPasswordBytes);
             }
-        }
-        
-        /// <summary>
-        /// Changes the admin password for a UVF vault.
-        /// </summary>
-        /// <param name="vaultPath">Path to the vault</param>
-        /// <param name="oldAdminPassword">Current admin password (char[])</param>
-        /// <param name="newAdminPassword">New admin password (char[])</param>
-        public static async Task ChangeUvfAdminPasswordAsync(string vaultPath, char[] oldAdminPassword, char[] newAdminPassword)
-        {
-            if (string.IsNullOrEmpty(vaultPath)) throw new ArgumentNullException(nameof(vaultPath));
-            if (oldAdminPassword == null) throw new ArgumentNullException(nameof(oldAdminPassword));
-            if (newAdminPassword == null) throw new ArgumentNullException(nameof(newAdminPassword));
-
-                string vaultFilePath = Path.Combine(vaultPath, "vault.uvf");
-
-                if (!File.Exists(vaultFilePath))
-                {
-                throw new FileNotFoundException($"UVF vault file not found at: {vaultFilePath}");
-            }
-
-            // Read existing vault content
-            byte[] existingVaultContent = await File.ReadAllBytesAsync(vaultFilePath);
-            string jweString = System.Text.Encoding.UTF8.GetString(existingVaultContent);
-
-            // Load current payload with old admin password
-            var payload = UvfLib.Core.Jwe.MultiUserJweVaultManager.LoadMultiUserVault(jweString, oldAdminPassword, "admin");
-
-            // Get current users (excluding admin)
-            var currentUsers = UvfLib.Core.Jwe.MultiUserJweVaultManager.GetVaultUsers(jweString, oldAdminPassword);
-            var userCredentials = new Dictionary<string, char[]>();
-
-            // Note: We can only change admin password, not other user passwords
-            // Other users will need to change their own passwords separately
-
-            // Create new vault with updated admin password
-            string updatedJweString = UvfLib.Core.Jwe.MultiUserJweVaultManager.CreateMultiUserVault(
-                payload, 
-                userCredentials, 
-                newAdminPassword,
-                KeyDerivationParameters.Default().ToInternal()
-            );
-
-            // Write updated vault content
-            byte[] updatedVaultContent = System.Text.Encoding.UTF8.GetBytes(updatedJweString);
-            await File.WriteAllBytesAsync(vaultFilePath, updatedVaultContent);
-        }
-
-        /// <summary>
-        /// Changes the password for a specific user in a UVF vault.
-        /// </summary>
-        /// <param name="vaultPath">Path to the vault</param>
-        /// <param name="adminPassword">Admin password (char[])</param>
-        /// <param name="userId">User ID whose password to change</param>
-        /// <param name="newUserPassword">New password for the user (char[])</param>
-        public static async Task ChangeUvfUserPasswordAsync(string vaultPath, char[] adminPassword, string userId, char[] newUserPassword)
-        {
-            if (string.IsNullOrEmpty(vaultPath)) throw new ArgumentNullException(nameof(vaultPath));
-            if (adminPassword == null) throw new ArgumentNullException(nameof(adminPassword));
-            if (string.IsNullOrEmpty(userId)) throw new ArgumentNullException(nameof(userId));
-            if (newUserPassword == null) throw new ArgumentNullException(nameof(newUserPassword));
-
-            // Remove user and re-add with new password
-            await RemoveUserFromVaultAsync(vaultPath, adminPassword, userId);
-            await AddUserToVaultAsync(vaultPath, adminPassword, userId, newUserPassword);
         }
 
         #endregion

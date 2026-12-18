@@ -1,46 +1,33 @@
 using StorageLib.Abstractions;
-using UvfLib.Vault;
 using System.Runtime.InteropServices;
 
 namespace UvfLib.Master.Decorators
 {
     /// <summary>
-    /// Wrapper for encrypted file handles that combines virtual/physical paths with crypto streams.
-    /// Writes into an empty file from its start use the fast sequential encrypting stream. Any other write, and any
-    /// read after a write, goes through the chunk-aware stream, which keeps the file's header and re-encrypts only
-    /// the chunks it changes. Calls on one handle run one at a time, because all streams share the underlying
-    /// stream's position.
+    /// An open file of the handle API: its paths, flags and crypto streams. Calls on one handle run one at a time. Those of
+    /// several handles on one file take turns where they work on the same part of it.
     /// </summary>
     public class CryptoHandle : IDisposable
     {
+        private readonly VaultFileAccess _file;
+        private GCHandle _gcHandle;
+
         public string VirtualPath { get; }
-        public string PhysicalPath { get; }
-        public IntPtr UnderlyingHandle { get; }
+        public string PhysicalPath => _file.File.Path;
+        public IntPtr UnderlyingHandle => _file.File.Handle;
         public OpenFlags Flags { get; }
 
-        private readonly VaultHandler _vault;
-        private readonly CryptorStorageDecoratorBase _parent;
-        private readonly SemaphoreSlim _streamLock = new(1, 1);
-
-        // All crypto streams are created with leaveOpen:true: the underlying stream belongs to the underlying
-        // storage's file handle, which CloseAsync closes on its own.
-        private Stream? _sequentialEncryptingStream;
-        private Stream? _randomAccessStream;
-        private Stream? _decryptingStream;
-        private Stream? _underlyingStream;
-
-        private GCHandle _gcHandle;
-        private bool _disposed = false;
-
-        public CryptoHandle(string virtualPath, string physicalPath, IntPtr underlyingHandle, VaultHandler vault, OpenFlags flags, CryptorStorageDecoratorBase parent)
+        internal CryptoHandle(string virtualPath, VaultFileAccess file, OpenFlags flags)
         {
             VirtualPath = virtualPath;
-            PhysicalPath = physicalPath;
-            UnderlyingHandle = underlyingHandle;
-            _vault = vault;
+            _file = file;
             Flags = flags;
-            _parent = parent;
         }
+
+        internal bool IsClosed => _file.IsClosed;
+
+        /// <summary>Whether closing the handle would have to wait now.</summary>
+        internal bool IsBusy => _file.IsBusy;
 
         private bool IsAppendMode => (Flags & OpenFlags.Append) != 0;
 
@@ -50,156 +37,61 @@ namespace UvfLib.Master.Decorators
             return GCHandle.ToIntPtr(_gcHandle);
         }
 
-        public async Task<int> ReadAsync(long offset, byte[] buffer, CancellationToken cancellationToken)
-        {
-            await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                Stream stream = GetReadStream();
-                if (stream.CanSeek)
-                {
-                    stream.Seek(offset, SeekOrigin.Begin);
-                }
-
-                return await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                _streamLock.Release();
-            }
-        }
+        public Task<int> ReadAsync(long offset, byte[] buffer, CancellationToken cancellationToken) =>
+            _file.ReadAsync(offset, buffer, cancellationToken).AsTask();
 
         /// <summary>
         /// Writes cleartext at <paramref name="offset"/>, or at the end for a handle opened with
         /// <see cref="OpenFlags.Append"/>, as POSIX O_APPEND does.
         /// </summary>
-        public async Task WriteAsync(long offset, byte[] data, CancellationToken cancellationToken)
-        {
-            await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                Stream stream = GetWriteStream(offset);
-                if (stream == _randomAccessStream)
-                {
-                    if (IsAppendMode)
-                    {
-                        stream.Seek(0, SeekOrigin.End);
-                    }
-                    else
-                    {
-                        stream.Seek(offset, SeekOrigin.Begin);
-                    }
-                }
+        public Task WriteAsync(long offset, byte[] data, CancellationToken cancellationToken) =>
+            _file.WriteAsync(IsAppendMode ? null : offset, data, cancellationToken).AsTask();
 
-                await stream.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                _streamLock.Release();
-            }
-        }
+        /// <summary>Writes the cleartext that is still in memory to the underlying stream. Later writes keep working.</summary>
+        public Task FlushEncryptingStreamAsync(CancellationToken cancellationToken) =>
+            _file.FlushAsync(CallMode.Async(cancellationToken)).AsTask();
 
         /// <summary>
-        /// Writes the cleartext the encrypting stream still holds to the underlying stream: the partly filled chunk
-        /// of the sequential stream, or the changed chunks of the chunk-aware stream. Later writes keep working.
+        /// Writes what is still in memory and closes the crypto streams, also if writing fails, but not the underlying
+        /// handle. Returns false if that was done before. The number of the handle stays taken until
+        /// <see cref="FreeContext"/>.
         /// </summary>
-        public async Task FlushEncryptingStreamAsync(CancellationToken cancellationToken)
-        {
-            await _streamLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                Stream? stream = _randomAccessStream ?? _sequentialEncryptingStream;
-                if (stream != null)
-                {
-                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                _streamLock.Release();
-            }
-        }
+        /// <exception cref="OperationCanceledException">The handle is still open and usable.</exception>
+        internal Task<bool> CloseStreamsAsync(CallMode call) => _file.CloseAsync(call).AsTask();
 
-        private Stream GetReadStream()
-        {
-            if (_sequentialEncryptingStream != null)
-            {
-                SwitchToRandomAccess();
-            }
+        internal Task CloseUnderlyingHandleAsync(CancellationToken cancellationToken) => _file.File.CloseAsync(cancellationToken);
 
-            if (_randomAccessStream != null)
-            {
-                return _randomAccessStream;
-            }
+        /// <summary>Gives up the share in what the vault knows about the open file, when the storage closes the handle itself.</summary>
+        internal void LeaveOpenFile() => _file.File.Leave();
 
-            _decryptingStream ??= _vault.GetDecryptingStream(GetUnderlyingStream(), leaveOpen: true);
-            return _decryptingStream;
-        }
-
-        private Stream GetWriteStream(long offset)
-        {
-            if (_randomAccessStream != null)
-            {
-                return _randomAccessStream;
-            }
-
-            if (_sequentialEncryptingStream != null)
-            {
-                if (IsAppendMode || offset == _sequentialEncryptingStream.Position)
-                {
-                    return _sequentialEncryptingStream;
-                }
-
-                SwitchToRandomAccess();
-                return _randomAccessStream!;
-            }
-
-            DisposeDecryptingStream();
-            Stream underlyingStream = GetUnderlyingStream();
-            if (underlyingStream.Length == 0 && (offset == 0 || IsAppendMode))
-            {
-                underlyingStream.Position = 0;
-                _sequentialEncryptingStream = _vault.GetEncryptingStream(underlyingStream, leaveOpen: true);
-                return _sequentialEncryptingStream;
-            }
-
-            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(underlyingStream, existingHeader: null, leaveOpen: true);
-            return _randomAccessStream;
-        }
-
-        /// <summary>
-        /// Finishes the sequential stream, which writes its last partial chunk, and continues on the chunk-aware
-        /// stream over the same file and header.
-        /// </summary>
-        private void SwitchToRandomAccess()
-        {
-            _sequentialEncryptingStream?.Dispose();
-            _sequentialEncryptingStream = null;
-            DisposeDecryptingStream();
-            _randomAccessStream = _vault.GetRandomWriteEncryptingStream(GetUnderlyingStream(), existingHeader: null, leaveOpen: true);
-        }
-
-        private Stream GetUnderlyingStream() => _underlyingStream ??= _parent.GetUnderlyingStream(PhysicalPath, UnderlyingHandle);
-
-        private void DisposeDecryptingStream()
-        {
-            _decryptingStream?.Dispose();
-            _decryptingStream = null;
-        }
-
+        /// <exception cref="IOException">What the streams still held could not be written.</exception>
         public void Dispose()
         {
-            if (!_disposed)
+            try
             {
-                _sequentialEncryptingStream?.Dispose();
-                _randomAccessStream?.Dispose();
-                _decryptingStream?.Dispose();
-                _streamLock.Dispose();
+                CloseStreamsAsync(CallMode.Blocking).GetAwaiter().GetResult();
+            }
+            finally
+            {
+                if (_file.IsClosed)
+                {
+                    FreeContext();
+                }
+            }
+        }
 
+        /// <summary>
+        /// Frees the number of the handle. The next handle can get the same one at once, so nobody may find this handle by
+        /// its number any more.
+        /// </summary>
+        internal void FreeContext()
+        {
+            lock (_file)
+            {
                 if (_gcHandle.IsAllocated)
+                {
                     _gcHandle.Free();
-
-                _disposed = true;
+                }
             }
         }
     }

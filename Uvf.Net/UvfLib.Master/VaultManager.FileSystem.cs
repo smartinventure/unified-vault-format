@@ -191,6 +191,20 @@ namespace UvfLib.Master
         }
 
         /// <summary>
+        /// Deletes a directory only if it is empty, like rmdir. Entries that a listing leaves out count as content, and so
+        /// does a file that is being created in it at the same moment. Path uses forward slashes.
+        /// </summary>
+        /// <exception cref="UvfLib.Core.Api.DirectoryNotEmptyException">It is not empty. Nothing was deleted.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such directory.</exception>
+        /// <exception cref="ArgumentException">The path is the root.</exception>
+        public async Task DeleteEmptyDirectoryAsync(string path, CancellationToken cancellationToken = default)
+        {
+            EnsureOpen();
+            var decorator = (Decorators.CryptorStorageDecoratorBase)_vaultStorage!;
+            await decorator.DeleteEmptyDirectoryAsync(NormalizePath(path), cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
         /// Checks if a file exists. Path uses forward slashes.
         /// </summary>
         public async Task<bool> FileExistsAsync(string path, CancellationToken cancellationToken = default)

@@ -24,16 +24,16 @@ namespace UvfLib.Core.V3
         /// <param name="masterkey">The key used by the returned cryptor during encryption and decryption</param>
         /// <param name="random">A secure random number generator used to seed internal RNGs</param>
         /// <returns>A new cryptor</returns>
-        /// <exception cref="ArgumentException">If masterkey is not a RevolvingMasterkey</exception>
+        /// <exception cref="ArgumentException">If masterkey is not a UVFMasterkey</exception>
         public ICryptor Provide(Masterkey masterkey, RandomNumberGenerator random)
         {
-            if (masterkey is RevolvingMasterkey revolvingMasterkey)
+            if (masterkey is UVFMasterkey uvfMasterkey)
             {
-                return new CryptorImpl(revolvingMasterkey, random);
+                return new CryptorImpl(uvfMasterkey, random);
             }
             else
             {
-                throw new ArgumentException("V3 Cryptor requires a RevolvingMasterkey", nameof(masterkey));
+                throw new ArgumentException("V3 Cryptor requires a UVFMasterkey", nameof(masterkey));
             }
         }
     }

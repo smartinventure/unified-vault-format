@@ -1,62 +1,59 @@
-using System;
-using System.Buffers;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
-    /// Manages in-memory chunks for random write operations in encrypted files.
-    /// Chunks are cached (LRU); when the cache fills, every dirty chunk is encrypted at once, in parallel
-    /// across cores, and runs of adjacent chunks go to the underlying stream as one write.
+    /// Keeps the cleartext chunks that random writes work on in memory. When the cache fills, every changed chunk goes
+    /// to the <see cref="ChunkFile"/> as one batch.
     /// </summary>
-    internal class ChunkManager : IDisposable
+    internal sealed class ChunkManager : IDisposable
     {
-        private const int CLEARTEXT_CHUNK_SIZE = ChunkBuffer.CLEARTEXT_CHUNK_SIZE;
-        private const int ENCRYPTED_CHUNK_SIZE = CLEARTEXT_CHUNK_SIZE + ChunkCipher.Overhead;
-        private const long HEADER_SIZE = 68; // UVF v3 and Cryptomator v8 file headers are both 68 bytes
         /// <summary>Chunks kept in memory (2 MiB): a 1 MiB write fits twice, so a batch is worth parallelising.</summary>
         private const int MAX_CACHED_CHUNKS = 64;
-        /// <summary>Below this many dirty chunks a flush stays on the calling thread.</summary>
-        private const int PARALLEL_THRESHOLD = 4;
 
-        private readonly Dictionary<long, ChunkBuffer> _activeChunks;
-        private readonly LinkedList<long> _lruOrder; // For LRU eviction
-        private readonly Dictionary<long, LinkedListNode<long>> _lruNodes; // Fast LRU node lookup
-
-        private readonly Stream _underlyingStream;
-        private readonly ChunkCipher _cipher;
-        private readonly ChunkCipherPool _cipherPool;
-        private readonly bool _leaveOpen;
+        private readonly Dictionary<long, ChunkBuffer> _activeChunks = new();
+        private readonly LinkedList<long> _lruOrder = new(); // For LRU eviction
+        private readonly Dictionary<long, LinkedListNode<long>> _lruNodes = new(); // Fast LRU node lookup
+        private readonly ChunkFile _file;
+        private readonly int _cleartextChunkSize;
 
         private bool _disposed;
 
-        public ChunkManager(Stream underlyingStream, ICryptor cryptor, FileHeader fileHeader, bool leaveOpen = false)
+        /// <summary>Takes over <paramref name="file"/> and disposes it.</summary>
+        public ChunkManager(ChunkFile file)
         {
-            _underlyingStream = underlyingStream ?? throw new ArgumentNullException(nameof(underlyingStream));
-            ArgumentNullException.ThrowIfNull(cryptor);
-            ArgumentNullException.ThrowIfNull(fileHeader);
-            _leaveOpen = leaveOpen;
-
-            _cipher = ChunkCipher.For(fileHeader);
-            _cipherPool = new ChunkCipherPool(fileHeader);
-
-            _activeChunks = new Dictionary<long, ChunkBuffer>();
-            _lruOrder = new LinkedList<long>();
-            _lruNodes = new Dictionary<long, LinkedListNode<long>>();
+            ArgumentNullException.ThrowIfNull(file);
+            _file = file;
+            _cleartextChunkSize = file.Layout.CleartextSize;
         }
+
+        /// <summary>A range with all changed chunks that are not written yet.</summary>
+        public BlockRange UnsavedBlocks { get; private set; }
+
+        /// <summary>Counts the changes of the file, also those that failed.</summary>
+        public int FileChanges => _file.Changes;
+
+        /// <summary>Forgets the unchanged chunks in a range, as another handle has written there.</summary>
+        public void DropUnchanged(BlockRange range)
+        {
+            foreach (ChunkBuffer chunk in _activeChunks.Values.Where(c => !c.IsDirty && range.Contains(c.ChunkNumber)).ToList())
+            {
+                RemoveFromCache(chunk.ChunkNumber);
+            }
+        }
+
+        /// <summary>Forgets every chunk, also the changed ones.</summary>
+        public void DropAll() => DropCachedChunksFrom(0);
 
         /// <summary>
         /// Gets or loads a chunk for the specified chunk number
         /// </summary>
         public ChunkBuffer GetChunk(long chunkNumber)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
+            ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (_activeChunks.TryGetValue(chunkNumber, out var existingChunk))
+            if (FindInCache(chunkNumber) is ChunkBuffer existingChunk)
             {
                 UpdateLRU(chunkNumber);
                 return existingChunk;
@@ -67,36 +64,23 @@ namespace UvfLib.Vault.VaultHelpers
                 MakeRoom();
             }
 
-            var chunk = LoadChunkFromDisk(chunkNumber);
-            AddChunkToCache(chunkNumber, chunk);
+            var chunk = _file.Load(chunkNumber);
+            _activeChunks[chunkNumber] = chunk;
+            _lruNodes[chunkNumber] = _lruOrder.AddFirst(chunkNumber);
             return chunk;
         }
 
         /// <summary>
-        /// Writes data to the specified position across potentially multiple chunks
+        /// Writes the part of <paramref name="data"/> that falls into the chunk at <paramref name="position"/>.
+        /// Returns its length.
         /// </summary>
-        public void WriteAt(long virtualPosition, byte[] data, int offset, int count) =>
-            WriteAt(virtualPosition, new ReadOnlySpan<byte>(data, offset, count));
-
-        /// <summary>
-        /// Writes data to the specified position across potentially multiple chunks
-        /// </summary>
-        public void WriteAt(long virtualPosition, ReadOnlySpan<byte> data)
+        public int WriteAt(long position, ReadOnlySpan<byte> data)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
-
-            long currentPosition = virtualPosition;
-            while (!data.IsEmpty)
-            {
-                long chunkNumber = currentPosition / CLEARTEXT_CHUNK_SIZE;
-                int offsetInChunk = (int)(currentPosition % CLEARTEXT_CHUNK_SIZE);
-                int bytesToWrite = Math.Min(data.Length, CLEARTEXT_CHUNK_SIZE - offsetInChunk);
-
-                GetChunk(chunkNumber).WriteAt(offsetInChunk, data.Slice(0, bytesToWrite));
-
-                data = data.Slice(bytesToWrite);
-                currentPosition += bytesToWrite;
-            }
+            (long chunkNumber, long offset) = Math.DivRem(position, _cleartextChunkSize);
+            int count = (int)Math.Min(data.Length, _cleartextChunkSize - offset);
+            GetChunk(chunkNumber).WriteAt((int)offset, data.Slice(0, count));
+            UnsavedBlocks = UnsavedBlocks.Hull(new BlockRange(chunkNumber, chunkNumber + 1));
+            return count;
         }
 
         /// <summary>
@@ -104,188 +88,111 @@ namespace UvfLib.Vault.VaultHelpers
         /// </summary>
         public void FlushAll()
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
-            FlushDirtyChunks();
-        }
-
-        /// <summary>
-        /// Flushes a specific chunk to disk if it's dirty
-        /// </summary>
-        public void FlushChunk(long chunkNumber)
-        {
-            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
-
-            if (_activeChunks.TryGetValue(chunkNumber, out var chunk) && chunk.IsDirty)
-            {
-                FlushChunkToDisk(chunk);
-            }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            WriteDirtyChunks(_ => true);
         }
 
         /// <summary>
         /// Cuts the file to <paramref name="newLength"/> cleartext bytes. Cached chunks past the new end are dropped
-        /// unwritten, the chunk the new end falls in is re-encrypted with its kept bytes, and the underlying stream
-        /// is cut right after it. Chunks before that stay as they are.
+        /// unwritten, the chunk the new end falls in is re-encrypted with its kept bytes, and the file is cut right
+        /// after it. If this fails in a format with an EOF block, nothing is lost, in memory or on disk.
         /// </summary>
         public void Truncate(long newLength)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(ChunkManager));
+            ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentOutOfRangeException.ThrowIfNegative(newLength);
 
-            long keptChunks = newLength / CLEARTEXT_CHUNK_SIZE;
-            int tailBytes = (int)(newLength % CLEARTEXT_CHUNK_SIZE);
-            long firstDroppedChunk = tailBytes == 0 ? keptChunks : keptChunks + 1;
-            DropCachedChunksFrom(firstDroppedChunk);
-
-            long encryptedLength = GetEncryptedChunkStartPosition(keptChunks);
-            if (tailBytes > 0)
+            (long lastChunk, long size) = Math.DivRem(newLength, _cleartextChunkSize);
+            if (_file.Layout.HasEofBlock)
             {
-                var lastChunk = GetChunk(keptChunks);
-                if (lastChunk.ValidDataSize > tailBytes)
-                {
-                    lastChunk.ValidDataSize = tailBytes;
-                    lastChunk.IsDirty = true;
-                }
-                FlushChunkToDisk(lastChunk);
-                encryptedLength += tailBytes + ChunkCipher.Overhead;
+                EndFileIn(lastChunk, (int)size);
             }
-
-            _underlyingStream.SetLength(encryptedLength);
-        }
-
-        private void DropCachedChunksFrom(long firstDroppedChunk)
-        {
-            foreach (long chunkNumber in _activeChunks.Keys.Where(n => n >= firstDroppedChunk).ToList())
+            else
             {
-                RemoveFromCache(chunkNumber);
+                CutFileIn(lastChunk, (int)size);
             }
         }
 
-        private ChunkBuffer LoadChunkFromDisk(long chunkNumber)
+        /// <summary>The file ends in chunk <paramref name="chunkNumber"/>, which is not full and may be empty.</summary>
+        private void EndFileIn(long chunkNumber, int size)
         {
-            var chunk = new ChunkBuffer(chunkNumber);
-            long encryptedPosition = GetEncryptedChunkStartPosition(chunkNumber);
-            if (!_underlyingStream.CanSeek || _underlyingStream.Length <= encryptedPosition)
+            // Kept chunks that are only in memory so far would be a hole in the cut file.
+            WriteDirtyChunks(n => n < chunkNumber);
+
+            ChunkBuffer? last = FindInCache(chunkNumber);
+            bool isCached = last != null;
+            if (size > 0)
             {
-                return chunk; // past the end: a new, empty chunk
+                last ??= _file.Load(chunkNumber); // not through the cache: making room could write chunks to be dropped
             }
 
-            byte[] encrypted = ArrayPool<byte>.Shared.Rent(ENCRYPTED_CHUNK_SIZE);
             try
             {
-                _underlyingStream.Position = encryptedPosition;
-                int bytesRead = ReadUpTo(_underlyingStream, encrypted.AsSpan(0, ENCRYPTED_CHUNK_SIZE));
-                if (bytesRead >= ChunkCipher.Overhead) // shorter: a torn or empty chunk, treated as empty as before
+                if (size > 0 && last!.ValidDataSize < size)
                 {
-                    chunk.ValidDataSize = _cipher.Decrypt(encrypted.AsSpan(0, bytesRead), chunk.Data, chunkNumber);
+                    last.WriteAt(last.ValidDataSize, new byte[size - last.ValidDataSize]); // another handle cut the file
                 }
-                return chunk;
-            }
-            catch (Exception ex) when (ex is not CryptoException)
-            {
-                chunk.Dispose();
-                throw new CryptoException($"Failed to decrypt chunk {chunkNumber}: {ex.Message}", ex);
+
+                _file.EndWith(chunkNumber, size > 0 ? last!.ValidData.Slice(0, size) : default);
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(encrypted);
+                if (!isCached) last?.Dispose();
             }
+
+            DropCachedChunksFrom(size == 0 ? chunkNumber : chunkNumber + 1);
+            if (isCached && size > 0)
+            {
+                last!.ValidDataSize = size;
+                last.IsDirty = false;
+            }
+
+            FindUnsavedBlocks();
         }
 
-        /// <summary>Encrypts and writes one chunk (truncate's re-encrypted tail).</summary>
-        private void FlushChunkToDisk(ChunkBuffer chunk)
+        /// <summary>The file ends in chunk <paramref name="chunkNumber"/>, or right before it if nothing of it is kept.</summary>
+        private void CutFileIn(long chunkNumber, int size)
         {
-            if (!chunk.IsDirty || chunk.ValidDataSize == 0)
-                return;
+            DropCachedChunksFrom(size == 0 ? chunkNumber : chunkNumber + 1);
+            if (size > 0)
+            {
+                ChunkBuffer last = GetChunk(chunkNumber);
+                if (last.ValidDataSize > size)
+                {
+                    last.ValidDataSize = size;
+                    last.IsDirty = true;
+                    FindUnsavedBlocks();
+                }
+                WriteDirtyChunks(n => n == chunkNumber);
+            }
 
-            byte[] encrypted = ArrayPool<byte>.Shared.Rent(ENCRYPTED_CHUNK_SIZE);
-            try
-            {
-                int length = _cipher.Encrypt(chunk.ValidData, encrypted, chunk.ChunkNumber);
-                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunk.ChunkNumber);
-                _underlyingStream.Write(encrypted, 0, length);
-                chunk.IsDirty = false;
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(encrypted);
-            }
+            _file.CutAfter(chunkNumber, size);
         }
 
-        /// <summary>
-        /// Encrypts every dirty chunk (in parallel when there are several) into one buffer, one fixed-size slot
-        /// per chunk, then writes each run of consecutive chunks with a single write.
-        /// </summary>
-        private void FlushDirtyChunks()
+        private void WriteDirtyChunks(Func<long, bool> isIncluded)
         {
             var dirty = _activeChunks.Values
-                .Where(c => c.IsDirty && c.ValidDataSize > 0)
+                .Where(c => c.IsDirty && c.ValidDataSize > 0 && isIncluded(c.ChunkNumber))
                 .OrderBy(c => c.ChunkNumber)
                 .ToArray();
-            if (dirty.Length == 0) return;
-
-            byte[] encrypted = ArrayPool<byte>.Shared.Rent(dirty.Length * ENCRYPTED_CHUNK_SIZE);
-            var lengths = new int[dirty.Length];
-            try
-            {
-                EncryptAll(dirty, encrypted, lengths);
-                WriteRuns(dirty, encrypted, lengths);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(encrypted); // ciphertext only: no need to wipe
-            }
-
+            _file.Write(dirty);
             foreach (var chunk in dirty)
             {
                 chunk.IsDirty = false;
             }
+
+            FindUnsavedBlocks();
         }
 
-        private void EncryptAll(ChunkBuffer[] chunks, byte[] encrypted, int[] lengths)
+        private void FindUnsavedBlocks()
         {
-            if (chunks.Length < PARALLEL_THRESHOLD)
+            UnsavedBlocks = BlockRange.None;
+            foreach (ChunkBuffer chunk in _activeChunks.Values)
             {
-                for (int i = 0; i < chunks.Length; i++)
+                if (chunk.IsDirty)
                 {
-                    lengths[i] = EncryptInto(_cipher, chunks[i], encrypted, i);
+                    UnsavedBlocks = UnsavedBlocks.Hull(new BlockRange(chunk.ChunkNumber, chunk.ChunkNumber + 1));
                 }
-                return;
-            }
-
-            Parallel.For(0, chunks.Length,
-                () => _cipherPool.Rent(),
-                (i, _, cipher) =>
-                {
-                    lengths[i] = EncryptInto(cipher, chunks[i], encrypted, i);
-                    return cipher;
-                },
-                cipher => _cipherPool.Return(cipher));
-        }
-
-        private static int EncryptInto(ChunkCipher cipher, ChunkBuffer chunk, byte[] encrypted, int slot) =>
-            cipher.Encrypt(chunk.ValidData, encrypted.AsSpan(slot * ENCRYPTED_CHUNK_SIZE, ENCRYPTED_CHUNK_SIZE), chunk.ChunkNumber);
-
-        /// <summary>
-        /// Writes the encrypted slots. Chunk n+1 directly follows chunk n on disk when n is full, and its slot
-        /// directly follows n's slot in the buffer, so such a run is one contiguous write.
-        /// </summary>
-        private void WriteRuns(ChunkBuffer[] chunks, byte[] encrypted, int[] lengths)
-        {
-            int start = 0;
-            while (start < chunks.Length)
-            {
-                int end = start;
-                while (end + 1 < chunks.Length
-                       && chunks[end + 1].ChunkNumber == chunks[end].ChunkNumber + 1
-                       && lengths[end] == ENCRYPTED_CHUNK_SIZE)
-                {
-                    end++;
-                }
-
-                int bytes = (end - start) * ENCRYPTED_CHUNK_SIZE + lengths[end];
-                _underlyingStream.Position = GetEncryptedChunkStartPosition(chunks[start].ChunkNumber);
-                _underlyingStream.Write(encrypted, start * ENCRYPTED_CHUNK_SIZE, bytes);
-                start = end + 1;
             }
         }
 
@@ -295,7 +202,7 @@ namespace UvfLib.Vault.VaultHelpers
         /// </summary>
         private void MakeRoom()
         {
-            FlushDirtyChunks();
+            FlushAll();
             var keep = _lruOrder.First?.Value;
             foreach (long chunkNumber in _activeChunks.Keys.Where(n => n != keep).ToList())
             {
@@ -303,10 +210,34 @@ namespace UvfLib.Vault.VaultHelpers
             }
         }
 
-        private void AddChunkToCache(long chunkNumber, ChunkBuffer chunk)
+        private void DropCachedChunksFrom(long firstDroppedChunk)
         {
-            _activeChunks[chunkNumber] = chunk;
-            _lruNodes[chunkNumber] = _lruOrder.AddFirst(chunkNumber);
+            foreach (long chunkNumber in _activeChunks.Keys.Where(n => n >= firstDroppedChunk).ToList())
+            {
+                RemoveFromCache(chunkNumber);
+            }
+
+            FindUnsavedBlocks();
+        }
+
+        /// <summary>
+        /// The cached chunk, or null. An unchanged chunk is dropped if another handle has made it longer or shorter:
+        /// writing it back would undo that and damage the file.
+        /// </summary>
+        private ChunkBuffer? FindInCache(long chunkNumber)
+        {
+            if (!_activeChunks.TryGetValue(chunkNumber, out ChunkBuffer? chunk))
+            {
+                return null;
+            }
+
+            if (chunk.IsDirty || _file.HasCurrentSize(chunk))
+            {
+                return chunk;
+            }
+
+            RemoveFromCache(chunkNumber);
+            return null;
         }
 
         private void RemoveFromCache(long chunkNumber)
@@ -330,52 +261,29 @@ namespace UvfLib.Vault.VaultHelpers
             }
         }
 
-        private static long GetEncryptedChunkStartPosition(long chunkNumber) =>
-            HEADER_SIZE + chunkNumber * ENCRYPTED_CHUNK_SIZE;
-
-        private static int ReadUpTo(Stream stream, Span<byte> buffer)
-        {
-            int total = 0;
-            while (total < buffer.Length)
-            {
-                int read = stream.Read(buffer.Slice(total));
-                if (read == 0) break;
-                total += read;
-            }
-            return total;
-        }
-
         public void Dispose()
         {
-            if (!_disposed)
+            if (_disposed) return;
+
+            try
             {
-                try
-                {
-                    FlushDirtyChunks();
-                }
-                catch
-                {
-                    // Ignore flush errors during disposal
-                }
-
-                foreach (var chunk in _activeChunks.Values)
-                {
-                    chunk.Dispose();
-                }
-
-                _activeChunks.Clear();
-                _lruOrder.Clear();
-                _lruNodes.Clear();
-                _cipher.Dispose();
-                _cipherPool.Dispose();
-
-                if (!_leaveOpen)
-                {
-                    _underlyingStream?.Dispose();
-                }
-
-                _disposed = true;
+                FlushAll();
             }
+            catch
+            {
+                // Ignore flush errors during disposal
+            }
+
+            foreach (var chunk in _activeChunks.Values)
+            {
+                chunk.Dispose();
+            }
+
+            _activeChunks.Clear();
+            _lruOrder.Clear();
+            _lruNodes.Clear();
+            _file.Dispose();
+            _disposed = true;
         }
     }
 }

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.V3
 {
@@ -63,35 +64,18 @@ namespace UvfLib.Core.V3
         /// <param name="ciphertext">The encrypted directory metadata (full content of dir.uvf, including its header).</param>
         /// <returns>The decrypted directory metadata.</returns>
         /// <exception cref="AuthenticationFailedException">If the ciphertext is unauthentic.</exception>
-        /// <exception cref="ArgumentException">If ciphertext is invalid.</exception>
+        /// <exception cref="InvalidCiphertextException">If the content is not exactly a directory ID, or the spec version or the seed is unknown.</exception>
+        /// <exception cref="ArgumentException">If the ciphertext does not start like a UVF file.</exception>
         public DirectoryMetadata DecryptDirectoryMetadata(byte[] ciphertext)
         {
-            // According to Java implementation, dir.uvf is always 128 bytes
-            if (ciphertext == null || ciphertext.Length != 128)
+            ArgumentNullException.ThrowIfNull(ciphertext);
+            if (BlockLayout.Uvf.CleartextLength(ciphertext.Length) != Constants.DIR_ID_SIZE)
             {
-                throw new ArgumentException($"Invalid dir.uvf length: expected 128 bytes, got {ciphertext?.Length ?? 0}", nameof(ciphertext));
+                throw new InvalidCiphertextException($"The content of dir.uvf is not a directory ID of {Constants.DIR_ID_SIZE} bytes.");
             }
 
-            // Decrypt the file header (first 80 bytes of dir.uvf)
-            var headerCryptor = _cryptor.FileHeaderCryptor();
-            FileHeader header = headerCryptor.DecryptHeader(ciphertext.AsSpan(0, FileHeaderImpl.SIZE).ToArray());
-            var fileHeaderImpl = FileHeaderImpl.Cast(header);
-
-            // The remaining 48 bytes contain the encrypted dirId (32 bytes) + GCM tag (16 bytes)
-            // Use FileContentCryptor to decrypt the chunk
-            var fileContentCryptor = _cryptor.FileContentCryptor();
-            ReadOnlyMemory<byte> encryptedChunk = new ReadOnlyMemory<byte>(ciphertext, FileHeaderImpl.SIZE, ciphertext.Length - FileHeaderImpl.SIZE);
-            
-            // Decrypt as chunk 0 with last chunk flag set to true
-            byte[] decryptedDirId = fileContentCryptor.DecryptChunk(encryptedChunk, 0, header, true).ToArray();
-            
-            if (decryptedDirId.Length != Constants.DIR_ID_SIZE)
-            {
-                throw new InvalidOperationException($"Decrypted dirId has invalid length: expected {Constants.DIR_ID_SIZE}, got {decryptedDirId.Length}");
-            }
-
-            // Create and return the directory metadata
-            return new DirectoryMetadataImpl(fileHeaderImpl.GetSeedId(), decryptedDirId);
+            byte[] dirId = UvfSmallFile.Decrypt(UvfNodeType.Directory, _cryptor, ciphertext, out int seedId);
+            return new DirectoryMetadataImpl(seedId, dirId);
         }
 
         // Keep the old method for backward compatibility but mark it obsolete
@@ -106,32 +90,11 @@ namespace UvfLib.Core.V3
         /// According to the UVF spec, dir.uvf contains only the 32-byte directory ID.
         /// </summary>
         /// <param name="directoryMetadata">The directory metadata to encrypt.</param>
-        /// <returns>The encrypted binary content for a dir.uvf file (always 128 bytes).</returns>
+        /// <returns>The encrypted binary content for a dir.uvf file. Every call uses a new header, so that two copies differ.</returns>
         public byte[] EncryptDirectoryMetadata(DirectoryMetadata directoryMetadata)
         {
             DirectoryMetadataImpl metadataImpl = DirectoryMetadataImpl.Cast(directoryMetadata);
-            
-            // Get the raw dirId bytes (32 bytes)
-            byte[] dirIdBytes = metadataImpl.GetDirIdBytes();
-
-            // Create the header using the directory's own SeedId
-            var headerCryptor = _cryptor.FileHeaderCryptor(metadataImpl.SeedId);
-            FileHeader header = headerCryptor.Create();
-            byte[] headerBytes = headerCryptor.EncryptHeader(header).ToArray();
-
-            // Use FileContentCryptor to encrypt the dirId as a single chunk
-            var fileContentCryptor = _cryptor.FileContentCryptor();
-            ReadOnlyMemory<byte> dirIdMemory = new ReadOnlyMemory<byte>(dirIdBytes);
-            
-            // Encrypt as chunk 0 with last chunk flag set to true
-            byte[] encryptedChunk = fileContentCryptor.EncryptChunk(dirIdMemory, 0, header).ToArray();
-            
-            // Combine header (80 bytes) + encrypted chunk (48 bytes) = 128 bytes total
-            byte[] result = new byte[headerBytes.Length + encryptedChunk.Length];
-            Buffer.BlockCopy(headerBytes, 0, result, 0, headerBytes.Length);
-            Buffer.BlockCopy(encryptedChunk, 0, result, headerBytes.Length, encryptedChunk.Length);
-            
-            return result;
+            return UvfSmallFile.Encrypt(UvfNodeType.Directory, _cryptor, metadataImpl.GetDirIdBytes(), metadataImpl.SeedId);
         }
 
         // DIR PATH

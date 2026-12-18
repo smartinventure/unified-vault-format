@@ -34,7 +34,7 @@ namespace UvfLib.Tests.integration
             {
                 using VaultManager vm = cryptomator
                     ? await VaultManager.CreateCryptomatorVaultAsync(vaultDir, pw)
-                    : await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, pw, encryptFilenames: true, kdfParams: null);
+                    : await VaultManager.CreateUvfVaultAsync(vaultDir, pw);
                 IStorage fs = vm.EncryptingStorage;
 
                 await fs.CreateDirectoryAsync("/a");

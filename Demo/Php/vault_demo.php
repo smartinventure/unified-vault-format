@@ -31,6 +31,7 @@ if (!extension_loaded('ffi')) {
 const TITAN_VAULT_SUCCESS = 0;
 const TITAN_VAULT_FORMAT_CRYPTOMATOR = 0;
 const TITAN_VAULT_FORMAT_UVF = 1;
+const TITAN_VAULT_NAME_SHORTENING_RECOMMENDED = 0;
 const MAX_LIST = 256;
 
 // StorageLib.Abstractions.OpenFlags values (for open_stream_with_flags).
@@ -60,30 +61,32 @@ int titan_vault_change_cryptomator_password(const unsigned char* vault_path_byte
 
 int titan_vault_create_uvf_vault(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* admin_password_bytes, int admin_password_length,
-    int encrypt_filenames, int kdf_method, int kdf_iterations);
+    int name_shortening_threshold, int kdf_method, int kdf_iterations);
 void* titan_vault_load_uvf_vault(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* user_password_bytes, int user_password_length,
-    const unsigned char* user_id_bytes, int user_id_length);
+    const unsigned char* user_id_bytes, int user_id_length,
+    const unsigned char* seed_pins, int seed_pin_count);
 int titan_vault_change_uvf_admin_password(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* old_password_bytes, int old_password_length,
-    const unsigned char* new_password_bytes, int new_password_length);
+    const unsigned char* new_password_bytes, int new_password_length,    const unsigned char* seed_pins, int seed_pin_count, unsigned char** new_seed_digests, int* new_seed_digest_count);
 int titan_vault_change_uvf_user_password(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* admin_password_bytes, int admin_password_length,
     const unsigned char* user_id_bytes, int user_id_length,
-    const unsigned char* new_user_password_bytes, int new_user_password_length);
+    const unsigned char* new_user_password_bytes, int new_user_password_length,    const unsigned char* seed_pins, int seed_pin_count, unsigned char** new_seed_digests, int* new_seed_digest_count);
 
 int titan_vault_add_user(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* admin_password_bytes, int admin_password_length,
     const unsigned char* new_user_id_bytes, int new_user_id_length,
-    const unsigned char* new_user_password_bytes, int new_user_password_length);
+    const unsigned char* new_user_password_bytes, int new_user_password_length,    const unsigned char* seed_pins, int seed_pin_count, unsigned char** new_seed_digests, int* new_seed_digest_count);
 int titan_vault_remove_user(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* admin_password_bytes, int admin_password_length,
-    const unsigned char* user_id_to_remove_bytes, int user_id_to_remove_length);
+    const unsigned char* user_id_to_remove_bytes, int user_id_to_remove_length,    const unsigned char* seed_pins, int seed_pin_count, unsigned char** new_seed_digests, int* new_seed_digest_count);
 int titan_vault_get_vault_users(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* admin_password_bytes, int admin_password_length,
-    char** users_buffer, int* max_users);
+    const unsigned char* seed_pins, int seed_pin_count,
+    char** users_buffer, char** fingerprints_buffer, int* max_users);
 int titan_vault_rotate_keys(const unsigned char* vault_path_bytes, int vault_path_length,
-    const unsigned char* admin_password_bytes, int admin_password_length, int vault_format);
+    const unsigned char* admin_password_bytes, int admin_password_length,    const unsigned char* seed_pins, int seed_pin_count, unsigned char** new_seed_digests, int* new_seed_digest_count);
 
 int titan_vault_generate_user_keypair(const unsigned char* password_bytes, int password_length,
     unsigned char* public_key_buffer, int* public_key_buffer_size,
@@ -91,13 +94,12 @@ int titan_vault_generate_user_keypair(const unsigned char* password_bytes, int p
 int titan_vault_add_user_by_public_key(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* admin_password_bytes, int admin_password_length,
     const unsigned char* user_id_bytes, int user_id_length,
-    const unsigned char* public_key_bytes, int public_key_length);
+    const unsigned char* public_key_bytes, int public_key_length,    const unsigned char* seed_pins, int seed_pin_count, unsigned char** new_seed_digests, int* new_seed_digest_count);
 void* titan_vault_load_uvf_vault_with_key(const unsigned char* vault_path_bytes, int vault_path_length,
     const unsigned char* encrypted_private_key_bytes, int encrypted_private_key_length,
     const unsigned char* key_password_bytes, int key_password_length,
-    const unsigned char* user_id_bytes, int user_id_length);
-int titan_vault_rotate_keys_pubkey(const unsigned char* vault_path_bytes, int vault_path_length,
-    const unsigned char* admin_password_bytes, int admin_password_length);
+    const unsigned char* user_id_bytes, int user_id_length,
+    const unsigned char* seed_pins, int seed_pin_count);
 
 int titan_vault_read_file(void* vault_handle, const unsigned char* file_path_bytes, int file_path_length,
     unsigned char* buffer, int* buffer_size);
@@ -115,6 +117,7 @@ int titan_vault_append_all_text(void* vault_handle, const unsigned char* file_pa
 int titan_vault_create_directory(void* vault_handle, const unsigned char* directory_path_bytes, int directory_path_length);
 int titan_vault_directory_exists(void* vault_handle, const unsigned char* directory_path_bytes, int directory_path_length);
 int titan_vault_delete_directory(void* vault_handle, const unsigned char* directory_path_bytes, int directory_path_length);
+int titan_vault_delete_empty_directory(void* vault_handle, const unsigned char* directory_path_bytes, int directory_path_length);
 int titan_vault_list_directory(void* vault_handle, const unsigned char* directory_path_bytes, int directory_path_length,
     char** entries_buffer, int* max_entries);
 int titan_vault_get_file_info(void* vault_handle, const unsigned char* file_path_bytes, int file_path_length,
@@ -253,7 +256,8 @@ function openVault(\FFI $ffi, string $format, string $vaultDir, string $password
         $pwbuf = buf($ffi, $pw);
         $uidbuf = ($userId !== null && $userId !== '') ? buf($ffi, $userId) : null;
         $uidlen = ($userId !== null && $userId !== '') ? u8($userId) : 0;
-        return $ffi->titan_vault_load_uvf_vault($vbuf, u8($vaultDir), $pwbuf, u8($pw), $uidbuf, $uidlen);
+        // The two trailing arguments are the seed pins; this demo keeps none (see the Python or C++ demo).
+        return $ffi->titan_vault_load_uvf_vault($vbuf, u8($vaultDir), $pwbuf, u8($pw), $uidbuf, $uidlen, null, 0);
     }
     $pwbuf = buf($ffi, $password);
     return $ffi->titan_vault_load_cryptomator_vault($vbuf, u8($vaultDir), $pwbuf, u8($password));
@@ -286,6 +290,7 @@ function readFileFull(\FFI $ffi, $handle, string $vaultPath): string
 /** @return string[] */
 function listDir(\FFI $ffi, $handle, string $dirPath): array
 {
+    // MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
     $entries = $ffi->new('char*[' . MAX_LIST . ']');
     $maxn = $ffi->new('int');
     $maxn->cdata = MAX_LIST;
@@ -365,7 +370,7 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
     $pwbuf = buf($ffi, $password);
 
     if ($format === 'uvf') {
-        check($ffi, $ffi->titan_vault_create_uvf_vault($vdbuf, $vlen, $pwbuf, $plen, 1, 0, 0), 'create_uvf_vault');
+        check($ffi, $ffi->titan_vault_create_uvf_vault($vdbuf, $vlen, $pwbuf, $plen, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), 'create_uvf_vault');
     } else {
         check($ffi, $ffi->titan_vault_create_cryptomator_vault($vdbuf, $vlen, $pwbuf, $plen), 'create_cryptomator_vault');
     }
@@ -664,22 +669,14 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
 
     // 5/6. UVF-only: key rotation, then multi-user (all operate on the vault path).
     if ($format === 'uvf') {
-        // Key rotation must run while the vault is admin-only (the lib refuses to rotate a vault that
-        // has extra users, since it would need every user's password to re-wrap the keys).
-        $vb = buf($ffi, $vaultDir);
-        $pwb = buf($ffi, $password);
-        $rc = $ffi->titan_vault_rotate_keys($vb, $vlen, $pwb, $plen, TITAN_VAULT_FORMAT_UVF);
-        if ($rc === TITAN_VAULT_SUCCESS) {
-            echo "  Key rotation tests for UVF: PASSED\n";
-        } else {
-            $e = lastError($ffi);
-            if (stripos($e, 'not implemented') !== false) {
-                echo "  Key rotation tests for UVF: SKIPPED (not implemented)\n";
-            } else {
-                $st->failed++;
-                echo "  Key rotation tests for UVF: FAILED — $e\n";
-            }
-        }
+        // Every change of vault.uvf takes the stored seed pins and hands back the new digests to store.
+        // This demo keeps no pins (null in, null out).
+        $rotate = function () use ($ffi, $vaultDir, $vlen, $password, $plen) {
+            $vb = buf($ffi, $vaultDir);
+            $pwb = buf($ffi, $password);
+            check($ffi, $ffi->titan_vault_rotate_keys($vb, $vlen, $pwb, $plen, null, 0, null, null), 'rotate_keys');
+        };
+        section($st, 'Key rotation', $format, $rotate);
 
         // Public-key (asymmetric) membership: admin grants access to a public key, the user opens with
         // their private key, and the admin can rotate the key without the member's password. Runs before
@@ -710,7 +707,7 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
             $pwb = buf($ffi, $password);
             $bobBuf = buf($ffi, $bob);
             $pubKeyBuf = buf($ffi, $publicKey);
-            check($ffi, $ffi->titan_vault_add_user_by_public_key($vb, $vlen, $pwb, $plen, $bobBuf, u8($bob), $pubKeyBuf, $pubLen), 'add_user_by_public_key');
+            check($ffi, $ffi->titan_vault_add_user_by_public_key($vb, $vlen, $pwb, $plen, $bobBuf, u8($bob), $pubKeyBuf, $pubLen, null, 0, null, null), 'add_user_by_public_key');
 
             // 3. Open the vault as bob with his PRIVATE key and read the admin-written file.
             $readAsBob = function () use ($ffi, $vaultDir, $vlen, $encryptedPrivateKey, $privLen, $keyPw, $bob, $pp, $persist) {
@@ -718,7 +715,7 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
                 $privKeyBuf = buf($ffi, $encryptedPrivateKey);
                 $keyPwBuf = buf($ffi, $keyPw);
                 $bobBuf = buf($ffi, $bob);
-                $h = $ffi->titan_vault_load_uvf_vault_with_key($vb, $vlen, $privKeyBuf, $privLen, $keyPwBuf, u8($keyPw), $bobBuf, u8($bob));
+                $h = $ffi->titan_vault_load_uvf_vault_with_key($vb, $vlen, $privKeyBuf, $privLen, $keyPwBuf, u8($keyPw), $bobBuf, u8($bob), null, 0);
                 if ($h === null || \FFI::isNull($h)) {
                     throw new VaultException('load as bob failed: ' . lastError($ffi));
                 }
@@ -733,10 +730,8 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
             $readAsBob();
             echo "    opened as bob (public-key user) and read the admin file OK\n";
 
-            // 4. Rotate the key for public-key members — admin alone, no bob password — then bob still reads.
-            $vb = buf($ffi, $vaultDir);
-            $pwb = buf($ffi, $password);
-            check($ffi, $ffi->titan_vault_rotate_keys_pubkey($vb, $vlen, $pwb, $plen), 'rotate_keys_pubkey');
+            // 4. Rotate the key — admin alone, no bob password — then bob still reads.
+            $rotate();
             $readAsBob();
             echo "    rotated keys (no member password) and bob still reads OK\n";
         });
@@ -748,7 +743,7 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
             $pwb = buf($ffi, $password);
             $aliceBuf = buf($ffi, $alice);
             $alicePwBuf = buf($ffi, $alicePw);
-            check($ffi, $ffi->titan_vault_add_user($vb, $vlen, $pwb, $plen, $aliceBuf, u8($alice), $alicePwBuf, u8($alicePw)), 'add_user');
+            check($ffi, $ffi->titan_vault_add_user($vb, $vlen, $pwb, $plen, $aliceBuf, u8($alice), $alicePwBuf, u8($alicePw), null, 0, null, null), 'add_user');
 
             $users = getVaultUsers($ffi, $vaultDir, $vlen, $password, $plen);
             echo '    vault users: ' . jsonList($users) . "\n";
@@ -756,24 +751,18 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
                 throw new VaultException('added user not listed (got ' . jsonList($users) . ')');
             }
 
-            // Best-effort: open as the new user and read the admin-written file. This currently fails
-            // because LoadMultiUserUvfVaultAsync runs filename-encryption detection without the userId
-            // (VaultManager.cs) — a known library limitation, reported (not failed) here.
+            // Open as the new user and read the admin-written file.
+            $ah = openVault($ffi, 'uvf', $vaultDir, $password, $alice, $alicePw);
+            if ($ah === null || \FFI::isNull($ah)) {
+                throw new VaultException('load as alice failed: ' . lastError($ffi));
+            }
             try {
-                $ah = openVault($ffi, 'uvf', $vaultDir, $password, $alice, $alicePw);
-                if ($ah === null || \FFI::isNull($ah)) {
-                    throw new VaultException(lastError($ffi));
+                if (readFileFull($ffi, $ah, $pp) !== $persist) {
+                    throw new VaultException('alice read mismatch');
                 }
-                try {
-                    if (readFileFull($ffi, $ah, $pp) !== $persist) {
-                        throw new VaultException('alice read mismatch');
-                    }
-                    echo "    opened as second user and read the admin-written file OK\n";
-                } finally {
-                    $ffi->titan_vault_close_vault($ah);
-                }
-            } catch (\Throwable $e) {
-                echo "    ⚠ opening as a secondary user is not yet supported by the library: " . $e->getMessage() . "\n";
+                echo "    opened as second user and read the admin-written file OK\n";
+            } finally {
+                $ffi->titan_vault_close_vault($ah);
             }
 
             // Change a member's password (admin-driven), then remove the member and confirm they're gone.
@@ -782,11 +771,11 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
             $pwb = buf($ffi, $password);
             $aliceBuf = buf($ffi, $alice);
             $aliceNewPwBuf = buf($ffi, $aliceNewPw);
-            check($ffi, $ffi->titan_vault_change_uvf_user_password($vb, $vlen, $pwb, $plen, $aliceBuf, u8($alice), $aliceNewPwBuf, u8($aliceNewPw)), 'change_uvf_user_password');
+            check($ffi, $ffi->titan_vault_change_uvf_user_password($vb, $vlen, $pwb, $plen, $aliceBuf, u8($alice), $aliceNewPwBuf, u8($aliceNewPw), null, 0, null, null), 'change_uvf_user_password');
             $vb = buf($ffi, $vaultDir);
             $pwb = buf($ffi, $password);
             $aliceBuf = buf($ffi, $alice);
-            check($ffi, $ffi->titan_vault_remove_user($vb, $vlen, $pwb, $plen, $aliceBuf, u8($alice)), 'remove_user');
+            check($ffi, $ffi->titan_vault_remove_user($vb, $vlen, $pwb, $plen, $aliceBuf, u8($alice), null, 0, null, null), 'remove_user');
             $users2 = getVaultUsers($ffi, $vaultDir, $vlen, $password, $plen);
             if (in_array($alice, $users2, true)) {
                 throw new VaultException('removed user still listed (got ' . jsonList($users2) . ')');
@@ -823,7 +812,7 @@ function runDemo(\FFI $ffi, string $format, string $vaultDir, string $password, 
         $pwb = buf($ffi, $password);
         $newPwBuf = buf($ffi, $newPw);
         if ($format === 'uvf') {
-            check($ffi, $ffi->titan_vault_change_uvf_admin_password($vb, $vlen, $pwb, $plen, $newPwBuf, u8($newPw)), 'change_uvf_admin_password');
+            check($ffi, $ffi->titan_vault_change_uvf_admin_password($vb, $vlen, $pwb, $plen, $newPwBuf, u8($newPw), null, 0, null, null), 'change_uvf_admin_password');
         } else {
             check($ffi, $ffi->titan_vault_change_cryptomator_password($vb, $vlen, $pwb, $plen, $newPwBuf, u8($newPw)), 'change_cryptomator_password');
         }
@@ -856,7 +845,7 @@ function getVaultUsers(\FFI $ffi, string $vaultDir, int $vlen, string $password,
     $maxn->cdata = MAX_LIST;
     $vb = buf($ffi, $vaultDir);
     $pwb = buf($ffi, $password);
-    $n = $ffi->titan_vault_get_vault_users($vb, $vlen, $pwb, $plen, $users, \FFI::addr($maxn));
+    $n = $ffi->titan_vault_get_vault_users($vb, $vlen, $pwb, $plen, null, 0, $users, null, \FFI::addr($maxn));
     if ($n < 0) {
         throw new VaultException("get_vault_users rc=$n: " . lastError($ffi));
     }
@@ -1012,7 +1001,7 @@ function benchOne(\FFI $ffi, string $format, int $sizeBytes, int $CHUNK): void
         $vb = buf($ffi, $vaultDir);
         $pwb = buf($ffi, $password);
         if ($format === 'uvf') {
-            check($ffi, $ffi->titan_vault_create_uvf_vault($vb, $vlen, $pwb, $plen, 1, 0, 0), 'create_uvf_vault');
+            check($ffi, $ffi->titan_vault_create_uvf_vault($vb, $vlen, $pwb, $plen, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), 'create_uvf_vault');
         } else {
             check($ffi, $ffi->titan_vault_create_cryptomator_vault($vb, $vlen, $pwb, $plen), 'create_cryptomator_vault');
         }

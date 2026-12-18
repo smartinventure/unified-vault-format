@@ -7,8 +7,8 @@ using System.Security.Cryptography;
 using System.Text;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
-using System.Diagnostics;
-using Jose;
+using UvfLib.Core.Uvf;
+using CryptographicOperations = System.Security.Cryptography.CryptographicOperations;
 
 namespace UvfLib.Core.V3
 {
@@ -20,6 +20,9 @@ namespace UvfLib.Core.V3
         private static readonly byte[] SIV_KDF_CONTEXT = Encoding.ASCII.GetBytes("siv");
         private static readonly byte[] HMAC_KDF_CONTEXT = Encoding.ASCII.GetBytes("hmac");
         private static readonly byte[] DIR_HASH_KDF_CONTEXT = Encoding.ASCII.GetBytes("dirHash");
+
+        // The synthetic IV that AES-SIV puts in front of the ciphertext.
+        private const int SIV_SIZE = 16;
 
         private readonly RevolvingMasterkey _masterkey;
         private readonly RandomNumberGenerator _random;
@@ -55,36 +58,6 @@ namespace UvfLib.Core.V3
         }
 
         /// <summary>
-        /// Encrypts a directory ID.
-        /// </summary>
-        /// <param name="cleartextDirectoryId">The cleartext directory ID</param>
-        /// <returns>The encrypted directory ID</returns>
-        public string EncryptDirectoryId(string cleartextDirectoryId)
-        {
-            if (string.IsNullOrEmpty(cleartextDirectoryId))
-            {
-                throw new ArgumentException("Directory ID must not be empty", nameof(cleartextDirectoryId));
-            }
-
-            return EncryptFilename(cleartextDirectoryId);
-        }
-
-        /// <summary>
-        /// Decrypts a directory ID.
-        /// </summary>
-        /// <param name="ciphertextDirectoryId">The encrypted directory ID</param>
-        /// <returns>The cleartext directory ID</returns>
-        public string DecryptDirectoryId(string ciphertextDirectoryId)
-        {
-            if (string.IsNullOrEmpty(ciphertextDirectoryId))
-            {
-                throw new ArgumentException("Directory ID must not be empty", nameof(ciphertextDirectoryId));
-            }
-
-            return DecryptFilename(ciphertextDirectoryId);
-        }
-
-        /// <summary>
         /// Hashes a directory ID for use in path construction.
         /// </summary>
         /// <param name="dirId">The directory ID to hash</param>
@@ -113,163 +86,103 @@ namespace UvfLib.Core.V3
         }
 
         /// <summary>
-        /// Encrypts a file name.
+        /// Encrypts a name for a specific directory. All Unicode normalization forms of a name give the same result.
         /// </summary>
-        /// <param name="cleartextName">The cleartext file name</param>
-        /// <returns>The encrypted file name</returns>
-        public string EncryptFilename(string cleartextName)
-        {
-            if (cleartextName == null)
-            {
-                throw new ArgumentNullException(nameof(cleartextName));
-            }
-            if (cleartextName == string.Empty)
-            {
-                throw new ArgumentException("File name must not be empty", nameof(cleartextName));
-            }
-
-            byte[] cleartextBytes = Encoding.UTF8.GetBytes(cleartextName);
-            byte[] associatedData = Array.Empty<byte>();
-
-            // For AES-SIV encryption
-            byte[] encryptedBytes = AesSivHelper.Encrypt(_sivKey.GetEncoded(), cleartextBytes, associatedData);
-
-            // Use the existing Base64Url.Encode method
-            return Jose.Base64Url.Encode(encryptedBytes);
-        }
-
-        /// <summary>
-        /// Encrypts a file name for a specific directory.
-        /// </summary>
-        /// <param name="cleartextName">The cleartext file name</param>
-        /// <param name="dirId">The directory ID</param>
-        /// <returns>The encrypted file name</returns>
+        /// <param name="cleartextName">The cleartext name</param>
+        /// <param name="dirId">The ID of the directory the name is in</param>
+        /// <returns>The encrypted name with the .uvf extension</returns>
+        /// <exception cref="InvalidNameException">If the name is not allowed, see <see cref="UvfName.EnsureValid"/></exception>
         public string EncryptFilename(string cleartextName, byte[] dirId)
         {
-            if (string.IsNullOrEmpty(cleartextName))
+            ArgumentNullException.ThrowIfNull(cleartextName);
+            EnsureDirectoryId(dirId);
+
+            byte[] cleartext = UvfName.ToCleartextBytes(cleartextName);
+            byte[] sivKey = _sivKey.GetEncoded();
+            try
             {
-                throw new ArgumentException("File name must not be empty", nameof(cleartextName));
+                byte[] ciphertext = AesSivHelper.Encrypt(sivKey, cleartext, dirId);
+                return Jose.Base64Url.Encode(ciphertext) + Constants.UVF_FILE_EXT;
             }
-            if (dirId == null)
+            finally
             {
-                throw new ArgumentNullException(nameof(dirId));
+                CryptographicOperations.ZeroMemory(sivKey);
             }
-
-            byte[] cleartextBytes = Encoding.UTF8.GetBytes(cleartextName);
-
-            // Use dirId as associated authenticated data
-            byte[] encryptedBytes = AesSivHelper.Encrypt(_sivKey.GetEncoded(), cleartextBytes, dirId);
-
-            // Use the existing Base64Url.Encode method and append .uvf extension
-            string base64UrlEncoded = Jose.Base64Url.Encode(encryptedBytes);
-            string finalCiphertext = base64UrlEncoded + Constants.UVF_FILE_EXT;
-            return finalCiphertext;
         }
 
         /// <summary>
-        /// Decrypts a file name from a specific directory.
+        /// Decrypts a name from a specific directory.
         /// </summary>
-        /// <param name="ciphertextName">The encrypted file name</param>
-        /// <param name="dirId">The directory ID</param>
-        /// <returns>The cleartext file name</returns>
+        /// <param name="ciphertextName">The encrypted name with the .uvf extension</param>
+        /// <param name="dirId">The ID of the directory the name is in</param>
+        /// <returns>The cleartext name, in Normalization Form C</returns>
+        /// <exception cref="ArgumentException">If the name does not end in exactly .uvf</exception>
+        /// <exception cref="InvalidCiphertextException">If the name is not canonical base64url or too short</exception>
+        /// <exception cref="AuthenticationFailedException">If the name was not encrypted for this directory</exception>
+        /// <exception cref="InvalidNameException">If the decrypted name is not allowed, see <see cref="UvfName.EnsureValid"/></exception>
         public string DecryptFilename(string ciphertextName, byte[] dirId)
         {
-            if (string.IsNullOrEmpty(ciphertextName))
-            {
-                throw new ArgumentException("File name must not be empty", nameof(ciphertextName));
-            }
-            if (dirId == null)
-            {
-                throw new ArgumentNullException(nameof(dirId));
-            }
-
-            // Remove the .uvf extension
-            if (!ciphertextName.EndsWith(Constants.UVF_FILE_EXT))
+            ArgumentNullException.ThrowIfNull(ciphertextName);
+            EnsureDirectoryId(dirId);
+            if (!ciphertextName.EndsWith(Constants.UVF_FILE_EXT, StringComparison.Ordinal))
             {
                 throw new ArgumentException($"Not a {Constants.UVF_FILE_EXT} file: {ciphertextName}", nameof(ciphertextName));
             }
 
-            string ciphertextWithoutExt = ciphertextName.Substring(0, ciphertextName.Length - Constants.UVF_FILE_EXT.Length);
-
+            byte[] ciphertext = DecodeName(ciphertextName[..^Constants.UVF_FILE_EXT.Length]);
+            byte[] sivKey = _sivKey.GetEncoded();
             try
             {
-                // Use the existing Base64Url.Decode method
-                byte[] encryptedBytes = Jose.Base64Url.Decode(ciphertextWithoutExt);
-
-                // Decrypt using AES-SIV with dirId as associated data
-                byte[] decryptedBytes = AesSivHelper.Decrypt(_sivKey.GetEncoded(), encryptedBytes, dirId);
-                string plaintext = Encoding.UTF8.GetString(decryptedBytes);
-                return plaintext;
-            }
-            catch (FormatException ex)
-            {
-                throw new InvalidCiphertextException("Invalid Base64 encoding", ex);
+                return UvfName.FromCleartextBytes(AesSivHelper.Decrypt(sivKey, ciphertext, dirId));
             }
             catch (CryptographicException ex)
             {
                 throw new AuthenticationFailedException("Failed to authenticate file name", ex);
             }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(sivKey);
+            }
         }
 
-        /// <summary>
-        /// Decrypts a file name.
-        /// </summary>
-        /// <param name="ciphertextName">The encrypted file name</param>
-        /// <returns>The cleartext file name</returns>
-        public string DecryptFilename(string ciphertextName)
-        {
-            if (ciphertextName == null)
-            {
-                throw new ArgumentNullException(nameof(ciphertextName));
-            }
-            if (ciphertextName == string.Empty)
-            {
-                throw new AuthenticationFailedException("Ciphertext must not be empty", new ArgumentException("Input string was empty", nameof(ciphertextName)));
-            }
+        // The interface is shared with Cryptomator. A UVF name is always bound to its directory.
 
+        string FileNameCryptor.EncryptFilename(string cleartextName) => throw DirectoryIdRequired(nameof(EncryptFilename));
+
+        string FileNameCryptor.EncryptFilename(string cleartextName, string prefix) => throw DirectoryIdRequired(nameof(EncryptFilename));
+
+        string FileNameCryptor.DecryptFilename(string ciphertextName) => throw DirectoryIdRequired(nameof(DecryptFilename));
+
+        private static NotSupportedException DirectoryIdRequired(string method) =>
+            new($"UVF names are bound to their directory. Use {nameof(FileNameCryptorImpl)}.{method}(string, byte[] dirId).");
+
+        private static void EnsureDirectoryId(byte[] dirId)
+        {
+            ArgumentNullException.ThrowIfNull(dirId);
+            if (dirId.Length == 0)
+            {
+                throw new ArgumentException("Directory ID must not be empty", nameof(dirId));
+            }
+        }
+
+        private static byte[] DecodeName(string encodedName)
+        {
+            byte[] ciphertext;
             try
             {
-                // Use the existing Base64Url.Decode method
-                byte[] encryptedBytes = Jose.Base64Url.Decode(ciphertextName);
-
-                // Decrypt using AES-SIV with no associated data
-                byte[] decryptedBytes = AesSivHelper.Decrypt(_sivKey.GetEncoded(), encryptedBytes, Array.Empty<byte>());
-                return Encoding.UTF8.GetString(decryptedBytes);
+                ciphertext = UvfName.DecodeCanonicalBase64Url(encodedName);
             }
             catch (FormatException ex)
             {
-                throw new AuthenticationFailedException("Invalid Base64 encoding", ex);
-            }
-            catch (ArgumentException ex) when (ex.ParamName == "ciphertext" || ex.Message.Contains("ciphertext", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new AuthenticationFailedException("Invalid ciphertext format", ex);
-            }
-            catch (CryptographicException ex)
-            {
-                throw new AuthenticationFailedException("Failed to authenticate file name", ex);
-            }
-        }
-
-        /// <summary>
-        /// Encrypts a file name with a specific prefix.
-        /// </summary>
-        /// <param name="cleartextName">The cleartext file name</param>
-        /// <param name="prefix">Custom prefix for the resulting encrypted file name</param>
-        /// <returns>The encrypted file name</returns>
-        public string EncryptFilename(string cleartextName, string prefix)
-        {
-            if (string.IsNullOrEmpty(cleartextName))
-            {
-                throw new ArgumentException("File name must not be empty", nameof(cleartextName));
-            }
-            if (prefix == null)
-            {
-                throw new ArgumentNullException(nameof(prefix));
+                throw new InvalidCiphertextException("The encrypted name is not canonical base64url", ex);
             }
 
-            // For UVF format, we don't use prefix in the same way as in older versions
-            // Just concatenate it with the base encryption
-            return prefix + EncryptFilename(cleartextName);
+            if (ciphertext.Length < SIV_SIZE)
+            {
+                throw new InvalidCiphertextException($"An encrypted name has at least {SIV_SIZE} bytes");
+            }
+
+            return ciphertext;
         }
     }
 

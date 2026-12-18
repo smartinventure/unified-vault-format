@@ -36,6 +36,7 @@ import Darwin
 let TITAN_VAULT_SUCCESS: Int32 = 0
 let TITAN_VAULT_FORMAT_CRYPTOMATOR: Int32 = 0
 let TITAN_VAULT_FORMAT_UVF: Int32 = 1
+let TITAN_VAULT_NAME_SHORTENING_RECOMMENDED: Int32 = 0
 let TITAN_VAULT_SEEK_BEGIN: Int32 = 0
 let MAX_LIST = 256
 
@@ -61,19 +62,20 @@ typealias FnLoadCryptomator = @convention(c) (UnsafePointer<UInt8>?, Int32, Unsa
 typealias FnChangeCryptomatorPassword = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
 
 typealias FnCreateUvf = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, Int32, Int32, Int32) -> Int32
-typealias FnLoadUvf = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> OpaquePointer?
-typealias FnChangeUvfAdminPassword = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
-typealias FnChangeUvfUserPassword = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
+// The two trailing parameters are the seed pins (32 bytes each); this demo passes none.
+typealias FnLoadUvf = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> OpaquePointer?
+// Every change of vault.uvf ends in: seed pins in, new seed digests out. This demo keeps none (nil in, nil out).
+typealias FnChangeUvfAdminPassword = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int32>?) -> Int32
+typealias FnChangeUvfUserPassword = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int32>?) -> Int32
 
-typealias FnAddUser = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
-typealias FnRemoveUser = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
-typealias FnGetVaultUsers = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<Int32>?) -> Int32
-typealias FnRotateKeys = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, Int32) -> Int32
+typealias FnAddUser = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int32>?) -> Int32
+typealias FnRemoveUser = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int32>?) -> Int32
+typealias FnGetVaultUsers = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<Int32>?) -> Int32
+typealias FnRotateKeys = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int32>?) -> Int32
 
 typealias FnGenerateUserKeypair = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<Int32>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<Int32>?) -> Int32
-typealias FnAddUserByPublicKey = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
-typealias FnLoadUvfWithKey = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> OpaquePointer?
-typealias FnRotateKeysPubKey = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
+typealias FnAddUserByPublicKey = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int32>?) -> Int32
+typealias FnLoadUvfWithKey = @convention(c) (UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> OpaquePointer?
 
 typealias FnWriteFile = @convention(c) (OpaquePointer?, UnsafePointer<UInt8>?, Int32, UnsafePointer<UInt8>?, Int32) -> Int32
 typealias FnReadFile = @convention(c) (OpaquePointer?, UnsafePointer<UInt8>?, Int32, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<Int32>?) -> Int32
@@ -132,7 +134,6 @@ final class Api {
     let generateUserKeypair: FnGenerateUserKeypair
     let addUserByPublicKey: FnAddUserByPublicKey
     let loadUvfWithKey: FnLoadUvfWithKey
-    let rotateKeysPubKey: FnRotateKeysPubKey
 
     let writeFile: FnWriteFile
     let readFile: FnReadFile
@@ -208,7 +209,6 @@ final class Api {
         generateUserKeypair = sym("titan_vault_generate_user_keypair", FnGenerateUserKeypair.self)
         addUserByPublicKey = sym("titan_vault_add_user_by_public_key", FnAddUserByPublicKey.self)
         loadUvfWithKey = sym("titan_vault_load_uvf_vault_with_key", FnLoadUvfWithKey.self)
-        rotateKeysPubKey = sym("titan_vault_rotate_keys_pubkey", FnRotateKeysPubKey.self)
 
         writeFile = sym("titan_vault_write_file", FnWriteFile.self)
         readFile = sym("titan_vault_read_file", FnReadFile.self)
@@ -301,6 +301,7 @@ func jsonList(_ v: [String]) -> String {
 func upper(_ s: String) -> String { s.uppercased() }
 
 // List a vault directory into Swift strings (entries freed).
+// MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
 func listDir(_ api: Api, _ handle: OpaquePointer?, _ path: String) throws -> [String] {
     var entries = [UnsafeMutablePointer<CChar>?](repeating: nil, count: MAX_LIST)
     var maxn = Int32(MAX_LIST)
@@ -341,10 +342,10 @@ func openVault(_ api: Api, _ format: String, _ vaultDir: String, _ password: Str
         return withUtf8(vaultDir) { vb, vl in
             withUtf8(pw) { pwb, pwl in
                 if userId.isEmpty {
-                    return api.loadUvf(vb, vl, pwb, pwl, nil, 0)
+                    return api.loadUvf(vb, vl, pwb, pwl, nil, 0, nil, 0)
                 }
                 return withUtf8(userId) { ub, ul in
-                    api.loadUvf(vb, vl, pwb, pwl, ub, ul)
+                    api.loadUvf(vb, vl, pwb, pwl, ub, ul, nil, 0)
                 }
             }
         }
@@ -399,7 +400,7 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
 
     if format == "uvf" {
         try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pb, pl in
-            api.createUvf(vb, vl, pb, pl, 1, 0, 0) } }, "create_uvf_vault")
+            api.createUvf(vb, vl, pb, pl, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0) } }, "create_uvf_vault")
     } else {
         try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pb, pl in
             api.createCryptomator(vb, vl, pb, pl) } }, "create_cryptomator_vault")
@@ -602,19 +603,12 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
 
     // 5/6. UVF-only: key rotation, public-key multi-user, password multi-user.
     if format == "uvf" {
-        let rc = withUtf8(vaultDir) { vb, vl in withUtf8(password) { pb, pl in
-            api.rotateKeys(vb, vl, pb, pl, TITAN_VAULT_FORMAT_UVF) } }
-        if rc == TITAN_VAULT_SUCCESS {
-            print("  Key rotation tests for UVF: PASSED")
-        } else {
-            let e = lastError(api)
-            if e.range(of: "not implemented", options: .caseInsensitive) != nil {
-                print("  Key rotation tests for UVF: SKIPPED (not implemented)")
-            } else {
-                st.failed += 1
-                print("  Key rotation tests for UVF: FAILED — \(e)")
-            }
+        // Key rotation adds a seed for everything created from then on.
+        func rotate() throws {
+            try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pb, pl in
+                api.rotateKeys(vb, vl, pb, pl, nil, 0, nil, nil) } }, "rotate_keys")
         }
+        section(st, "Key rotation", format) { try rotate() }
 
         section(st, "Public-key multi-user", format) {
             let bob = "bob", keyPw = "bob-key-pass-123"
@@ -635,7 +629,7 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
             try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
                 withUtf8(bob) { ub, ul in
                     pub.withUnsafeBufferPointer { pubB in
-                        api.addUserByPublicKey(vb, vl, pwb, pwl, ub, ul, pubB.baseAddress, Int32(pubB.count))
+                        api.addUserByPublicKey(vb, vl, pwb, pwl, ub, ul, pubB.baseAddress, Int32(pubB.count), nil, 0, nil, nil)
                     }
                 } } }, "add_user_by_public_key")
 
@@ -643,7 +637,7 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
                 guard let h = (withUtf8(vaultDir) { vb, vl in withUtf8(keyPw) { kb, kl in
                     withUtf8(bob) { ub, ul in
                         priv.withUnsafeBufferPointer { privB in
-                            api.loadUvfWithKey(vb, vl, privB.baseAddress, Int32(privB.count), kb, kl, ub, ul)
+                            api.loadUvfWithKey(vb, vl, privB.baseAddress, Int32(privB.count), kb, kl, ub, ul, nil, 0)
                         }
                     } } }) else {
                     throw DemoError("load as bob failed: \(lastError(api))")
@@ -654,8 +648,7 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
             try readAsBob()
             print("    opened as bob (public-key user) and read the admin file OK")
 
-            try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
-                api.rotateKeysPubKey(vb, vl, pwb, pwl) } }, "rotate_keys_pubkey")
+            try rotate()
             try readAsBob()
             print("    rotated keys (no member password) and bob still reads OK")
         }
@@ -664,43 +657,41 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
             let alice = "alice", alicePw = "alice-passphrase-123"
             try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
                 withUtf8(alice) { ab, al in withUtf8(alicePw) { apb, apl in
-                    api.addUser(vb, vl, pwb, pwl, ab, al, apb, apl) } } } }, "add_user")
+                    api.addUser(vb, vl, pwb, pwl, ab, al, apb, apl, nil, 0, nil, nil) } } } }, "add_user")
 
             var ub = [UnsafeMutablePointer<CChar>?](repeating: nil, count: MAX_LIST)
             var um = Int32(MAX_LIST)
             let n = withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
                 ub.withUnsafeMutableBufferPointer { eb in
-                    api.getVaultUsers(vb, vl, pwb, pwl, eb.baseAddress, &um) } } }
+                    api.getVaultUsers(vb, vl, pwb, pwl, nil, 0, eb.baseAddress, nil, &um) } } }
             if n < 0 { throw DemoError("get_vault_users rc=\(n): \(lastError(api))") }
             let users = ub.withUnsafeMutableBufferPointer { readStringArray(api, $0.baseAddress!, Int(n)) }
             print("    vault users: \(jsonList(users))")
             if !users.contains(alice) { throw DemoError("added user not listed (got \(jsonList(users)))") }
 
-            // Best-effort: open as the new user (a known library limitation — reported, not failed).
+            // Open as the new user and read the admin-written file.
             do {
                 guard let ah = openVault(api, "uvf", vaultDir, password, userId: alice, userPassword: alicePw) else {
-                    throw DemoError(lastError(api))
+                    throw DemoError("load as alice failed: \(lastError(api))")
                 }
                 defer { _ = api.closeVault(ah) }
                 if try readFileFull(api, ah, pp) != persist { throw DemoError("alice read mismatch") }
                 print("    opened as second user and read the admin-written file OK")
-            } catch {
-                print("    ⚠ opening as a secondary user is not yet supported by the library: \(error)")
             }
 
             // Change a member's password (admin-driven), then remove the member.
             let aliceNewPw = "alice-passphrase-456"
             try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
                 withUtf8(alice) { ab, al in withUtf8(aliceNewPw) { npb, npl in
-                    api.changeUvfUserPassword(vb, vl, pwb, pwl, ab, al, npb, npl) } } } }, "change_uvf_user_password")
+                    api.changeUvfUserPassword(vb, vl, pwb, pwl, ab, al, npb, npl, nil, 0, nil, nil) } } } }, "change_uvf_user_password")
             try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
-                withUtf8(alice) { ab, al in api.removeUser(vb, vl, pwb, pwl, ab, al) } } }, "remove_user")
+                withUtf8(alice) { ab, al in api.removeUser(vb, vl, pwb, pwl, ab, al, nil, 0, nil, nil) } } }, "remove_user")
 
             var ub2 = [UnsafeMutablePointer<CChar>?](repeating: nil, count: MAX_LIST)
             var um2 = Int32(MAX_LIST)
             let n2 = withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
                 ub2.withUnsafeMutableBufferPointer { eb in
-                    api.getVaultUsers(vb, vl, pwb, pwl, eb.baseAddress, &um2) } } }
+                    api.getVaultUsers(vb, vl, pwb, pwl, nil, 0, eb.baseAddress, nil, &um2) } } }
             let users2 = ub2.withUnsafeMutableBufferPointer { readStringArray(api, $0.baseAddress!, Int(max(n2, 0))) }
             if users2.contains(alice) { throw DemoError("removed user still listed (got \(jsonList(users2)))") }
             print("    changed alice's password, then removed alice; users now: \(jsonList(users2))")
@@ -723,7 +714,7 @@ func runDemo(_ api: Api, _ format: String, _ vaultDir: String, _ password: Strin
         let newPw = password + "-rotated"
         if format == "uvf" {
             try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
-                withUtf8(newPw) { nb, nl in api.changeUvfAdminPassword(vb, vl, pwb, pwl, nb, nl) } } }, "change_uvf_admin_password")
+                withUtf8(newPw) { nb, nl in api.changeUvfAdminPassword(vb, vl, pwb, pwl, nb, nl, nil, 0, nil, nil) } } }, "change_uvf_admin_password")
         } else {
             try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pwb, pwl in
                 withUtf8(newPw) { nb, nl in api.changeCryptomatorPassword(vb, vl, pwb, pwl, nb, nl) } } }, "change_cryptomator_password")
@@ -860,7 +851,7 @@ func benchOne(_ api: Api, _ format: String, _ sizeBytes: Int64, _ CHUNK: Int) th
 
     if format == "uvf" {
         try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pb, pl in
-            api.createUvf(vb, vl, pb, pl, 1, 0, 0) } }, "create_uvf_vault")
+            api.createUvf(vb, vl, pb, pl, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0) } }, "create_uvf_vault")
     } else {
         try check(api, withUtf8(vaultDir) { vb, vl in withUtf8(password) { pb, pl in
             api.createCryptomator(vb, vl, pb, pl) } }, "create_cryptomator_vault")

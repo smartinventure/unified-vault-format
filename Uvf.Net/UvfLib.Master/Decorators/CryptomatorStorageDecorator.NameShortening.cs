@@ -14,68 +14,39 @@ namespace UvfLib.Master.Decorators
     {
         #region Name Shortening Support
 
+        private const int MaxInflatedNameSize = CryptomatorFolderFiles.MaxInflatedNameSize;
+
         /// <summary>
-        /// Reads the original encrypted filename from a shortened directory's name.c9s file.
+        /// Reads the original encrypted filename from a shortened directory's name.c9s file: all of it, at most
+        /// <see cref="MaxInflatedNameSize"/> bytes, as plain UTF-8 text.
         /// </summary>
         /// <param name="contentDirectoryPath">The content directory path where the shortened directory is located</param>
         /// <param name="shortenedDirectoryName">The shortened directory name (e.g., "ABC123.c9s")</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <returns>The original long encrypted filename</returns>
+        /// <exception cref="FileNotFoundException">There is no name.c9s.</exception>
+        /// <exception cref="InvalidDataException">The name.c9s is empty, holds only white space, or is too large.</exception>
         private async Task<string> ReadOriginalFilenameFromShortenedDirectoryAsync(
-            string contentDirectoryPath, 
-            string shortenedDirectoryName, 
+            string contentDirectoryPath,
+            string shortenedDirectoryName,
             CancellationToken cancellationToken)
         {
-            string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedDirectoryName);
-            string nameFilePath = Path.Combine(shortenedDirectoryPath, "name.c9s");
-
-            if (!await _underlyingStorage.FileExistsAsync(nameFilePath, cancellationToken))
+            string nameFilePath = StoragePaths.Combine(contentDirectoryPath, shortenedDirectoryName, CryptomatorFolderFiles.InflatedName);
+            FileObject info = await _underlyingStorage.TryGetFileInfoAsync(nameFilePath, cancellationToken).ConfigureAwait(false)
+                ?? throw new FileNotFoundException($"Name file not found in shortened directory: {nameFilePath}");
+            if (info.IsDirectory || info.Size <= 0 || info.Size > MaxInflatedNameSize)
             {
-                throw new FileNotFoundException($"Name file not found in shortened directory: {nameFilePath}");
+                throw new InvalidDataException($"Name file is empty or larger than {MaxInflatedNameSize} bytes: {nameFilePath}");
             }
 
-            // Read the original filename from the name.c9s file as PLAINTEXT
-            // According to Cryptomator spec, name.c9s contains the original encrypted filename as plaintext
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(nameFilePath, OpenFlags.ReadOnly, cancellationToken);
-            try
+            byte[] content = await StorageFileContent.ReadAtMostAsync(_underlyingStorage, nameFilePath, (int)info.Size, cancellationToken).ConfigureAwait(false);
+            string originalFilename = Encoding.UTF8.GetString(content).Trim();
+            if (originalFilename.Length == 0)
             {
-                var fileInfo = await _underlyingStorage.GetFileInfoAsync(nameFilePath, cancellationToken);
-                long fileSize = fileInfo.Size;
-
-                if (fileSize <= 0)
-                {
-                    throw new InvalidDataException($"Name file is empty: {nameFilePath}");
-                }
-
-                // Read file content as plaintext (no decryption needed)
-                IntPtr dataPtr = System.Runtime.InteropServices.Marshal.AllocHGlobal((int)fileSize);
-                try
-                {
-                    await _underlyingStorage.ReadAsync(nameFilePath, fileHandle, 0, fileSize, dataPtr, cancellationToken);
-                    
-                    // Copy to managed array
-                    byte[] fileBytes = new byte[fileSize];
-                    System.Runtime.InteropServices.Marshal.Copy(dataPtr, fileBytes, 0, (int)fileSize);
-                    
-                    // Convert to string and trim
-                    string originalFilename = Encoding.UTF8.GetString(fileBytes).Trim();
-                    
-                    if (string.IsNullOrEmpty(originalFilename))
-                    {
-                        throw new InvalidDataException($"Name file contains empty filename: {nameFilePath}");
-                    }
-
-                    return originalFilename;
-                }
-                finally
-                {
-                    System.Runtime.InteropServices.Marshal.FreeHGlobal(dataPtr);
-                }
+                throw new InvalidDataException($"Name file contains empty filename: {nameFilePath}");
             }
-            finally
-            {
-                await _underlyingStorage.CloseAsync(nameFilePath, fileHandle, cancellationToken);
-            }
+
+            return originalFilename;
         }
 
         /// <summary>
@@ -97,7 +68,7 @@ namespace UvfLib.Master.Decorators
             // that doesn't allow for simple reverse validation
 
             // The originalEncryptedFilename should include the .c9r extension
-            if (!originalEncryptedFilename.EndsWith(".c9r"))
+            if (!originalEncryptedFilename.EndsWith(CryptomatorFolderFiles.EncryptedSuffix, StringComparison.Ordinal))
             {
                 throw new InvalidDataException(
                     $"Original encrypted filename should end with .c9r extension: '{originalEncryptedFilename}'");
@@ -120,28 +91,28 @@ namespace UvfLib.Master.Decorators
             string originalEncryptedFilename,
             CancellationToken cancellationToken)
         {
-            string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedDirectoryName);
+            string shortenedDirectoryPath = StoragePaths.Combine(contentDirectoryPath, shortenedDirectoryName);
             
             // Ensure the shortened directory exists
-            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken))
+            if (!await _underlyingStorage.DirectoryExistsAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false))
             {
-                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken);
+                await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false);
             }
 
             string nameFilePath = NameShorteningHelper.GetInflatedNameFilePath(shortenedDirectoryName);
-            string fullNameFilePath = Path.Combine(contentDirectoryPath, nameFilePath);
+            string fullNameFilePath = StoragePaths.Combine(contentDirectoryPath, nameFilePath);
 
             // Write the original filename to the name.c9s file
             byte[] filenameBytes = Encoding.UTF8.GetBytes(originalEncryptedFilename);
             
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
+            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
             try
             {
                 IntPtr dataPtr = System.Runtime.InteropServices.Marshal.AllocHGlobal(filenameBytes.Length);
                 try
                 {
                     System.Runtime.InteropServices.Marshal.Copy(filenameBytes, 0, dataPtr, filenameBytes.Length);
-                    await _underlyingStorage.WriteAsync(nameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken);
+                    await _underlyingStorage.WriteAsync(nameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -150,7 +121,7 @@ namespace UvfLib.Master.Decorators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 

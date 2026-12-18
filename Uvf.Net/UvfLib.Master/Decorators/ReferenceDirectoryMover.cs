@@ -1,4 +1,5 @@
 using StorageLib.Abstractions;
+using UvfLib.Master.Common;
 
 namespace UvfLib.Master.Decorators
 {
@@ -28,14 +29,16 @@ namespace UvfLib.Master.Decorators
             var entries = await storage.ReadDirAsync(sourceReference, readOnly: true, cancellationToken).ConfigureAwait(false);
             foreach (var entry in entries.Where(e => !e.IsDirectory))
             {
-                string sourceEntry = Path.Combine(sourceReference, entry.Filename);
-                if (entriesToDiscard.Contains(entry.Filename))
+                // MemoryStorage lists a file that it created by its whole path.
+                string name = Path.GetFileName(entry.Filename);
+                string sourceEntry = StoragePaths.Combine(sourceReference, name);
+                if (entriesToDiscard.Contains(name))
                 {
                     await storage.DeleteAsync(sourceEntry, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
-                string destinationEntry = Path.Combine(destinationReference, entry.Filename);
+                string destinationEntry = StoragePaths.Combine(destinationReference, name);
                 await storage.MoveAsync(sourceEntry, destinationEntry, overwrite: false, cancellationToken).ConfigureAwait(false);
             }
 

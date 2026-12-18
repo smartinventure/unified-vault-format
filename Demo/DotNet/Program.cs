@@ -15,6 +15,7 @@
 
 using System.Security.Cryptography;
 using System.Text;
+using UvfLib.Core.Jwe;
 using UvfLib.Master;
 
 namespace UvfLib.Demo.DotNet;
@@ -29,6 +30,13 @@ public static class Program
     private const string DefaultPassword = "correct horse battery staple";
 
     private static int _failed;
+
+    // Seed pins: the digests of the seeds this program has seen in the UVF vault. With them the library refuses an
+    // older (rolled back) vault.uvf. A real application stores them where nobody with access to the vault's storage
+    // can change them, and passes them on every load and change.
+    private static IReadOnlyList<byte[]> _pins = Array.Empty<byte[]>();
+
+    private static SeedPins Pins => new(_pins);
 
     public static async Task<int> Main(string[] args)
     {
@@ -124,8 +132,13 @@ public static class Program
 
         // Create the vault, then open it (the create factories return an already-open manager).
         VaultManager vault = format == VaultKind.Uvf
-            ? await VaultManager.CreateUvfVaultAsync(vaultDir, password.ToCharArray(), encryptFilenames: true)
+            ? await VaultManager.CreateUvfVaultAsync(vaultDir, password.ToCharArray())
             : await VaultManager.CreateCryptomatorVaultAsync(vaultDir, password.ToCharArray());
+
+        if (format == VaultKind.Uvf)
+        {
+            _pins = vault.SeedDigests;
+        }
 
         Console.WriteLine($"Created + opened {Label(format)} vault at {vaultDir}");
 
@@ -351,7 +364,7 @@ public static class Program
         await SectionAsync("Persistence", format, async () =>
         {
             using VaultManager reopened = format == VaultKind.Uvf
-                ? await VaultManager.LoadUvfVaultAsync(vaultDir, password.ToCharArray())
+                ? await VaultManager.LoadUvfVaultAsync(vaultDir, password.ToCharArray(), pins: Pins)
                 : await VaultManager.LoadCryptomatorVaultAsync(vaultDir, password.ToCharArray());
             byte[] readBack = await reopened.ReadAllBytesAsync("/persist.txt");
             if (!readBack.AsSpan().SequenceEqual(persistPayload))
@@ -396,7 +409,7 @@ public static class Program
                 string newPassword = password + "-rotated";
                 if (format == VaultKind.Uvf)
                 {
-                    await VaultManager.ChangeUvfAdminPasswordAsync(vaultDir, password.ToCharArray(), newPassword.ToCharArray());
+                    _pins = await VaultManager.ChangeUvfAdminPasswordAsync(vaultDir, password.ToCharArray(), newPassword.ToCharArray(), Pins);
                 }
                 else
                 {
@@ -404,7 +417,7 @@ public static class Program
                 }
 
                 using VaultManager reopened = format == VaultKind.Uvf
-                    ? await VaultManager.LoadUvfVaultAsync(vaultDir, newPassword.ToCharArray())
+                    ? await VaultManager.LoadUvfVaultAsync(vaultDir, newPassword.ToCharArray(), pins: Pins)
                     : await VaultManager.LoadCryptomatorVaultAsync(vaultDir, newPassword.ToCharArray());
                 byte[] readBack = await reopened.ReadAllBytesAsync("/persist.txt");
                 if (!readBack.AsSpan().SequenceEqual(persistPayload))
@@ -431,26 +444,14 @@ public static class Program
     /// </summary>
     private static async Task RunUvfMultiUserSectionsAsync(string vaultDir, string password, byte[] persistPayload)
     {
-        // Key rotation must run while the vault is admin-only (the lib refuses to rotate a vault that
-        // has extra users, since it would need every user's password to re-wrap the keys).
-        try
+        // Key rotation adds a seed for everything created from then on; every change returns the digests to pin.
+        await SectionAsync("Key rotation", VaultKind.Uvf, async () =>
         {
-            await VaultManager.RotateVaultKeysAsync(vaultDir, password.ToCharArray());
-            Console.WriteLine("  Key rotation tests for UVF: PASSED");
-        }
-        catch (NotImplementedException)
-        {
-            Console.WriteLine("  Key rotation tests for UVF: SKIPPED (not implemented)");
-        }
-        catch (Exception ex)
-        {
-            _failed++;
-            Console.WriteLine($"  Key rotation tests for UVF: FAILED — {ex.Message}");
-        }
+            _pins = await VaultManager.RotateVaultKeysAsync(vaultDir, password.ToCharArray(), Pins);
+        });
 
         // Public-key (asymmetric) membership: admin grants access to a public key, the user opens with
-        // their private key, and the admin can rotate the key without the member's password. Runs before
-        // the password Multi-user section so only admin + the public-key user exist at rotation time.
+        // their private key, the admin compares the key's fingerprint, and rotates without the member.
         await SectionAsync("Public-key multi-user", VaultKind.Uvf, async () =>
         {
             const string bob = "bob";
@@ -461,13 +462,22 @@ public static class Program
             Console.WriteLine($"    generated bob key pair (public {publicKey.Length}B, encrypted private {encryptedPrivateKey.Length}B)");
 
             // 2. Grant bob access by PUBLIC key (admin needs no password from bob).
-            await VaultManager.AddPublicKeyUserAsync(vaultDir, password.ToCharArray(), bob, publicKey);
+            _pins = await VaultManager.AddPublicKeyUserAsync(vaultDir, password.ToCharArray(), bob, publicKey, Pins);
+
+            // Bob tells the admin the fingerprint of his own key by another channel; the admin compares it.
+            string bobsFingerprint = VaultRecipient.FingerprintOf(publicKey);
+            IReadOnlyList<VaultRecipient> recipients = await VaultManager.GetVaultUsersAsync(vaultDir, password.ToCharArray(), Pins);
+            if (!recipients.Any(user => user.UserId == bob && user.Fingerprint == bobsFingerprint))
+            {
+                throw new Exception("bob's key in the vault is not the one bob has");
+            }
+            Console.WriteLine($"    bob's key fingerprint matches: {bobsFingerprint[..16]}...");
 
             // 3. Open the vault as bob with his PRIVATE key and read the admin-written file.
             async Task ReadAsBobAsync()
             {
                 using VaultManager asBob = await VaultManager.LoadUvfVaultWithEncryptedKeyAsync(
-                    vaultDir, encryptedPrivateKey, keyPw, bob);
+                    vaultDir, encryptedPrivateKey, keyPw, bob, Pins);
                 byte[] readBack = await asBob.ReadAllBytesAsync("/persist.txt");
                 if (!readBack.AsSpan().SequenceEqual(persistPayload))
                 {
@@ -478,8 +488,8 @@ public static class Program
             await ReadAsBobAsync();
             Console.WriteLine("    opened as bob (public-key user) and read the admin file OK");
 
-            // 4. Rotate the key for public-key members — admin alone, no bob password — then bob still reads.
-            await VaultManager.RotateForPublicKeyMembersAsync(vaultDir, password.ToCharArray());
+            // 4. Rotate the key — admin alone, no bob password — then bob still reads.
+            _pins = await VaultManager.RotateVaultKeysAsync(vaultDir, password.ToCharArray(), Pins);
             await ReadAsBobAsync();
             Console.WriteLine("    rotated keys (no member password) and bob still reads OK");
         });
@@ -488,9 +498,9 @@ public static class Program
         {
             const string alice = "alice";
             char[] alicePw = "alice-passphrase-123".ToCharArray();
-            await VaultManager.AddUserToVaultAsync(vaultDir, password.ToCharArray(), alice, alicePw);
+            _pins = await VaultManager.AddUserToVaultAsync(vaultDir, password.ToCharArray(), alice, alicePw, Pins);
 
-            List<UvfLib.Core.Api.VaultUser> users = await VaultManager.GetVaultUsersAsync(vaultDir, password.ToCharArray());
+            IReadOnlyList<VaultRecipient> users = await VaultManager.GetVaultUsersAsync(vaultDir, password.ToCharArray(), Pins);
             var userIds = users.Select(u => u.UserId).ToList();
             Console.WriteLine($"    vault users: [{string.Join(", ", userIds)}]");
             if (!userIds.Contains(alice))
@@ -498,30 +508,23 @@ public static class Program
                 throw new Exception($"added user not listed (got {string.Join(", ", userIds)})");
             }
 
-            // Best-effort: open as the new user and read the admin-written file. This currently fails
-            // because LoadMultiUserUvfVaultAsync runs filename-encryption detection in a way that does
-            // not yet fully support a secondary user — a known library limitation, reported (not failed).
-            try
+            // Open as the new user and read the admin-written file.
+            using (VaultManager asAlice = await VaultManager.LoadUvfVaultAsync(vaultDir, alicePw, alice, Pins))
             {
-                using VaultManager asAlice = await VaultManager.LoadUvfVaultAsync(vaultDir, alicePw, alice);
                 byte[] readBack = await asAlice.ReadAllBytesAsync("/persist.txt");
                 if (!readBack.AsSpan().SequenceEqual(persistPayload))
                 {
                     throw new Exception("alice read mismatch");
                 }
-                Console.WriteLine("    opened as second user and read the admin-written file OK");
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"    ⚠ opening as a secondary user is not yet supported by the library: {ex.Message}");
-            }
+            Console.WriteLine("    opened as second user and read the admin-written file OK");
 
             // Change a member's password (admin-driven), then remove the member and confirm they're gone.
             char[] aliceNewPw = "alice-passphrase-456".ToCharArray();
-            await VaultManager.ChangeUvfUserPasswordAsync(vaultDir, password.ToCharArray(), alice, aliceNewPw);
-            await VaultManager.RemoveUserFromVaultAsync(vaultDir, password.ToCharArray(), alice);
+            _pins = await VaultManager.ChangeUvfUserPasswordAsync(vaultDir, password.ToCharArray(), alice, aliceNewPw, Pins);
+            _pins = await VaultManager.RemoveUserFromVaultAsync(vaultDir, password.ToCharArray(), alice, Pins);
 
-            List<UvfLib.Core.Api.VaultUser> users2 = await VaultManager.GetVaultUsersAsync(vaultDir, password.ToCharArray());
+            IReadOnlyList<VaultRecipient> users2 = await VaultManager.GetVaultUsersAsync(vaultDir, password.ToCharArray(), Pins);
             var userIds2 = users2.Select(u => u.UserId).ToList();
             if (userIds2.Contains(alice))
             {
@@ -672,7 +675,7 @@ public static class Program
             Report("create file (disk write, may be cached)", sw.Elapsed.TotalMilliseconds);
 
             VaultManager vault = format == VaultKind.Uvf
-                ? await VaultManager.CreateUvfVaultAsync(vaultDir, password.ToCharArray(), encryptFilenames: true)
+                ? await VaultManager.CreateUvfVaultAsync(vaultDir, password.ToCharArray())
                 : await VaultManager.CreateCryptomatorVaultAsync(vaultDir, password.ToCharArray());
 
             try

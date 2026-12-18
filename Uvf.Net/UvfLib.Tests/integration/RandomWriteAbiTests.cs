@@ -35,7 +35,7 @@ namespace UvfLib.Tests.integration
         private static async Task<VaultManager> CreateAsync(bool cryptomator, string dir, char[] pw) =>
             cryptomator
                 ? await VaultManager.CreateCryptomatorVaultAsync(dir, pw)
-                : await VaultManager.CreateMultiUserUvfVaultAsync(dir, pw, encryptFilenames: true, kdfParams: null);
+                : await VaultManager.CreateUvfVaultAsync(dir, pw);
 
         private static void AssertPatched(byte[] original, byte[] readBack)
         {

@@ -1,28 +1,40 @@
 using System.Buffers;
 using StorageLib.Abstractions;
+using UvfLib.Vault.VaultHelpers;
 
 namespace UvfLib.Master.Decorators
 {
     /// <summary>
     /// A seekable stream over an open handle of any <see cref="IStorage"/>, using the storage's own handle
-    /// operations. Reads fill the buffer unless the file ends, as the crypto streams expect. The length is asked from
-    /// the storage once; this stream's writes and truncations keep it current, so writes through other handles of
-    /// the same file are not seen.
+    /// operations. Reads fill the buffer unless the file ends, as the crypto streams expect. The length is the one all
+    /// handles of this vault instance on the file share, see <see cref="OpenFileState"/>.
     /// </summary>
-    internal sealed class StorageHandleStream : Stream
+    internal sealed class StorageHandleStream : Stream, IRefreshableStream
     {
+        /// <summary>Why a write of a handle whose file is gone fails.</summary>
+        public const string GoneMessage = "The file was deleted or replaced while it was open; the handle writes nothing any more.";
+
         private readonly UnderlyingFile _file;
-        private readonly StorageHandleOwnership _ownership;
+        private readonly OpenFileReference _reference;
+        private readonly StorageCallGuard _guard;
+        private readonly bool _refusesWritesWhenGone;
         private long _position;
-        private long? _length;
         private bool _isDisposed;
 
-        public StorageHandleStream(UnderlyingFile file, StorageHandleOwnership ownership)
+        /// <summary>Neither the handle nor the reference belongs to the stream.</summary>
+        /// <param name="file">The storage's handle.</param>
+        /// <param name="reference">The share in the file.</param>
+        /// <param name="guard">For the calls to the storage.</param>
+        /// <param name="refusesWritesWhenGone">Whether writes fail once the file is deleted or replaced, see <see cref="DetachedHandleRules"/>.</param>
+        public StorageHandleStream(UnderlyingFile file, OpenFileReference reference, StorageCallGuard guard, bool refusesWritesWhenGone)
         {
             ArgumentNullException.ThrowIfNull(file.Storage);
             ArgumentNullException.ThrowIfNull(file.Path);
+            ArgumentNullException.ThrowIfNull(reference);
             _file = file;
-            _ownership = ownership;
+            _reference = reference;
+            _guard = guard;
+            _refusesWritesWhenGone = refusesWritesWhenGone;
         }
 
         public override bool CanRead => !_isDisposed;
@@ -31,7 +43,14 @@ namespace UvfLib.Master.Decorators
 
         public override bool CanWrite => !_isDisposed;
 
-        public override long Length => Wait(GetLengthAsync(CancellationToken.None));
+        public override long Length
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(_isDisposed, this);
+                return _reference.File.Length;
+            }
+        }
 
         public override long Position
         {
@@ -59,8 +78,9 @@ namespace UvfLib.Master.Decorators
         {
             ArgumentOutOfRangeException.ThrowIfNegative(value);
             ObjectDisposedException.ThrowIf(_isDisposed, this);
-            Wait(_file.Storage.TruncateAsync(_file.Path, _file.Handle, value));
-            _length = value;
+            EnsureNotGone();
+            Wait(TruncateAsync(value));
+            _reference.File.SetLength(value);
         }
 
         public override int Read(byte[] buffer, int offset, int count) =>
@@ -78,6 +98,7 @@ namespace UvfLib.Master.Decorators
             }
 
             int read = 0;
+            using (_guard.Begin())
             using (MemoryHandle pin = buffer.Pin())
             {
                 IntPtr address = AddressOf(pin);
@@ -108,13 +129,14 @@ namespace UvfLib.Master.Decorators
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
+            EnsureNotGone();
             if (buffer.IsEmpty)
             {
                 return;
             }
 
-            long length = await GetLengthAsync(cancellationToken).ConfigureAwait(false);
             int written = 0;
+            using (_guard.Begin())
             using (MemoryHandle pin = buffer.Pin())
             {
                 IntPtr address = AddressOf(pin);
@@ -129,62 +151,50 @@ namespace UvfLib.Master.Decorators
                     }
 
                     written += count;
+                    _reference.File.ExtendTo(_position + written);
                 }
             }
 
             _position += written;
-            _length = Math.Max(length, _position);
         }
+
+        /// <inheritdoc/>
+        public void RefreshLength() => Wait(LookUpLengthAsync());
 
         public override void Flush() => Wait(FlushAsync(CancellationToken.None));
 
-        public override Task FlushAsync(CancellationToken cancellationToken)
+        public override async Task FlushAsync(CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
-            return _file.Storage.FlushAsync(_file.Path, _file.Handle, cancellationToken);
-        }
-
-        public override async ValueTask DisposeAsync()
-        {
-            if (_isDisposed)
-            {
-                return;
-            }
-
-            _isDisposed = true;
-            if (_ownership == StorageHandleOwnership.CloseWithStream)
-            {
-                await _file.Storage.CloseAsync(_file.Path, _file.Handle).ConfigureAwait(false);
-            }
-
-            GC.SuppressFinalize(this);
+            using IDisposable call = _guard.Begin();
+            await _file.Storage.FlushAsync(_file.Path, _file.Handle, cancellationToken).ConfigureAwait(false);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (!_isDisposed && disposing)
-            {
-                _isDisposed = true;
-                if (_ownership == StorageHandleOwnership.CloseWithStream)
-                {
-                    Wait(_file.Storage.CloseAsync(_file.Path, _file.Handle));
-                }
-            }
-
+            _isDisposed = true;
             base.Dispose(disposing);
         }
 
-        private async Task<long> GetLengthAsync(CancellationToken cancellationToken)
+        /// <summary>The storage may write by the path, which may lead to another file now.</summary>
+        private void EnsureNotGone()
         {
-            ObjectDisposedException.ThrowIf(_isDisposed, this);
-            if (_length is long known)
+            if (_refusesWritesWhenGone && _reference.File.IsGone)
             {
-                return known;
+                throw new IOException(GoneMessage);
             }
+        }
 
-            FileObject info = await _file.Storage.GetFileInfoAsync(_file.Path, cancellationToken).ConfigureAwait(false);
-            _length = info.Size;
-            return info.Size;
+        private async Task TruncateAsync(long length)
+        {
+            using IDisposable call = _guard.Begin();
+            await _file.Storage.TruncateAsync(_file.Path, _file.Handle, length).ConfigureAwait(false);
+        }
+
+        private async Task LookUpLengthAsync()
+        {
+            using IDisposable call = _guard.Begin();
+            await _reference.LookUpLengthAsync(_file.Storage, CancellationToken.None).ConfigureAwait(false);
         }
 
         private static unsafe IntPtr AddressOf(in MemoryHandle pin) => (IntPtr)pin.Pointer;

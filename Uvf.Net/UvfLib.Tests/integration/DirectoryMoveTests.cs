@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using UvfLib.Core.Api;
 
 namespace UvfLib.Tests.integration
 {
@@ -69,7 +70,11 @@ namespace UvfLib.Tests.integration
         {
             await using var vault = await RecordedVault.CreateAsync(format);
             await CreateDirectoriesAsync(vault, "/share", "/share/sub");
-            const string temporary = "/share/sub/.::TMPNAME:D:9577%6063686373490437066:deeper";
+
+            // In a UVF vault, Windows refuses names with a colon.
+            string temporary = OperatingSystem.IsWindows() && format == TestVaultFormat.Uvf
+                ? "/share/sub/.__TMPNAME_D_9577%6063686373490437066_deeper"
+                : "/share/sub/.::TMPNAME:D:9577%6063686373490437066:deeper";
 
             await vault.Manager.CreateDirectoryAsync(temporary);
             await vault.Manager.MoveAsync(temporary, "/share/sub/deeper", overwrite: true);
@@ -79,10 +84,10 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync("/share/sub/deeper/file.bin"));
         }
 
-        // Cryptomator only: it shortens long encrypted names into <hash>.c9s folders. UVF directory names are not
-        // shortened, so a name this long exceeds the 255-byte file name limit of the storage before any move.
+        // Both formats store such a name under its hash.
         [TestMethod]
         [DataRow(TestVaultFormat.Cryptomator)]
+        [DataRow(TestVaultFormat.Uvf)]
         public async Task MoveAsync_LongNames_RoundTripThroughShortening(TestVaultFormat format)
         {
             await using var vault = await RecordedVault.CreateAsync(format);
@@ -124,7 +129,7 @@ namespace UvfLib.Tests.integration
             await vault.Manager.CreateDirectoryAsync("/src");
             await vault.Manager.WriteAllBytesAsync("/dst/keep.bin", Content);
 
-            await Assert.ThrowsExceptionAsync<IOException>(() => vault.Manager.MoveAsync("/src", "/dst", overwrite: true));
+            await Assert.ThrowsExceptionAsync<DirectoryNotEmptyException>(() => vault.Manager.MoveAsync("/src", "/dst", overwrite: true));
 
             CollectionAssert.AreEqual(Content, await vault.Manager.ReadAllBytesAsync("/dst/keep.bin"));
             Assert.IsTrue(await vault.Manager.DirectoryExistsAsync("/src"));
@@ -158,6 +163,7 @@ namespace UvfLib.Tests.integration
 
         [TestMethod]
         [DataRow(TestVaultFormat.Cryptomator)]
+        [DataRow(TestVaultFormat.Uvf)]
         public async Task CreateDirectoryAsync_LongName_ListsAndHoldsFiles(TestVaultFormat format)
         {
             await using var vault = await RecordedVault.CreateAsync(format);

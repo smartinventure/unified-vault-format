@@ -1,22 +1,26 @@
 using System;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
     /// Stream wrapper that encrypts data using chunk-aware random write management.
     /// This stream supports random writes within encrypted files by managing chunks in memory.
+    /// A UVF file is valid on disk at any time: a new one is written as a complete empty file at once, an existing one
+    /// was checked before, and whatever makes the file longer or shorter also moves its EOF block.
+    /// A stream that changed nothing writes nothing.
     /// </summary>
-    internal class RandomWriteEncryptingStream : Stream
+    internal class RandomWriteEncryptingStream : Stream, ISharedFileWriter
     {
-        private const int CleartextChunkSize = 32 * 1024;
-
         private readonly ChunkManager _chunkManager;
         private readonly Stream _underlyingStream;
         private readonly ICryptor _cryptor;
         private readonly FileHeader _fileHeader;
         private readonly bool _leaveOpen;
+        private readonly BlockLayout _layout;
         
         private long _virtualPosition = 0;
         private long _virtualLength = 0;
@@ -28,8 +32,21 @@ namespace UvfLib.Vault.VaultHelpers
         private long _writtenLength = 0;
         private bool _disposed = false;
         private bool _headerWritten = false;
+        private bool _ownsExtension = false; // this stream writes the zeros of an extension when it is disposed
+        private bool _isAbandoned = false;
 
-        public RandomWriteEncryptingStream(Stream underlyingStream, ICryptor cryptor, FileHeader fileHeader, bool leaveOpen = false)
+        private long _storedLength;
+        private int _storedLengthIsFrom; // the number of file changes at which it was right
+
+        /// <param name="underlyingStream">The encrypted file.</param>
+        /// <param name="cryptor">The vault's cryptor.</param>
+        /// <param name="fileHeader">The file's header, or the one for a new file. This stream disposes it.</param>
+        /// <param name="existingLength">
+        /// The cleartext length of an existing UVF file as <see cref="UvfFileOpener"/> proved it; null for a new file.
+        /// Not used for Cryptomator v8, where the file size decides.
+        /// </param>
+        /// <param name="leaveOpen">Whether the underlying stream stays open when this one is disposed.</param>
+        public RandomWriteEncryptingStream(Stream underlyingStream, ICryptor cryptor, FileHeader fileHeader, long? existingLength, bool leaveOpen)
         {
             _underlyingStream = underlyingStream ?? throw new ArgumentNullException(nameof(underlyingStream));
             _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
@@ -39,53 +56,115 @@ namespace UvfLib.Vault.VaultHelpers
             if (!_underlyingStream.CanWrite)
                 throw new ArgumentException("Underlying stream must be writable.", nameof(underlyingStream));
             
-            // Check if header already exists (for existing files)
-            if (_underlyingStream.CanSeek && _underlyingStream.Length > 0)
+            var chunkFile = new ChunkFile(_underlyingStream, fileHeader);
+            _layout = chunkFile.Layout;
+            _chunkManager = new ChunkManager(chunkFile);
+
+            try
             {
-                _headerWritten = true;
+                if (!_layout.HasEofBlock)
+                {
+                    // Check if header already exists (for existing files)
+                    _headerWritten = _underlyingStream.CanSeek && _underlyingStream.Length > 0;
+                    _virtualLength = _underlyingStream.CanSeek ? _layout.CleartextLengthForListing(_underlyingStream.Length) : 0;
+                }
+                else
+                {
+                    if (!_underlyingStream.CanSeek)
+                        throw new ArgumentException("Random writes need a seekable underlying stream.", nameof(underlyingStream));
+
+                    if (existingLength == null)
+                    {
+                        EmptyUvfFile.Write(_underlyingStream, cryptor.FileHeaderCryptor().EncryptHeader(fileHeader), chunkFile.Cipher);
+                    }
+
+                    _headerWritten = true;
+                    _virtualLength = existingLength ?? 0;
+                }
             }
-            
-            _chunkManager = new ChunkManager(_underlyingStream, cryptor, fileHeader, leaveOpen: true);
-            
-            // Calculate initial virtual length based on underlying stream
-            _virtualLength = CalculateVirtualLength();
+            catch
+            {
+                _chunkManager.Dispose(); // holds no changes yet, so this writes nothing
+                _fileHeader.Dispose();
+                throw;
+            }
+
             _writtenLength = _virtualLength;
+            _storedLength = _virtualLength;
         }
 
-        private long CalculateVirtualLength()
+        /// <inheritdoc/>
+        public BlockRange UnsavedBlocks
         {
-            if (!_underlyingStream.CanSeek)
-                return 0;
-                
-            // Phase 2: Calculate virtual length from encrypted file structure
-            long encryptedLength = _underlyingStream.Length;
-            
-            // Account for header size
-            const long headerSize = 68; // UVF header size
-            if (encryptedLength <= headerSize)
-                return 0;
-                
-            long contentLength = encryptedLength - headerSize;
-            
-            // Each encrypted chunk: [Nonce(12)] + [Ciphertext(up to 32KB)] + [Tag(16)]
-            const int chunkOverhead = 12 + 16; // nonce + tag
-            const int maxCleartextChunkSize = 32 * 1024;
-            const int maxEncryptedChunkSize = maxCleartextChunkSize + chunkOverhead;
-            
-            // Calculate number of complete chunks
-            long completeChunks = contentLength / maxEncryptedChunkSize;
-            long remainingBytes = contentLength % maxEncryptedChunkSize;
-            
-            // Calculate virtual length
-            long virtualLength = completeChunks * maxCleartextChunkSize;
-            
-            // Handle partial last chunk
-            if (remainingBytes > chunkOverhead)
+            get
             {
-                virtualLength += remainingBytes - chunkOverhead;
+                if (!_headerWritten) return BlockRange.All;
+
+                BlockRange unsaved = _chunkManager.UnsavedBlocks;
+                return unsaved.IsEmpty || _writtenLength <= StoredLength ? unsaved : BlockRange.From(unsaved.First);
             }
-            
-            return virtualLength;
+        }
+
+        /// <inheritdoc/>
+        public long StoredLength
+        {
+            get
+            {
+                if (_storedLengthIsFrom != _chunkManager.FileChanges)
+                {
+                    _storedLength = _layout.CleartextLengthForListing(_underlyingStream.Length);
+                    _storedLengthIsFrom = _chunkManager.FileChanges;
+                }
+
+                return _storedLength;
+            }
+        }
+
+        /// <inheritdoc/>
+        public bool IsExtended => _writtenLength < _virtualLength;
+
+        /// <inheritdoc/>
+        public bool OwnsExtension => _ownsExtension && IsExtended;
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByWrite(long position, long count)
+        {
+            long start = Math.Min(position, _writtenLength); // a gap is filled first
+            BlockRange written = BlockRange.OfBytes(start, position + count - start, _layout.CleartextSize);
+            bool isAppend = position + count > _writtenLength;
+            return UnsavedBlocks.Hull(isAppend ? BlockRange.From(written.First) : written);
+        }
+
+        /// <summary>The blocks that <see cref="SetLength"/> may change.</summary>
+        public BlockRange BlocksTouchedBySetLength(long length) =>
+            UnsavedBlocks.Hull(BlockRange.From(Math.Min(length, _writtenLength) / _layout.CleartextSize));
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByClosing => OwnsExtension ? BlocksTouchedBySetLength(_writtenLength) : UnsavedBlocks;
+
+        /// <summary>
+        /// Takes over what other handles did. Only for a stream without unsaved blocks: they are saved before another
+        /// handle changes the file.
+        /// </summary>
+        /// <param name="length">The length now.</param>
+        /// <param name="changed">Where they may have written.</param>
+        /// <param name="ownsExtension">Whether it is still this stream that extended the file.</param>
+        public void Refresh(ContentLength length, BlockRange changed, bool ownsExtension)
+        {
+            CheckDisposed();
+            _chunkManager.DropUnchanged(changed);
+            _writtenLength = length.Stored;
+            _storedLength = length.Stored;
+            _storedLengthIsFrom = _chunkManager.FileChanges;
+            _virtualLength = length.Visible;
+            _ownsExtension = ownsExtension;
+        }
+
+        /// <inheritdoc/>
+        public void Abandon()
+        {
+            _isAbandoned = true;
+            Dispose();
         }
 
         private void EnsureHeaderWritten()
@@ -120,6 +199,8 @@ namespace UvfLib.Vault.VaultHelpers
         {
             CheckDisposed();
             int count = buffer.Length;
+            if (count > _layout.MaxCleartextLength - _virtualPosition)
+                throw new IOException("The file would become larger than the format allows.");
 
             // Ensure header is written before any data
             EnsureHeaderWritten();
@@ -128,13 +209,38 @@ namespace UvfLib.Vault.VaultHelpers
             // first fills the gap with zeros, as a sparse write on a plain file reads back.
             FillGapWithZeros();
 
-            // Use ChunkManager to handle the write across potentially multiple chunks
-            _chunkManager.WriteAt(_virtualPosition, buffer);
-            
-            // Update virtual position and length
+            WriteChunks(_virtualPosition, buffer);
             _virtualPosition += count;
-            _writtenLength = Math.Max(_writtenLength, _virtualPosition);
-            _virtualLength = Math.Max(_virtualLength, _virtualPosition);
+        }
+
+        /// <summary>Hands the data to the chunk cache, chunk by chunk, and updates the length.</summary>
+        private void WriteChunks(long position, ReadOnlySpan<byte> data)
+        {
+            long end = position;
+            try
+            {
+                while (!data.IsEmpty)
+                {
+                    int count = _chunkManager.WriteAt(end, data);
+                    data = data.Slice(count);
+                    end += count;
+                }
+            }
+            catch when (_layout.HasEofBlock)
+            {
+                // The chunks accepted before the error are part of the file, on disk or with the next flush.
+                // A length that ignored them would let a later write fill them with zeros.
+                ExtendTo(end);
+                throw;
+            }
+
+            ExtendTo(end);
+        }
+
+        private void ExtendTo(long end)
+        {
+            _writtenLength = Math.Max(_writtenLength, end);
+            _virtualLength = Math.Max(_virtualLength, end);
         }
 
         private void FillGapWithZeros()
@@ -151,17 +257,14 @@ namespace UvfLib.Vault.VaultHelpers
             if (newLength <= _writtenLength)
                 return;
 
-            byte[] zeros = new byte[CleartextChunkSize];
+            byte[] zeros = new byte[_layout.CleartextSize];
             long gapPosition = _writtenLength;
             while (gapPosition < newLength)
             {
-                int count = (int)Math.Min(zeros.Length - (gapPosition % CleartextChunkSize), newLength - gapPosition);
-                _chunkManager.WriteAt(gapPosition, zeros, 0, count);
+                int count = (int)Math.Min(zeros.Length - (gapPosition % _layout.CleartextSize), newLength - gapPosition);
+                WriteChunks(gapPosition, zeros.AsSpan(0, count));
                 gapPosition += count;
             }
-
-            _writtenLength = newLength;
-            _virtualLength = Math.Max(_virtualLength, newLength);
         }
 
         public override void Flush()
@@ -237,8 +340,8 @@ namespace UvfLib.Vault.VaultHelpers
 
             while (remainingBytes > 0)
             {
-                long chunkNumber = currentPosition / (32 * 1024); // CLEARTEXT_CHUNK_SIZE
-                int offsetInChunk = (int)(currentPosition % (32 * 1024));
+                long chunkNumber = currentPosition / _layout.CleartextSize;
+                int offsetInChunk = (int)(currentPosition % _layout.CleartextSize);
                 
                 // Get the chunk (will load from disk if needed)
                 var chunk = _chunkManager.GetChunk(chunkNumber);
@@ -273,8 +376,14 @@ namespace UvfLib.Vault.VaultHelpers
             return totalBytesRead;
         }
 
+        /// <summary>
+        /// Writes what is still in memory and closes the file. If that fails, the exception is thrown for a UVF file
+        /// after everything is closed, and an error of closing the file is then not reported, as only the first one
+        /// means lost data. For Cryptomator v8 it is ignored, as it has always been.
+        /// </summary>
         protected override void Dispose(bool disposing)
         {
+            ExceptionDispatchInfo? error = null;
             if (!_disposed)
             {
                 if (disposing)
@@ -282,32 +391,47 @@ namespace UvfLib.Vault.VaultHelpers
                     try
                     {
                         // An extension nothing was written into still has to exist on disk.
-                        if (_writtenLength < _virtualLength)
+                        if (OwnsExtension && !_isAbandoned)
                         {
                             EnsureHeaderWritten();
                             WriteZerosUpTo(_virtualLength);
                         }
 
-                        // Flush any remaining data
-                        Flush();
+                        if (_isAbandoned)
+                        {
+                            _chunkManager.DropAll();
+                        }
+                        else
+                        {
+                            Flush(); // any remaining data
+                        }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Ignore flush errors during disposal
+                        error = _layout.HasEofBlock ? ExceptionDispatchInfo.Capture(ex) : null;
                     }
 
-                    // Dispose the chunk manager
-                    _chunkManager?.Dispose();
+                    _disposed = true;
+                    _chunkManager.Dispose();
+                    _fileHeader.Dispose(); // the content key
 
                     // Dispose underlying stream if we own it
                     if (!_leaveOpen)
                     {
-                        _underlyingStream?.Dispose();
+                        try
+                        {
+                            _underlyingStream.Dispose();
+                        }
+                        catch when (error != null)
+                        {
+                            // The first error is thrown below.
+                        }
                     }
                 }
                 _disposed = true;
             }
             base.Dispose(disposing);
+            error?.Throw();
         }
 
         private void CheckDisposed()
@@ -340,15 +464,23 @@ namespace UvfLib.Vault.VaultHelpers
             ArgumentOutOfRangeException.ThrowIfNegative(value);
             if (!_underlyingStream.CanSeek)
                 throw new NotSupportedException("Setting the length needs a seekable underlying stream.");
+            if (value > _layout.MaxCleartextLength)
+                throw new IOException("The file would become larger than the format allows.");
 
             EnsureHeaderWritten();
-            if (value < _writtenLength)
+            bool isCut = value < _writtenLength;
+            if (isCut)
             {
                 _chunkManager.Truncate(value);
                 _writtenLength = value;
             }
 
             _virtualLength = value;
+            _ownsExtension = value > _writtenLength;
+            if (isCut && _layout.HasEofBlock)
+            {
+                _underlyingStream.Flush(); // a small EOF block must not wait in the stream's own buffer
+            }
         }
     }
 } 

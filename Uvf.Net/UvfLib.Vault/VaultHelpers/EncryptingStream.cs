@@ -5,70 +5,58 @@
 
 
 using System.Security.Cryptography;
-using System.Buffers.Binary;
-using UvfLib.Core.V3;
 using UvfLib.Core.Api;
-using UvfLib.Core.CryptomatorV8;
+using UvfLib.Core.Uvf;
 using System;
 using System.IO;
-using System.Text;
-using UvfLib.Core.Common;
-
-
-
-#if DEBUG
-using System.Diagnostics; // For Stopwatch
-#endif
 
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
-    /// Stream wrapper that encrypts data using Cryptomator V3 file format as it's written.
+    /// Stream that encrypts a new UVF v3 or Cryptomator v8 file from start to end as it is written.
+    /// On a seekable output a UVF file is valid at any time: it starts as a complete empty file, and a full chunk is
+    /// written together with the EOF block, which the next chunk replaces.
     /// </summary>
-    internal class EncryptingStream : Stream
-    {        
+    internal class EncryptingStream : Stream, ISharedFileWriter
+    {
         private readonly Cryptor _cryptor;
         private readonly Stream _outputStream;
         private readonly bool _leaveOpen;
         private readonly FileHeader _fileHeader;
-        private AesGcm _fileContentAesGcm;
-        private readonly RandomNumberGenerator _random;
+        private readonly ChunkCipher _cipher;
+        private readonly BlockLayout _layout;
         private readonly byte[] _cleartextChunkBuffer;
-        private readonly byte[] _perChunkNonce;
-        private readonly byte[] _aadBuffer; // Buffer for AAD (chunkNumber + headerNonce)
+        private readonly byte[] _ciphertextBuffer; // a full chunk and the EOF block
         private int _bufferPosition = 0;
+        private int _bufferedBytesOnDisk = 0; // what the last flush wrote of the buffered chunk
         private long _currentChunkNumber = 0;
         private bool _isPendingChunkWritten = false;
         private bool _headerWritten = false;
+        private bool _hasOldBody = false; // existing header: the old chunks are still behind it
         private bool _isDisposed = false;
+        private bool _isAbandoned = false;
+        private bool _isStoredLengthKnown = true; // not after a failed write
 
 #if DEBUG
         private readonly PerformanceMetrics _metrics;
 #endif
 
-        private const int CLEARTEXT_CHUNK_SIZE = UvfLib.Core.V3.Constants.PAYLOAD_SIZE; // 32KB
-        private readonly Memory<byte> _ciphertextChunkBuffer; // Reusable buffer for encrypted output
-
-        // Virtual position tracking for random access support
-        private long _virtualPosition = 0;  // Position in the virtual (unencrypted) stream
-        private long _virtualLength = 0;    // Length of the virtual (unencrypted) stream
-
-        // Chunk calculation constants (same as DecryptingStream)
-        private const int CIPHERTEXT_CHUNK_SIZE = 12 + 32 * 1024 + 16; // nonce + payload + tag
-        private readonly int _headerSize;
+        private long _virtualLength = 0; // Cleartext bytes written so far
 
         public EncryptingStream(Cryptor cryptor, Stream outputStream, bool leaveOpen)
             : this(cryptor, outputStream, leaveOpen, null)
         {
         }
 
-        public EncryptingStream(Cryptor cryptor, Stream outputStream, bool leaveOpen, FileHeader? existingHeader)
+        /// <summary>
+        /// With an existing header, the file stays as it is until the first write replaces its body, unless
+        /// <paramref name="isBodyEmpty"/> says that there is nothing to replace.
+        /// </summary>
+        public EncryptingStream(Cryptor cryptor, Stream outputStream, bool leaveOpen, FileHeader? existingHeader, bool isBodyEmpty = false)
         {
             _cryptor = cryptor ?? throw new ArgumentNullException(nameof(cryptor));
             _outputStream = outputStream ?? throw new ArgumentNullException(nameof(outputStream));
             _leaveOpen = leaveOpen;
-            _random = RandomNumberGenerator.Create();
-
 #if DEBUG
             _metrics = new PerformanceMetrics("EncryptingStream")
             {
@@ -85,59 +73,71 @@ namespace UvfLib.Vault.VaultHelpers
 
             // Use existing header if provided, otherwise create new one
             _fileHeader = existingHeader ?? _cryptor.FileHeaderCryptor().Create();
-            
-            // If using existing header, mark it as already written
+            _cipher = ChunkCipher.For(_fileHeader);
+            _layout = _cipher.Layout;
+            _cleartextChunkBuffer = new byte[_layout.CleartextSize];
+            _ciphertextBuffer = new byte[_layout.CiphertextSize + ChunkCipher.Overhead];
+
             if (existingHeader != null)
             {
                 _headerWritten = true;
+                _isPendingChunkWritten = true;
+                _hasOldBody = !isBodyEmpty;
+                return;
             }
 
-            // Handle both V3 and CryptomatorV8 header types
-            if (_fileHeader is UvfLib.Core.V3.FileHeaderImpl v3Header)
+            if (_layout.HasEofBlock && _outputStream.CanSeek)
             {
-                // V3 implementation
-                var fileContentKeyBytes = v3Header.GetContentKey().GetEncoded();
-                _fileContentAesGcm = new AesGcm(fileContentKeyBytes);
-                _perChunkNonce = new byte[UvfLib.Core.V3.Constants.GCM_NONCE_SIZE];
-                
-                // Initialize AAD buffer for V3: 8 bytes for chunk number + header nonce length
-                ReadOnlySpan<byte> headerNonce = v3Header.GetNonce();
-                _aadBuffer = new byte[8 + headerNonce.Length];
-                headerNonce.CopyTo(_aadBuffer.AsSpan(8));
-                _headerSize = UvfLib.Core.V3.FileHeaderImpl.SIZE;
-            }
-            else if (_fileHeader is Core.CryptomatorV8.FileHeaderImpl v8Header)
-            {
-                // CryptomatorV8 implementation - copy key bytes to prevent destruction issues
-                var payload = v8Header.GetPayload();
-                var contentKey = payload.GetContentKey();
-                
-                if (contentKey.IsDestroyed)
+                try
                 {
-                    throw new InvalidOperationException("Content key has been destroyed before use");
+                    EmptyUvfFile.Write(_outputStream, _cryptor.FileHeaderCryptor().EncryptHeader(_fileHeader), _cipher);
+                    _headerWritten = true;
+                    _isPendingChunkWritten = true;
                 }
-                
-                // Make a copy of the key bytes to prevent access after destruction
-                var originalBytes = contentKey.GetEncoded();
-                byte[] fileContentKeyBytes = new byte[originalBytes.Length];
-                Buffer.BlockCopy(originalBytes, 0, fileContentKeyBytes, 0, originalBytes.Length);
-                
-                _fileContentAesGcm = new AesGcm(fileContentKeyBytes);
-                _perChunkNonce = new byte[Core.CryptomatorV8.Constants.GCM_NONCE_SIZE];
-                
-                // Initialize AAD buffer for V8: 8 bytes for chunk number + header nonce length  
-                ReadOnlySpan<byte> headerNonce = v8Header.GetNonce();
-                _aadBuffer = new byte[8 + headerNonce.Length];
-                headerNonce.CopyTo(_aadBuffer.AsSpan(8));
-                _headerSize = Core.CryptomatorV8.FileHeaderImpl.SIZE;
+                catch
+                {
+                    _cipher.Dispose();
+                    _fileHeader.Dispose();
+                    throw;
+                }
             }
-            else
-            {
-                throw new NotSupportedException($"Unsupported FileHeader type: {_fileHeader.GetType().FullName}");
-            }
+        }
 
-            _cleartextChunkBuffer = new byte[CLEARTEXT_CHUNK_SIZE];
-            _ciphertextChunkBuffer = new Memory<byte>(new byte[_cryptor.FileContentCryptor().CiphertextChunkSize()]);
+        /// <inheritdoc/>
+        public BlockRange UnsavedBlocks
+        {
+            get
+            {
+                if (!_headerWritten) return BlockRange.All;
+
+                bool isSaved = _isPendingChunkWritten || (_bufferPosition == 0 && !_layout.HasEofBlock);
+                return isSaved ? BlockRange.None : BlockRange.From(_currentChunkNumber);
+            }
+        }
+
+        /// <inheritdoc/>
+        public long StoredLength => _headerWritten && !_hasOldBody && _isStoredLengthKnown
+            ? (_currentChunkNumber * _layout.CleartextSize) + _bufferedBytesOnDisk
+            : _layout.CleartextLengthForListing(_outputStream.Length);
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByClosing => UnsavedBlocks;
+
+        /// <inheritdoc/>
+        public bool IsExtended => false;
+
+        /// <inheritdoc/>
+        public bool OwnsExtension => false;
+
+        /// <inheritdoc/>
+        public BlockRange BlocksTouchedByWrite(long position, long count) =>
+            _headerWritten && !_hasOldBody ? BlockRange.From(_currentChunkNumber) : BlockRange.All;
+
+        /// <inheritdoc/>
+        public void Abandon()
+        {
+            _isAbandoned = true;
+            Dispose();
         }
 
         private void EnsureHeaderWritten()
@@ -159,293 +159,114 @@ namespace UvfLib.Vault.VaultHelpers
             if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             if (buffer.Length - offset < count) throw new ArgumentException("Invalid offset/count combination.");
+            Write(buffer.AsSpan(offset, count));
+        }
+
+        /// <summary>Takes the data straight from the caller's memory, e.g. a native buffer.</summary>
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            CheckDisposed();
+            int count = buffer.Length;
+            if (count > _layout.MaxCleartextLength - _virtualLength)
+                throw new IOException("The file would become larger than the format allows.");
 
             EnsureHeaderWritten();
+            if (count > 0) RemoveOldBody();
 
-            int bytesToProcess = count;
-            int currentOffset = offset;
-
-            while (bytesToProcess > 0)
+            while (!buffer.IsEmpty)
             {
                 // Calculate how much we can write to current chunk
-                int spaceInCurrentChunk = CLEARTEXT_CHUNK_SIZE - _bufferPosition;
-                int bytesToCopy = Math.Min(bytesToProcess, spaceInCurrentChunk);
-                
-                Buffer.BlockCopy(buffer, currentOffset, _cleartextChunkBuffer, _bufferPosition, bytesToCopy);
+                int spaceInCurrentChunk = _layout.CleartextSize - _bufferPosition;
+                int bytesToCopy = Math.Min(buffer.Length, spaceInCurrentChunk);
+                buffer[..bytesToCopy].CopyTo(_cleartextChunkBuffer.AsSpan(_bufferPosition));
+                buffer = buffer[bytesToCopy..];
                 _bufferPosition += bytesToCopy;
                 _isPendingChunkWritten = false;
-                currentOffset += bytesToCopy;
-                bytesToProcess -= bytesToCopy;
-                _virtualPosition += bytesToCopy;
-
-                // Update virtual length if we're extending the file
-                if (_virtualPosition > _virtualLength)
-                {
-                    _virtualLength = _virtualPosition;
-                }
+                _virtualLength += bytesToCopy;
 
                 // If buffer is full, encrypt and write chunk
-                if (_bufferPosition == CLEARTEXT_CHUNK_SIZE)
+                if (_bufferPosition == _layout.CleartextSize)
                 {
-                    EncryptAndWriteChunk(_cleartextChunkBuffer.AsMemory(0, CLEARTEXT_CHUNK_SIZE));
+                    EncryptAndWriteChunk(_bufferPosition);
                     _bufferPosition = 0;
+                    _bufferedBytesOnDisk = 0;
                     _currentChunkNumber++; // Move to next chunk
+                    _isPendingChunkWritten = _outputStream.CanSeek; // the EOF block went along
                 }
             }
         }
 
-
-
-
-        private void DecryptChunkForUpdate(byte[] encryptedData, int encryptedLength, long chunkNumber)
+        /// <summary>
+        /// The chunks behind an existing header are replaced as a whole. What the new content doesn't cover would
+        /// follow its last chunk and make a UVF file invalid.
+        /// </summary>
+        private void RemoveOldBody()
         {
-            if (DebugLog.IsEnabled)
+            if (_hasOldBody && _layout.HasEofBlock && _outputStream.CanSeek)
             {
-                Console.WriteLine($"🔍 DecryptChunkForUpdate: chunkNumber={chunkNumber}, encryptedLength={encryptedLength}");
+                EncryptAndWriteChunk(0); // over the start of the old body, so that the file stays complete
+                _outputStream.SetLength(EmptyUvfFile.Size);
             }
-            
-            try
-            {
-                if (_cryptor.FileContentCryptor() is UvfLib.Core.V3.FileContentCryptorImpl v3Cryptor)
-                {
-                    // Extract nonce, ciphertext, and tag
-                    var nonce = encryptedData.AsSpan(0, UvfLib.Core.V3.Constants.GCM_NONCE_SIZE);
-                    var ciphertext = encryptedData.AsSpan(UvfLib.Core.V3.Constants.GCM_NONCE_SIZE, 
-                        encryptedLength - UvfLib.Core.V3.Constants.GCM_NONCE_SIZE - UvfLib.Core.V3.Constants.GCM_TAG_SIZE);
-                    var tag = encryptedData.AsSpan(encryptedLength - UvfLib.Core.V3.Constants.GCM_TAG_SIZE);
 
-                    if (DebugLog.IsEnabled)
-                    {
-                        Console.WriteLine($"🔍 Original nonce from chunk: {Convert.ToHexString(nonce)}");
-                        Console.WriteLine($"🔍 Ciphertext length: {ciphertext.Length}");
-                        Console.WriteLine($"🔍 Tag: {Convert.ToHexString(tag)}");
-                    }
-
-                    // CRITICAL: Preserve the original nonce for re-encryption
-                    nonce.CopyTo(_perChunkNonce);
-                    if (DebugLog.IsEnabled)
-                    {
-                        Console.WriteLine($"🔍 Preserved nonce in _perChunkNonce: {Convert.ToHexString(_perChunkNonce)}");
-                    }
-
-                    // Prepare AAD
-                    BinaryPrimitives.WriteInt64BigEndian(_aadBuffer.AsSpan(0, 8), chunkNumber);
-                    if (DebugLog.IsEnabled)
-                    {
-                        Console.WriteLine($"🔍 AAD for decryption: {Convert.ToHexString(_aadBuffer)}");
-                    }
-
-                    // Decrypt
-                    _fileContentAesGcm.Decrypt(nonce, ciphertext, tag, _cleartextChunkBuffer.AsSpan(0, ciphertext.Length), _aadBuffer);
-                    if (DebugLog.IsEnabled)
-                    {
-                        Console.WriteLine($"🔍 Successfully decrypted chunk {chunkNumber}");
-                        
-                        // Show first 20 bytes of decrypted content
-                        var preview = _cleartextChunkBuffer.AsSpan(0, Math.Min(20, ciphertext.Length));
-                        Console.WriteLine($"🔍 Decrypted content preview: '{Encoding.UTF8.GetString(preview)}'");
-                    }
-                    
-                    // Clear remaining buffer
-                    if (ciphertext.Length < CLEARTEXT_CHUNK_SIZE)
-                    {
-                        Array.Clear(_cleartextChunkBuffer, ciphertext.Length, CLEARTEXT_CHUNK_SIZE - ciphertext.Length);
-                    }
-                }
-                else if (_cryptor.FileContentCryptor() is Core.CryptomatorV8.FileContentCryptorImpl v8Cryptor)
-                {
-                    // Similar logic for CryptomatorV8
-                    var nonce = encryptedData.AsSpan(0, Core.CryptomatorV8.Constants.GCM_NONCE_SIZE);
-                    var ciphertext = encryptedData.AsSpan(Core.CryptomatorV8.Constants.GCM_NONCE_SIZE,
-                        encryptedLength - Core.CryptomatorV8.Constants.GCM_NONCE_SIZE - Core.CryptomatorV8.Constants.GCM_TAG_SIZE);
-                    var tag = encryptedData.AsSpan(encryptedLength - Core.CryptomatorV8.Constants.GCM_TAG_SIZE);
-
-                    // CRITICAL: Preserve the original nonce for re-encryption
-                    nonce.CopyTo(_perChunkNonce);
-
-                    // Prepare AAD
-                    BinaryPrimitives.WriteInt64BigEndian(_aadBuffer.AsSpan(0, 8), chunkNumber);
-
-                    // Decrypt
-                    _fileContentAesGcm.Decrypt(nonce, ciphertext, tag, _cleartextChunkBuffer.AsSpan(0, ciphertext.Length), _aadBuffer);
-                    
-                    // Clear remaining buffer
-                    if (ciphertext.Length < CLEARTEXT_CHUNK_SIZE)
-                    {
-                        Array.Clear(_cleartextChunkBuffer, ciphertext.Length, CLEARTEXT_CHUNK_SIZE - ciphertext.Length);
-                    }
-                }
-                else
-                {
-                    throw new NotSupportedException($"Unsupported FileContentCryptor type: {_cryptor.FileContentCryptor().GetType().FullName}");
-                }
-            }
-            catch (Exception ex)
-            {
-                if (DebugLog.IsEnabled)
-                {
-                    Console.WriteLine($"🔍 DecryptChunkForUpdate FAILED: {ex.Message}");
-                }
-                throw new InvalidOperationException($"Failed to decrypt existing chunk {chunkNumber} for update: {ex.Message}", ex);
-            }
-        }
-
-        private long GetChunkNumber(long position)
-        {
-            return position / CLEARTEXT_CHUNK_SIZE;
-        }
-
-        private int GetOffsetInChunk(long position)
-        {
-            return (int)(position % CLEARTEXT_CHUNK_SIZE);
+            _hasOldBody = false;
         }
 
         private long GetEncryptedChunkStartPosition(long chunkNumber)
         {
-            return _headerSize + (chunkNumber * CIPHERTEXT_CHUNK_SIZE);
+            return BlockLayout.FileHeaderSize + (chunkNumber * _layout.CiphertextSize);
         }
 
-        private void EncryptAndWriteChunk(ReadOnlyMemory<byte> cleartextChunk)
+        /// <summary>
+        /// Encrypts the first <paramref name="length"/> buffered bytes and writes them as the current chunk.
+        /// </summary>
+        private void EncryptAndWriteChunk(int length)
         {
-            // Check environment variable directly - works across AOT compilation boundary
-            bool isVerbose = DebugLog.IsEnabled;
+            if (!_outputStream.CanSeek)
+            {
+                _outputStream.Write(_ciphertextBuffer, 0, EncryptChunk(length));
+                return;
+            }
 
             // A flushed partial chunk is rewritten in place once later writes extend it, so every chunk is
             // written at its own slot rather than wherever the previous write left the stream.
-            if (_outputStream.CanSeek)
+            int size = EncryptChunk(length);
+            if (_layout.HasEofBlock && length == _layout.CleartextSize)
             {
+                size += _cipher.Encrypt(ReadOnlySpan<byte>.Empty, _ciphertextBuffer.AsSpan(size), _currentChunkNumber + 1);
+            }
+
+            try
+            {
+                _isStoredLengthKnown = false;
                 _outputStream.Position = GetEncryptedChunkStartPosition(_currentChunkNumber);
+                _outputStream.Write(_ciphertextBuffer, 0, size);
+                _isStoredLengthKnown = true;
             }
-            
-            if (isVerbose)
+            catch when (_layout.HasEofBlock)
             {
-                Console.WriteLine($"🔍 EncryptAndWriteChunk: chunkSize={cleartextChunk.Length}, _currentChunkNumber={_currentChunkNumber}");
+                TryRestoreLastFlush();
+                throw;
             }
-            
-            // Only generate new nonce if we haven't preserved one from decryption
-            // This happens for new chunks or when _perChunkNonce is all zeros
-            bool hasPreservedNonce = !_perChunkNonce.All(b => b == 0);
-            if (isVerbose)
-            {
-                Console.WriteLine($"🔍 hasPreservedNonce: {hasPreservedNonce}");
-            }
-            
-            if (!hasPreservedNonce)
+        }
+
+        private int EncryptChunk(int length) =>
+            _cipher.Encrypt(_cleartextChunkBuffer.AsSpan(0, length), _ciphertextBuffer, _currentChunkNumber);
+
+        /// <summary>
+        /// After a failed write (disk full), cuts the file back to what was there before, so that it stays readable.
+        /// </summary>
+        private void TryRestoreLastFlush()
         {
-            _random.GetBytes(_perChunkNonce);
-                if (isVerbose)
-                {
-                    Console.WriteLine($"🔍 Generated NEW random nonce: {Convert.ToHexString(_perChunkNonce)}");
-                }
-            }
-            else
+            try
             {
-                if (isVerbose)
-                {
-                    Console.WriteLine($"🔍 Using PRESERVED nonce: {Convert.ToHexString(_perChunkNonce)}");
-                }
+                long start = GetEncryptedChunkStartPosition(_currentChunkNumber);
+                _outputStream.SetLength(start);
+                _outputStream.Position = start;
+                _outputStream.Write(_ciphertextBuffer, 0, EncryptChunk(_bufferedBytesOnDisk));
             }
-
-            BinaryPrimitives.WriteInt64BigEndian(_aadBuffer.AsSpan(0, 8), _currentChunkNumber);
-            if (isVerbose)
+            catch (Exception)
             {
-                Console.WriteLine($"🔍 AAD for encryption: {Convert.ToHexString(_aadBuffer)}");
-                
-                // Show first 20 bytes of content being encrypted
-                var preview = cleartextChunk.Span.Slice(0, Math.Min(20, cleartextChunk.Length));
-                Console.WriteLine($"🔍 Content being encrypted: '{Encoding.UTF8.GetString(preview)}'");
-            }
-
-            // Handle both V3 and CryptomatorV8 implementations
-            if (_cryptor.FileContentCryptor() is UvfLib.Core.V3.FileContentCryptorImpl v3Cryptor)
-            {
-                // V3 implementation
-                int expectedEncryptedLength = UvfLib.Core.V3.Constants.GCM_NONCE_SIZE + cleartextChunk.Length + UvfLib.Core.V3.Constants.GCM_TAG_SIZE;
-                _ciphertextChunkBuffer.Slice(0, expectedEncryptedLength).Span.Clear();
-                
-                if (isVerbose)
-                {
-                    Console.WriteLine($"🔍 About to encrypt with V3 cryptor, expectedLength={expectedEncryptedLength}");
-                }
-                
-                v3Cryptor.EncryptChunk(
-                    _fileContentAesGcm,
-                    cleartextChunk,
-                    _ciphertextChunkBuffer, 
-                    _currentChunkNumber,
-                    _perChunkNonce, 
-                    _aadBuffer 
-                );
-                
-                int actualEncryptedLength = UvfLib.Core.V3.Constants.GCM_NONCE_SIZE + cleartextChunk.Length + UvfLib.Core.V3.Constants.GCM_TAG_SIZE;
-                
-                if (actualEncryptedLength != expectedEncryptedLength)
-                {
-                    throw new InvalidOperationException($"Encrypted length mismatch: expected {expectedEncryptedLength}, actual {actualEncryptedLength}");
-                }
-                
-                if (isVerbose)
-                {
-                    Console.WriteLine($"🔍 Encryption successful, writing {actualEncryptedLength} bytes to stream");
-                }
-                _outputStream.Write(_ciphertextChunkBuffer.Slice(0, actualEncryptedLength).Span);
-                
-                if (isVerbose)
-                {
-                    // Show the encrypted nonce that was written
-                    var writtenNonce = _ciphertextChunkBuffer.Span.Slice(0, UvfLib.Core.V3.Constants.GCM_NONCE_SIZE);
-                    Console.WriteLine($"🔍 Nonce written to file: {Convert.ToHexString(writtenNonce)}");
-                }
-                
-                // Clear preserved nonce after use
-                Array.Clear(_perChunkNonce, 0, _perChunkNonce.Length);
-                if (isVerbose)
-                {
-                    Console.WriteLine($"🔍 Cleared preserved nonce after encryption");
-                }
-            }
-            else if (_cryptor.FileContentCryptor() is Core.CryptomatorV8.FileContentCryptorImpl v8Cryptor)
-            {
-                // CryptomatorV8 implementation
-                int expectedEncryptedLength = Core.CryptomatorV8.Constants.GCM_NONCE_SIZE + cleartextChunk.Length + Core.CryptomatorV8.Constants.GCM_TAG_SIZE;
-                _ciphertextChunkBuffer.Slice(0, expectedEncryptedLength).Span.Clear();
-                
-                // Use preserved nonce if available, otherwise generate random nonce
-                byte[] nonce = new byte[Core.CryptomatorV8.Constants.GCM_NONCE_SIZE];
-                bool hasPreservedNonceV8 = !_perChunkNonce.All(b => b == 0);
-                if (hasPreservedNonceV8)
-                {
-                    Array.Copy(_perChunkNonce, nonce, Core.CryptomatorV8.Constants.GCM_NONCE_SIZE);
-                }
-                else
-                {
-                _random.GetBytes(nonce);
-                }
-                
-                // Copy nonce to the beginning of ciphertext buffer
-                nonce.CopyTo(_ciphertextChunkBuffer.Span);
-                
-                // Construct AAD: bigEndian(chunkNumber) . headerNonce (as per specification)
-                BinaryPrimitives.WriteInt64BigEndian(_aadBuffer.AsSpan(0, 8), _currentChunkNumber);
-                
-                // Encrypt using AES-GCM with proper AAD
-                byte[] ciphertext = new byte[cleartextChunk.Length];
-                byte[] tag = new byte[Core.CryptomatorV8.Constants.GCM_TAG_SIZE];
-                
-                _fileContentAesGcm.Encrypt(nonce, cleartextChunk.Span, ciphertext, tag, _aadBuffer);
-                
-                // Copy ciphertext and tag to the buffer
-                ciphertext.CopyTo(_ciphertextChunkBuffer.Span.Slice(Core.CryptomatorV8.Constants.GCM_NONCE_SIZE));
-                tag.CopyTo(_ciphertextChunkBuffer.Span.Slice(Core.CryptomatorV8.Constants.GCM_NONCE_SIZE + cleartextChunk.Length));
-                
-                _outputStream.Write(_ciphertextChunkBuffer.Slice(0, expectedEncryptedLength).Span);
-                
-                // Clear preserved nonce after use
-                Array.Clear(_perChunkNonce, 0, _perChunkNonce.Length);
-            }
-            else
-            {
-                throw new NotSupportedException($"Unsupported FileContentCryptor type: {_cryptor.FileContentCryptor().GetType().FullName}");
+                // The caller reports the first error; the storage does not even allow the repair.
             }
         }
 
@@ -467,12 +288,14 @@ namespace UvfLib.Vault.VaultHelpers
 
         private void WritePendingChunk()
         {
-            if (_bufferPosition == 0 || _isPendingChunkWritten)
+            // An empty chunk is written only as the EOF block.
+            if (_isPendingChunkWritten || (_bufferPosition == 0 && !_layout.HasEofBlock))
             {
                 return;
             }
 
-            EncryptAndWriteChunk(_cleartextChunkBuffer.AsMemory(0, _bufferPosition));
+            EncryptAndWriteChunk(_bufferPosition);
+            _bufferedBytesOnDisk = _bufferPosition;
             _isPendingChunkWritten = true;
         }
 
@@ -484,26 +307,21 @@ namespace UvfLib.Vault.VaultHelpers
                 {
                     try
                     {
-                        EnsureHeaderWritten();
-                        WritePendingChunk();
-                        _outputStream.Flush();
-                        
-                        // Force OS to sync to disk if it's a FileStream
-                        if (_outputStream is FileStream fileStream)
+                        if (!_isAbandoned)
                         {
-                            fileStream.Flush(true); // Force OS flush
+                            WriteRest();
                         }
                     }
                     finally
                     {
-                        _fileContentAesGcm?.Dispose(); 
-                        _fileHeader?.Dispose(); 
+                        _cipher.Dispose();
+                        _fileHeader.Dispose();
+                        CryptographicOperations.ZeroMemory(_cleartextChunkBuffer);
 
                         if (!_leaveOpen)
                         {
                             _outputStream?.Dispose();
                         }
-                        _random?.Dispose(); 
 #if DEBUG
                         _metrics?.Report();
 #endif
@@ -512,6 +330,19 @@ namespace UvfLib.Vault.VaultHelpers
                 _isDisposed = true;
             }
             base.Dispose(disposing);
+        }
+
+        private void WriteRest()
+        {
+            EnsureHeaderWritten();
+            WritePendingChunk();
+            _outputStream.Flush();
+
+            // Force OS to sync to disk if it's a FileStream
+            if (_outputStream is FileStream fileStream)
+            {
+                fileStream.Flush(true); // Force OS flush
+            }
         }
 
         private void CheckDisposed()
@@ -531,7 +362,7 @@ namespace UvfLib.Vault.VaultHelpers
         public override long Length => _virtualLength;
         public override long Position
         {
-            get => _virtualPosition;
+            get => _virtualLength;
             set => throw new NotSupportedException("Sequential EncryptingStream does not support seeking. Use OpenWriteAsync with requestRandomWrite=true for random write support.");
         }
 

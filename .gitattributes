@@ -1,0 +1,2 @@
+# Upstream spec test vectors must stay byte for byte; no line-ending conversion.
+**/TestVectors/** -text

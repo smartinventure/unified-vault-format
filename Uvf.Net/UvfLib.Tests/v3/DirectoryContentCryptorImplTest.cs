@@ -1,3 +1,4 @@
+using UvfLib.Tests.Uvf;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using UvfLib.Core.Common;
 using System;
@@ -7,6 +8,7 @@ using System.Diagnostics;
 using UvfLib.Tests.Common;
 using UvfLib.Core.V3;
 using UvfLib.Core.Api;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Tests.V3
 {
@@ -23,27 +25,11 @@ namespace UvfLib.Tests.V3
             // Use deterministic RNG for tests
             CSPRNG = SecureRandomMock.NULL_RANDOM;
 
-            // Setup masterkey with the new JWE payload format
-            // Simplified seeds to ensure HDm38i is the initial seed for root operations, matching original test intent.
-            string json = @"{
-                ""uvf.spec.version"": 1,
-                ""keys"": [
-                    { ""id"": ""AQAAAA=="", ""purpose"": ""org.cryptomator.masterkey"", ""alg"": ""AES-256-RAW"", ""value"": ""AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="" },
-                    { ""id"": ""AgAAAA=="", ""purpose"": ""org.cryptomator.hmacMasterkey"", ""alg"": ""HMAC-SHA256-RAW"", ""value"": ""BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="" }
-                ],
-                ""seeds"": [
-                    { ""id"": ""HDm38i"", ""value"": ""ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs"", ""created"": ""2023-01-01T00:00:00Z"" }
-                ],
-                ""kdf"": {
-                    ""type"": ""HKDF-SHA512"",
-                    ""salt"": ""NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8""
-                },
-                ""rootDirId"": ""dummyPreCalculatedRootDirIdOptional""
-            }";
-
-            masterkey = UVFMasterkey.FromDecryptedPayload(json);
-            // Now masterkey.GetFirstRevision() will be SeedIdToInt("HDm38i")
-            // and masterkey.GetRootDirId() will be derived using HDm38i's seed value.
+            int seedId = SeedId.Parse("HDm38g");
+            var seeds = new Dictionary<int, byte[]> { [seedId] = Base64Url.Decode("ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs") };
+            masterkey = new UVFMasterkeyImpl(seeds, Base64Url.Decode("NIlr89R7FhochyP4yuXZmDqCnQ0dBB3UZ2D-6oiIjr8"), seedId, seedId);
+            // Now masterkey.GetFirstRevision() is HDm38g
+            // and masterkey.GetRootDirId() will be derived using HDm38g's seed value.
             dirCryptor = (DirectoryContentCryptorImpl)CryptorProvider.ForScheme(CryptorProvider.Scheme.UVF_DRAFT).Provide(masterkey, CSPRNG).DirectoryContentCryptor();
         }
 
@@ -177,7 +163,7 @@ namespace UvfLib.Tests.V3
             {
                 Assert.ThrowsException<AuthenticationFailedException>(() =>
                 {
-                    dec.Decrypt("INVALIDamUJBS3u619f3yKOWlT2q_raURsHXhg==.uvf");
+                    dec.Decrypt("INVALIDamUJBS3u619f3yKOWlT2q_raURsHXhg.uvf");
                 });
             }
 
@@ -185,38 +171,36 @@ namespace UvfLib.Tests.V3
             [DisplayName("Decrypt file with incorrect seed")]
             public void TestDecryptMalformed3()
             {
-                DirectoryMetadataImpl differentRevision = new DirectoryMetadataImpl(
-                    DirectoryContentCryptorImplTest.masterkey.GetFirstRevision(),
-                    new byte[32]); // Removed null for children
+                using UVFMasterkeyImpl seeds = SpecVectors.Load(2).CreateMasterkey();
+                var right = new DirectoryMetadataImpl(seeds.GetInitialRevision(), new byte[32]);
+                var otherSeed = new DirectoryMetadataImpl(seeds.GetCurrentRevision(), new byte[32]);
+                Assert.AreNotEqual(right.SeedId, otherSeed.SeedId);
 
-                IDirectoryContentCryptor.Decrypting differentRevisionDec =
-                    DirectoryContentCryptorImplTest.dirCryptor.FileNameDecryptor(differentRevision);
-
-                Assert.ThrowsException<AuthenticationFailedException>(() =>
-                {
-                    differentRevisionDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg==.uvf");
-                });
+                AssertOnlyDecryptsWith(seeds, right, otherSeed);
             }
 
             [TestMethod]
             [DisplayName("Decrypt file with incorrect dirId")]
             public void TestDecryptMalformed4()
             {
-                // Create a different, but valid, 32-byte directory ID
-                byte[] differentDirId = new byte[32];
-                Array.Fill(differentDirId, (byte)0xFF); // Fill with a different value
+                using UVFMasterkeyImpl seeds = SpecVectors.Load(2).CreateMasterkey();
+                byte[] otherDirId = new byte[32];
+                Array.Fill(otherDirId, (byte)0xFF);
 
-                DirectoryMetadataImpl differentDirIdMetadata = new DirectoryMetadataImpl(
-                    DirectoryContentCryptorImplTest.masterkey.GetCurrentRevision(), // Use current revision like in setup
-                    differentDirId); // Removed null for children
+                AssertOnlyDecryptsWith(
+                    seeds,
+                    new DirectoryMetadataImpl(seeds.GetInitialRevision(), new byte[32]),
+                    new DirectoryMetadataImpl(seeds.GetInitialRevision(), otherDirId));
+            }
 
-                IDirectoryContentCryptor.Decrypting differentDirIdDec =
-                    DirectoryContentCryptorImplTest.dirCryptor.FileNameDecryptor(differentDirIdMetadata);
+            private static void AssertOnlyDecryptsWith(UVFMasterkeyImpl seeds, DirectoryMetadataImpl right, DirectoryMetadataImpl wrong)
+            {
+                DirectoryContentCryptor cryptor = CryptorProvider.ForScheme(CryptorProvider.Scheme.UVF_DRAFT)
+                    .Provide(seeds, CSPRNG).DirectoryContentCryptor();
+                string ciphertext = cryptor.FileNameEncryptor(right).Encrypt("file1.txt");
 
-                Assert.ThrowsException<AuthenticationFailedException>(() =>
-                {
-                    differentDirIdDec.Decrypt("NIWamUJBS3u619f3yKOWlT2q_raURsHXhg==.uvf");
-                });
+                Assert.AreEqual("file1.txt", cryptor.FileNameDecryptor(right).Decrypt(ciphertext));
+                Assert.ThrowsException<AuthenticationFailedException>(() => cryptor.FileNameDecryptor(wrong).Decrypt(ciphertext));
             }
         }
     }

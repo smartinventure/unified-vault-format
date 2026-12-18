@@ -4,9 +4,12 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
+using UvfLib.Core.Uvf;
 
 namespace UvfLib.Core.V3
 {
@@ -15,23 +18,33 @@ namespace UvfLib.Core.V3
     /// </summary>
     public sealed class FileHeaderCryptorImpl : FileHeaderCryptor
     {
-        private static readonly byte[] KDF_CONTEXT = System.Text.Encoding.ASCII.GetBytes("fileHeader");
-
         private readonly RevolvingMasterkey _masterkey;
         private readonly RandomNumberGenerator _random;
-        private readonly int _revision;
+        private readonly int _seedId;
+        private readonly byte _specVersion;
+        private readonly byte[] _kdfContext;
 
         /// <summary>
         /// Creates a new file header cryptor.
         /// </summary>
         /// <param name="masterkey">The masterkey</param>
         /// <param name="random">The random number generator</param>
-        /// <param name="revision">The revision of the masterkey to use</param>
-        public FileHeaderCryptorImpl(RevolvingMasterkey masterkey, RandomNumberGenerator random, int revision)
+        /// <param name="seedId">The seed that new headers refer to</param>
+        /// <param name="specVersion">The spec version of the vault, written to every header</param>
+        /// <param name="nodeType">What the headers belong to; selects the header key</param>
+        /// <exception cref="ArgumentOutOfRangeException">The spec version is not supported</exception>
+        public FileHeaderCryptorImpl(RevolvingMasterkey masterkey, RandomNumberGenerator random, int seedId, int specVersion, UvfNodeType nodeType)
         {
             _masterkey = masterkey ?? throw new ArgumentNullException(nameof(masterkey));
             _random = random ?? throw new ArgumentNullException(nameof(random));
-            _revision = revision;
+            if (!UvfSpec.SupportedVersions.Contains(specVersion))
+            {
+                throw new ArgumentOutOfRangeException(nameof(specVersion), specVersion, "Unsupported UVF spec version.");
+            }
+
+            _seedId = seedId;
+            _specVersion = (byte)specVersion;
+            _kdfContext = Encoding.ASCII.GetBytes(HeaderContext(nodeType));
         }
 
         /// <summary>
@@ -53,8 +66,7 @@ namespace UvfLib.Core.V3
                 // Create content key
                 DestroyableSecretKey contentKey = new DestroyableSecretKey(contentKeyBytes, Constants.CONTENT_ENC_ALG);
 
-                // Create header with current revision/seed ID
-                return new FileHeaderImpl(_revision, nonce, contentKey);
+                return new FileHeaderImpl(_seedId, nonce, contentKey);
             }
             finally
             {
@@ -93,58 +105,33 @@ namespace UvfLib.Core.V3
             }
 
             FileHeaderImpl headerImpl = FileHeaderImpl.Cast(header);
-            DestroyableSecretKey headerKey = null;
+            byte[] nonce = headerImpl.GetNonce();
+            byte[] result = new byte[FileHeaderImpl.SIZE];
 
+            Constants.UVF_MAGIC_BYTES.CopyTo(result, 0);
+            result[FileHeaderImpl.SPEC_VERSION_POS] = _specVersion;
+            BinaryPrimitives.WriteInt32BigEndian(result.AsSpan(FileHeaderImpl.SEED_ID_POS), headerImpl.GetSeedId());
+            nonce.CopyTo(result, FileHeaderImpl.NONCE_POS);
+
+            using AesGcm aesGcm = CreateHeaderCipher(headerImpl.GetSeedId());
+            byte[] contentKey = headerImpl.GetContentKey().GetEncoded();
             try
             {
-                // Derive header key from masterkey
-                headerKey = _masterkey.SubKey(headerImpl.GetSeedId(), 32, KDF_CONTEXT, "AES");
-
-                // Prepare result buffer
-                byte[] result = new byte[FileHeaderImpl.SIZE];
-
-                // Write general header
-                Buffer.BlockCopy(Constants.UVF_MAGIC_BYTES, 0, result, 0, Constants.UVF_MAGIC_BYTES.Length);
-                BinaryPrimitives.WriteInt32BigEndian(
-                    result.AsSpan(Constants.UVF_MAGIC_BYTES.Length, sizeof(int)),
-                    headerImpl.GetSeedId());
-
-                // Write nonce
-                byte[] nonce = headerImpl.GetNonce();
-                Buffer.BlockCopy(nonce, 0, result, FileHeaderImpl.NONCE_POS, FileHeaderImpl.NONCE_LEN);
-
-                // Create GCM parameters
-                byte[] aad = new byte[FileHeaderImpl.UVF_GENERAL_HEADERS_LEN];
-                Buffer.BlockCopy(result, 0, aad, 0, FileHeaderImpl.UVF_GENERAL_HEADERS_LEN);
-
-                try
-                {
-                    // Create a GCM instance
-                    using var aesGcm = new AesGcm(headerKey.GetEncoded());
-                    byte[] contentKeyData = headerImpl.GetContentKey().GetEncoded();
-                    byte[] tag = new byte[FileHeaderImpl.TAG_LEN];
-
-                    // Encrypt content key
-                    aesGcm.Encrypt(
-                        nonce,
-                        contentKeyData,
-                        result.AsSpan(FileHeaderImpl.CONTENT_KEY_POS, FileHeaderImpl.CONTENT_KEY_LEN),
-                        tag,
-                        aad);
-
-                    // Copy tag to result
-                    Buffer.BlockCopy(tag, 0, result, FileHeaderImpl.CONTENT_KEY_POS + FileHeaderImpl.CONTENT_KEY_LEN, FileHeaderImpl.TAG_LEN);
-
-                    return result;
-                }
-                catch (CryptographicException ex)
-                {
-                    throw new CryptoException("Error encrypting file header", ex);
-                }
+                aesGcm.Encrypt(
+                    nonce,
+                    contentKey,
+                    result.AsSpan(FileHeaderImpl.CONTENT_KEY_POS, FileHeaderImpl.CONTENT_KEY_LEN),
+                    result.AsSpan(FileHeaderImpl.CONTENT_KEY_POS + FileHeaderImpl.CONTENT_KEY_LEN, FileHeaderImpl.TAG_LEN),
+                    result.AsSpan(0, FileHeaderImpl.UVF_GENERAL_HEADERS_LEN));
+                return result;
+            }
+            catch (CryptographicException ex)
+            {
+                throw new CryptoException("Error encrypting file header", ex);
             }
             finally
             {
-                headerKey?.Dispose();
+                UvfLib.Core.Common.CryptographicOperations.ZeroMemory(contentKey);
             }
         }
 
@@ -153,69 +140,79 @@ namespace UvfLib.Core.V3
         /// </summary>
         /// <param name="ciphertextHeader">The encrypted header</param>
         /// <returns>The decrypted header</returns>
-        /// <exception cref="AuthenticationFailedException">If the header cannot be authenticated</exception>
+        /// <exception cref="InvalidCiphertextException">If the header is too short, does not start with the UVF signature, or names an unknown version or seed</exception>
+        /// <exception cref="AuthenticationFailedException">If the header cannot be authenticated, e.g. because it belongs to another node type</exception>
         public FileHeader DecryptHeader(ReadOnlyMemory<byte> ciphertextHeader)
         {
             if (ciphertextHeader.Length < FileHeaderImpl.SIZE)
             {
-                throw new ArgumentException("Malformed ciphertext header", nameof(ciphertextHeader));
+                throw new InvalidCiphertextException("Malformed ciphertext header: it is shorter than a header.");
             }
 
-            var ciphertextSpan = ciphertextHeader.Span;
-
-            // Check magic bytes
-            for (int i = 0; i < Constants.UVF_MAGIC_BYTES.Length; i++)
+            ReadOnlySpan<byte> bytes = ciphertextHeader.Span[..FileHeaderImpl.SIZE];
+            if (!bytes.StartsWith(Constants.UVF_MAGIC_BYTES))
             {
-                if (ciphertextSpan[i] != Constants.UVF_MAGIC_BYTES[i])
-                {
-                    throw new ArgumentException("Not a UVF file", nameof(ciphertextHeader));
-                }
+                throw new InvalidCiphertextException("Not a UVF file: the header does not start with the UVF signature.");
             }
 
-            // Extract seed ID
-            int seedId = BinaryPrimitives.ReadInt32BigEndian(
-                ciphertextSpan.Slice(Constants.UVF_MAGIC_BYTES.Length, sizeof(int)));
+            int specVersion = bytes[FileHeaderImpl.SPEC_VERSION_POS];
+            if (!UvfSpec.SupportedVersions.Contains(specVersion))
+            {
+                throw new InvalidCiphertextException($"The file header has the unsupported UVF spec version {specVersion}.");
+            }
 
-            // Extract nonce
-            byte[] nonce = ciphertextHeader.Slice(FileHeaderImpl.NONCE_POS, FileHeaderImpl.NONCE_LEN).ToArray();
+            int seedId = BinaryPrimitives.ReadInt32BigEndian(bytes[FileHeaderImpl.SEED_ID_POS..]);
+            if (!_masterkey.HasRevision(seedId))
+            {
+                throw new InvalidCiphertextException($"The file header refers to the seed {SeedId.ToText(seedId)}, which the vault does not have.");
+            }
 
-            // Extract AAD (general header)
-            byte[] aad = ciphertextHeader.Slice(0, FileHeaderImpl.UVF_GENERAL_HEADERS_LEN).ToArray();
-
-            // Extract ciphertext and tag
-            byte[] ciphertext = ciphertextHeader.Slice(FileHeaderImpl.CONTENT_KEY_POS, FileHeaderImpl.CONTENT_KEY_LEN).ToArray();
-            byte[] tag = ciphertextHeader.Slice(FileHeaderImpl.CONTENT_KEY_POS + FileHeaderImpl.CONTENT_KEY_LEN, FileHeaderImpl.TAG_LEN).ToArray();
-
-            DestroyableSecretKey headerKey = null;
+            ReadOnlySpan<byte> nonce = bytes.Slice(FileHeaderImpl.NONCE_POS, FileHeaderImpl.NONCE_LEN);
+            using AesGcm aesGcm = CreateHeaderCipher(seedId);
             byte[] contentKeyBytes = new byte[FileHeaderImpl.CONTENT_KEY_LEN];
-
             try
             {
-                // Derive header key from masterkey
-                headerKey = _masterkey.SubKey(seedId, 32, KDF_CONTEXT, "AES");
-
-                try
-                {
-                    // Decrypt with AES-GCM
-                    using var aesGcm = new AesGcm(headerKey.GetEncoded());
-                    aesGcm.Decrypt(nonce, ciphertext, tag, contentKeyBytes, aad);
-                }
-                catch (CryptographicException ex)
-                {
-                    throw new AuthenticationFailedException("Header authentication failed", ex);
-                }
-
-                // Create content key
-                DestroyableSecretKey contentKey = new DestroyableSecretKey(contentKeyBytes, Constants.CONTENT_ENC_ALG);
-
-                // Create and return header
-                return new FileHeaderImpl(seedId, nonce, contentKey);
+                aesGcm.Decrypt(
+                    nonce,
+                    bytes.Slice(FileHeaderImpl.CONTENT_KEY_POS, FileHeaderImpl.CONTENT_KEY_LEN),
+                    bytes.Slice(FileHeaderImpl.CONTENT_KEY_POS + FileHeaderImpl.CONTENT_KEY_LEN, FileHeaderImpl.TAG_LEN),
+                    contentKeyBytes,
+                    bytes[..FileHeaderImpl.UVF_GENERAL_HEADERS_LEN]);
+                return new FileHeaderImpl(
+                    seedId, nonce.ToArray(), new DestroyableSecretKey(contentKeyBytes, Constants.CONTENT_ENC_ALG));
+            }
+            catch (AuthenticationTagMismatchException ex)
+            {
+                throw new AuthenticationFailedException("Header authentication failed", ex);
             }
             finally
             {
-                headerKey?.Dispose();
                 UvfLib.Core.Common.CryptographicOperations.ZeroMemory(contentKeyBytes);
             }
         }
+
+        /// <summary>AES-GCM with the header key of a seed. No copy of the key is left outside of it.</summary>
+        private AesGcm CreateHeaderCipher(int seedId)
+        {
+            using DestroyableSecretKey headerKey =
+                _masterkey.SubKey(seedId, UvfSpec.Key32Length, _kdfContext, Constants.CONTENT_ENC_ALG);
+            byte[] keyBytes = headerKey.GetEncoded();
+            try
+            {
+                return new AesGcm(keyBytes, FileHeaderImpl.TAG_LEN);
+            }
+            finally
+            {
+                UvfLib.Core.Common.CryptographicOperations.ZeroMemory(keyBytes);
+            }
+        }
+
+        private static string HeaderContext(UvfNodeType nodeType) => nodeType switch
+        {
+            UvfNodeType.File => UvfSpec.FileHeaderContext,
+            UvfNodeType.Directory => UvfSpec.DirHeaderContext,
+            UvfNodeType.Symlink => UvfSpec.SymlinkHeaderContext,
+            _ => throw new ArgumentOutOfRangeException(nameof(nodeType), nodeType, "Unknown node type."),
+        };
     }
 }

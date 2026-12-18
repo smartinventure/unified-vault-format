@@ -13,12 +13,6 @@ namespace UvfLib.Core.Api
     public interface Masterkey : IDisposable
     {
         /// <summary>
-        /// Gets a copy of the raw key material. Caller is responsible for zeroing out the memory when done.
-        /// </summary>
-        /// <returns>The raw key material</returns>
-        byte[] GetRaw();
-
-        /// <summary>
         /// Securely destroys the key material.
         /// </summary>
         void Destroy();

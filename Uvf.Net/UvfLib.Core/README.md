@@ -6,10 +6,10 @@ UvfLib.Core is the open-source cryptographic foundation for Universal Vault Form
 
 ## Features
 
-- **UVF Format Support**: Complete implementation of Universal Vault Format v3
+- **UVF Format Support**: Unified Vault Format spec v2 (draft, with name shortening) and spec v1; new vaults are written as spec v2
 - **Cryptomator Compatibility**: Full support for Cryptomator v8 vault format
 - **Strong Cryptography**: AES-GCM, AES-SIV, HKDF, and other industry-standard algorithms
-- **Cross-Platform**: Built on .NET Standard 2.0 for maximum compatibility
+- **Cross-Platform**: Built on .NET 8, Native AOT compatible
 - **Open Source**: AGPL-3.0 licensed for transparency and security auditing (commercial licenses available on request)
 
 ## Architecture
@@ -18,7 +18,7 @@ UvfLib.Core is the open-source cryptographic foundation for Universal Vault Form
 
 - **`Api/`** - Public interfaces and contracts
 - **`Common/`** - Cryptographic utilities and helpers
-- **`V3/`** - UVF format implementation
+- **`Uvf/`, `Jwe/`, `V3/`** - UVF format implementation (spec constants and KDF, `vault.uvf`, content and names)
 - **`CryptomatorV8/`** - Cryptomator compatibility layer
 
 ### Key Classes

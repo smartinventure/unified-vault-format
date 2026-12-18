@@ -5,7 +5,7 @@ namespace UvfLib.Master.Abstractions
 {
     /// <summary>
     /// Translates between virtual vault paths and encrypted storage paths.
-    /// Handles both encrypted (complex directory structure) and unencrypted (simple .uvf appending) modes.
+    /// Only Cryptomator vaults use it; see <c>UvfNodeResolver</c> for UVF vaults.
     /// </summary>
     public interface IVaultPathTranslator : IDisposable
     {
@@ -15,11 +15,6 @@ namespace UvfLib.Master.Abstractions
         VaultFormat Format { get; }
 
         /// <summary>
-        /// Gets whether filename/directory encryption is enabled
-        /// </summary>
-        bool IsEncryptionEnabled { get; }
-
-        /// <summary>
         /// Gets the base storage path where files are stored
         /// </summary>
         string BaseStoragePath { get; }
@@ -27,12 +22,7 @@ namespace UvfLib.Master.Abstractions
         /// <summary>
         /// Translates a virtual path to the actual storage path where content is stored.
         /// 
-        /// ENCRYPTED MODE:
-        /// /folder/file.txt -> d/XX/YYYYYYYY/encrypted_file.c9r (Cryptomator)
-        /// /folder/file.txt -> d/XX/YYYYYYYY/encrypted_file.uvf (UVF)
-        /// 
-        /// UNENCRYPTED MODE:
-        /// /folder/file.txt -> folder/file.txt.uvf
+        /// /folder/file.txt -> d/XX/YYYYYYYY/encrypted_file.c9r
         /// </summary>
         /// <param name="virtualPath">Virtual path relative to vault root</param>
         /// <returns>Storage path translation result</returns>
@@ -70,12 +60,12 @@ namespace UvfLib.Master.Abstractions
         public string StoragePath { get; set; } = "";
 
         /// <summary>
-        /// Encrypted filename (only relevant in encrypted mode)
+        /// Encrypted filename
         /// </summary>
         public string EncryptedFilename { get; set; } = "";
 
         /// <summary>
-        /// Directory where content is stored (may differ from parent directory in encrypted mode)
+        /// Directory where content is stored
         /// </summary>
         public string ContentDirectoryPath { get; set; } = "";
 
@@ -85,14 +75,9 @@ namespace UvfLib.Master.Abstractions
         public bool RequiresDirectoryCreation { get; set; }
 
         /// <summary>
-        /// Parent directory metadata (for encrypted mode)
+        /// Parent directory metadata
         /// </summary>
         public DirectoryMetadata? ParentMetadata { get; set; }
-
-        /// <summary>
-        /// Whether this is in encrypted or unencrypted mode
-        /// </summary>
-        public bool IsEncrypted { get; set; }
     }
 
     /// <summary>
@@ -106,12 +91,12 @@ namespace UvfLib.Master.Abstractions
         public string ContentStoragePath { get; set; } = "";
 
         /// <summary>
-        /// Reference directory path (for Cryptomator encrypted mode)
+        /// Reference directory path (for Cryptomator)
         /// </summary>
         public string ReferenceDirectoryPath { get; set; } = "";
 
         /// <summary>
-        /// Directory metadata (for encrypted mode)
+        /// Directory metadata
         /// </summary>
         public DirectoryMetadata? DirectoryMetadata { get; set; }
 
@@ -119,11 +104,6 @@ namespace UvfLib.Master.Abstractions
         /// Whether this was a new directory creation
         /// </summary>
         public bool IsNewDirectory { get; set; }
-
-        /// <summary>
-        /// Whether this directory is in encrypted mode
-        /// </summary>
-        public bool IsEncrypted { get; set; }
     }
 
     /// <summary>

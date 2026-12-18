@@ -47,6 +47,7 @@ public final class VaultDemo {
     private static final int TITAN_VAULT_SUCCESS = 0;
     private static final int TITAN_VAULT_FORMAT_CRYPTOMATOR = 0;
     private static final int TITAN_VAULT_FORMAT_UVF = 1;
+    private static final int TITAN_VAULT_NAME_SHORTENING_RECOMMENDED = 0;
     private static final int MAX_LIST = 256;
 
     /** JNA mapping of the native C ABI. Strings are passed as UTF-8 bytes + explicit length. */
@@ -58,9 +59,9 @@ public final class VaultDemo {
         void titan_vault_free_string(Pointer p);
 
         int titan_vault_create_uvf_vault(byte[] path, int pathLen, byte[] pwd, int pwdLen,
-                                         int encryptFilenames, int kdfMethod, int kdfIterations);
+                                         int nameShorteningThreshold, int kdfMethod, int kdfIterations);
         Pointer titan_vault_load_uvf_vault(byte[] path, int pathLen, byte[] pwd, int pwdLen,
-                                           byte[] userId, int userIdLen);
+                                           byte[] userId, int userIdLen, byte[] seedPins, int seedPinCount);
         int titan_vault_create_cryptomator_vault(byte[] path, int pathLen, byte[] pwd, int pwdLen);
         Pointer titan_vault_load_cryptomator_vault(byte[] path, int pathLen, byte[] pwd, int pwdLen);
         int titan_vault_close_vault(Pointer handle);
@@ -89,22 +90,28 @@ public final class VaultDemo {
         int titan_vault_close_stream(Pointer stream);
 
         // UVF multi-user / key management — these operate on the vault PATH (vault need not be open).
+        // Every change of vault.uvf ends in: seed pins in, new seed digests out (unsigned char**, int*).
+        // This demo keeps no pins (null in, null out); see the Python or C++ demo for how to keep them.
         int titan_vault_add_user(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen,
-                                 byte[] userId, int userIdLen, byte[] userPwd, int userPwdLen);
+                                 byte[] userId, int userIdLen, byte[] userPwd, int userPwdLen,
+                                 byte[] seedPins, int seedPinCount, Pointer newSeedDigests, IntByReference newSeedDigestCount);
         int titan_vault_get_vault_users(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen,
-                                        Pointer usersBuffer, IntByReference maxUsers);
-        int titan_vault_rotate_keys(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen, int vaultFormat);
+                                        byte[] seedPins, int seedPinCount,
+                                        Pointer usersBuffer, Pointer fingerprintsBuffer, IntByReference maxUsers);
+        int titan_vault_rotate_keys(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen,
+                                 byte[] seedPins, int seedPinCount, Pointer newSeedDigests, IntByReference newSeedDigestCount);
 
         // UVF public-key (asymmetric) membership. pub/priv buffers + in/out int* sizes.
         int titan_vault_generate_user_keypair(byte[] password, int passwordLen,
                                               byte[] pubBuffer, IntByReference pubSize,
                                               byte[] privBuffer, IntByReference privSize);
         int titan_vault_add_user_by_public_key(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen,
-                                               byte[] userId, int userIdLen, byte[] publicKey, int publicKeyLen);
+                                               byte[] userId, int userIdLen, byte[] publicKey, int publicKeyLen,
+                                 byte[] seedPins, int seedPinCount, Pointer newSeedDigests, IntByReference newSeedDigestCount);
         Pointer titan_vault_load_uvf_vault_with_key(byte[] path, int pathLen,
                                                     byte[] encryptedPrivKey, int encryptedPrivKeyLen,
-                                                    byte[] keyPwd, int keyPwdLen, byte[] userId, int userIdLen);
-        int titan_vault_rotate_keys_pubkey(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen);
+                                                    byte[] keyPwd, int keyPwdLen, byte[] userId, int userIdLen,
+                                                    byte[] seedPins, int seedPinCount);
 
         // Library / maintenance utilities (operate on the vault PATH; the vault need not be open).
         int titan_vault_detect_vault_format(byte[] path, int pathLen);
@@ -114,12 +121,15 @@ public final class VaultDemo {
         int titan_vault_change_cryptomator_password(byte[] path, int pathLen,
                                                     byte[] oldPwd, int oldPwdLen, byte[] newPwd, int newPwdLen);
         int titan_vault_change_uvf_admin_password(byte[] path, int pathLen,
-                                                  byte[] oldPwd, int oldPwdLen, byte[] newPwd, int newPwdLen);
+                                                  byte[] oldPwd, int oldPwdLen, byte[] newPwd, int newPwdLen,
+                                 byte[] seedPins, int seedPinCount, Pointer newSeedDigests, IntByReference newSeedDigestCount);
         int titan_vault_change_uvf_user_password(byte[] path, int pathLen,
                                                  byte[] adminPwd, int adminPwdLen, byte[] userId, int userIdLen,
-                                                 byte[] newUserPwd, int newUserPwdLen);
+                                                 byte[] newUserPwd, int newUserPwdLen,
+                                 byte[] seedPins, int seedPinCount, Pointer newSeedDigests, IntByReference newSeedDigestCount);
         int titan_vault_remove_user(byte[] path, int pathLen, byte[] adminPwd, int adminPwdLen,
-                                    byte[] userId, int userIdLen);
+                                    byte[] userId, int userIdLen,
+                                 byte[] seedPins, int seedPinCount, Pointer newSeedDigests, IntByReference newSeedDigestCount);
 
         // Text convenience (UTF-8). read_all_text returns a heap char* that must be freed.
         int titan_vault_write_all_text(Pointer handle, byte[] path, int pathLen, byte[] text, int textLen);
@@ -238,7 +248,7 @@ public final class VaultDemo {
         int plen = pwd.length;
 
         // Create the vault.
-        if (format.equals("uvf")) check(lib, lib.titan_vault_create_uvf_vault(vpath, vlen, pwd, plen, 1, 0, 0), "create_uvf_vault");
+        if (format.equals("uvf")) check(lib, lib.titan_vault_create_uvf_vault(vpath, vlen, pwd, plen, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), "create_uvf_vault");
         else check(lib, lib.titan_vault_create_cryptomator_vault(vpath, vlen, pwd, plen), "create_cryptomator_vault");
 
         Pointer handle = openVault(lib, format, vaultDir, password, null, null);
@@ -421,16 +431,12 @@ public final class VaultDemo {
 
         // 5/6. UVF-only: key rotation, then multi-user (all operate on the vault path).
         if (format.equals("uvf")) {
-            // Key rotation must run while the vault is admin-only (the lib refuses to rotate a vault that
-            // has extra users, since it would need every user's password to re-wrap the keys).
-            int rc = lib.titan_vault_rotate_keys(vpath, vlen, pwd, plen, TITAN_VAULT_FORMAT_UVF);
-            if (rc == TITAN_VAULT_SUCCESS) System.out.println("  Key rotation tests for UVF: PASSED");
-            else if (lastError(lib).toLowerCase(Locale.ROOT).contains("not implemented")) System.out.println("  Key rotation tests for UVF: SKIPPED (not implemented)");
-            else { state.failed++; System.out.println("  Key rotation tests for UVF: FAILED — " + lastError(lib)); }
+            // Key rotation adds a seed for everything created from then on.
+            Runnable rotate = () -> check(lib, lib.titan_vault_rotate_keys(vpath, vlen, pwd, plen, null, 0, null, null), "rotate_keys");
+            section(state, "Key rotation", format, rotate::run);
 
             // Public-key (asymmetric) membership: admin grants access to a public key, the user opens with
-            // their private key, and the admin can rotate the key without the member's password. Runs before
-            // the password Multi-user section so only admin + the public-key user exist at rotation time.
+            // their private key, and the admin can rotate the key without the member's password.
             section(state, "Public-key multi-user", format, () -> {
                 final String bob = "bob", keyPw = "bob-key-pass-123";
 
@@ -445,11 +451,11 @@ public final class VaultDemo {
 
                 // 2. Grant bob access by PUBLIC key (admin needs no password from bob).
                 byte[] bobId = utf8(bob);
-                check(lib, lib.titan_vault_add_user_by_public_key(vpath, vlen, pwd, plen, bobId, bobId.length, publicKey, publicKey.length), "add_user_by_public_key");
+                check(lib, lib.titan_vault_add_user_by_public_key(vpath, vlen, pwd, plen, bobId, bobId.length, publicKey, publicKey.length, null, 0, null, null), "add_user_by_public_key");
 
                 // 3. Open the vault as bob with his PRIVATE key and read the admin-written file.
                 Runnable readAsBob = () -> {
-                    Pointer h = lib.titan_vault_load_uvf_vault_with_key(vpath, vlen, encryptedPrivateKey, encryptedPrivateKey.length, keyPwBuf, keyPwBuf.length, bobId, bobId.length);
+                    Pointer h = lib.titan_vault_load_uvf_vault_with_key(vpath, vlen, encryptedPrivateKey, encryptedPrivateKey.length, keyPwBuf, keyPwBuf.length, bobId, bobId.length, null, 0);
                     if (isNull(h)) throw new RuntimeException("load as bob failed: " + lastError(lib));
                     try {
                         byte[] buf = new byte[4096];
@@ -461,8 +467,8 @@ public final class VaultDemo {
                 readAsBob.run();
                 System.out.println("    opened as bob (public-key user) and read the admin file OK");
 
-                // 4. Rotate the key for public-key members — admin alone, no bob password — then bob still reads.
-                check(lib, lib.titan_vault_rotate_keys_pubkey(vpath, vlen, pwd, plen), "rotate_keys_pubkey");
+                // 4. Rotate the key — admin alone, no bob password — then bob still reads.
+                rotate.run();
                 readAsBob.run();
                 System.out.println("    rotated keys (no member password) and bob still reads OK");
             });
@@ -471,36 +477,30 @@ public final class VaultDemo {
                 final String alice = "alice", alicePw = "alice-passphrase-123";
                 byte[] aliceId = utf8(alice);
                 byte[] alicePwBuf = utf8(alicePw);
-                check(lib, lib.titan_vault_add_user(vpath, vlen, pwd, plen, aliceId, aliceId.length, alicePwBuf, alicePwBuf.length), "add_user");
-                int n = lib.titan_vault_get_vault_users(vpath, vlen, pwd, plen, listBuffer(), listMax());
+                check(lib, lib.titan_vault_add_user(vpath, vlen, pwd, plen, aliceId, aliceId.length, alicePwBuf, alicePwBuf.length, null, 0, null, null), "add_user");
+                int n = lib.titan_vault_get_vault_users(vpath, vlen, pwd, plen, null, 0, listBuffer(), null, listMax());
                 if (n < 0) throw new SectionException("get_vault_users rc=" + n + ": " + lastError(lib));
                 List<String> users = readStringArray(lib, lastEntriesBuffer, n);
                 System.out.println("    vault users: " + json(users));
                 if (!users.contains(alice)) throw new SectionException("added user not listed (got " + json(users) + ")");
 
-                // Best-effort: open as the new user and read the admin-written file. This currently fails
-                // because LoadMultiUserUvfVaultAsync runs filename-encryption detection without the userId
-                // (VaultManager.cs) — a known library limitation, reported (not failed) here.
+                // Open as the new user and read the admin-written file.
+                Pointer ah = openVault(lib, "uvf", vaultDir, password, alice, alicePw);
+                if (isNull(ah)) throw new SectionException("load as alice failed: " + lastError(lib));
                 try {
-                    Pointer ah = openVault(lib, "uvf", vaultDir, password, alice, alicePw);
-                    if (isNull(ah)) throw new RuntimeException(lastError(lib));
-                    try {
-                        byte[] buf = new byte[4096];
-                        IntByReference size = new IntByReference(buf.length);
-                        check(lib, lib.titan_vault_read_file(ah, persistPath, persistPath.length, buf, size), "read as alice");
-                        if (!Arrays.equals(Arrays.copyOf(buf, size.getValue()), persistPayload)) throw new RuntimeException("alice read mismatch");
-                        System.out.println("    opened as second user and read the admin-written file OK");
-                    } finally { lib.titan_vault_close_vault(ah); }
-                } catch (Exception e) {
-                    System.out.println("    ⚠ opening as a secondary user is not yet supported by the library: " + e.getMessage());
-                }
+                    byte[] buf = new byte[4096];
+                    IntByReference size = new IntByReference(buf.length);
+                    check(lib, lib.titan_vault_read_file(ah, persistPath, persistPath.length, buf, size), "read as alice");
+                    if (!Arrays.equals(Arrays.copyOf(buf, size.getValue()), persistPayload)) throw new SectionException("alice read mismatch");
+                    System.out.println("    opened as second user and read the admin-written file OK");
+                } finally { lib.titan_vault_close_vault(ah); }
 
                 // Change a member's password (admin-driven), then remove the member and confirm they're gone.
                 String aliceNewPwStr = "alice-passphrase-456";
                 byte[] aliceNewPw = utf8(aliceNewPwStr);
-                check(lib, lib.titan_vault_change_uvf_user_password(vpath, vlen, pwd, plen, aliceId, aliceId.length, aliceNewPw, aliceNewPw.length), "change_uvf_user_password");
-                check(lib, lib.titan_vault_remove_user(vpath, vlen, pwd, plen, aliceId, aliceId.length), "remove_user");
-                int n2 = lib.titan_vault_get_vault_users(vpath, vlen, pwd, plen, listBuffer(), listMax());
+                check(lib, lib.titan_vault_change_uvf_user_password(vpath, vlen, pwd, plen, aliceId, aliceId.length, aliceNewPw, aliceNewPw.length, null, 0, null, null), "change_uvf_user_password");
+                check(lib, lib.titan_vault_remove_user(vpath, vlen, pwd, plen, aliceId, aliceId.length, null, 0, null, null), "remove_user");
+                int n2 = lib.titan_vault_get_vault_users(vpath, vlen, pwd, plen, null, 0, listBuffer(), null, listMax());
                 List<String> users2 = readStringArray(lib, lastEntriesBuffer, Math.max(n2, 0));
                 if (users2.contains(alice)) throw new SectionException("removed user still listed (got " + json(users2) + ")");
                 System.out.println("    changed alice's password, then removed alice; users now: " + json(users2));
@@ -523,7 +523,7 @@ public final class VaultDemo {
 
             String newPwStr = password + "-rotated";
             byte[] newPw = utf8(newPwStr);
-            if (format.equals("uvf")) check(lib, lib.titan_vault_change_uvf_admin_password(vpath, vlen, pwd, plen, newPw, newPw.length), "change_uvf_admin_password");
+            if (format.equals("uvf")) check(lib, lib.titan_vault_change_uvf_admin_password(vpath, vlen, pwd, plen, newPw, newPw.length, null, 0, null, null), "change_uvf_admin_password");
             else check(lib, lib.titan_vault_change_cryptomator_password(vpath, vlen, pwd, plen, newPw, newPw.length), "change_cryptomator_password");
             Pointer h3 = openVault(lib, format, vaultDir, newPwStr, null, null);
             if (isNull(h3)) throw new SectionException("reopen after password change failed: " + lastError(lib));
@@ -546,7 +546,7 @@ public final class VaultDemo {
             String pw = userPassword != null ? userPassword : password;
             byte[] pwd = utf8(pw);
             byte[] uid = userId != null ? utf8(userId) : null;
-            return lib.titan_vault_load_uvf_vault(vpath, vpath.length, pwd, pwd.length, uid, uid != null ? uid.length : 0);
+            return lib.titan_vault_load_uvf_vault(vpath, vpath.length, pwd, pwd.length, uid, uid != null ? uid.length : 0, null, 0);
         }
         byte[] pwd = utf8(password);
         return lib.titan_vault_load_cryptomator_vault(vpath, vpath.length, pwd, pwd.length);
@@ -636,10 +636,10 @@ public final class VaultDemo {
             int vlen = vpath.length;
             byte[] pwd = utf8(password);
             int plen = pwd.length;
-            if (format.equals("uvf")) check(lib, lib.titan_vault_create_uvf_vault(vpath, vlen, pwd, plen, 1, 0, 0), "create_uvf_vault");
+            if (format.equals("uvf")) check(lib, lib.titan_vault_create_uvf_vault(vpath, vlen, pwd, plen, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), "create_uvf_vault");
             else check(lib, lib.titan_vault_create_cryptomator_vault(vpath, vlen, pwd, plen), "create_cryptomator_vault");
             Pointer handle = format.equals("uvf")
-                ? lib.titan_vault_load_uvf_vault(vpath, vlen, pwd, plen, null, 0)
+                ? lib.titan_vault_load_uvf_vault(vpath, vlen, pwd, plen, null, 0, null, 0)
                 : lib.titan_vault_load_cryptomator_vault(vpath, vlen, pwd, plen);
             if (isNull(handle)) throw new RuntimeException("load failed: " + lastError(lib));
 
@@ -792,6 +792,7 @@ public final class VaultDemo {
         return out;
     }
 
+    // MAX_LIST slots are enough for the few entries this demo lists. A larger directory gives INSUFFICIENT_BUFFER (-6) with the size in max_entries, and the demo stops with that error; the Python, C++ and Rust demos show the retry with that size.
     private static List<String> listDir(TitanVault lib, Pointer handle, String dirPath) {
         byte[] dp = utf8(dirPath);
         int n = lib.titan_vault_list_directory(handle, dp, dp.length, listBuffer(), listMax());

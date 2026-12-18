@@ -29,7 +29,7 @@ namespace UvfLib.Tests.integration
             char[] alicePw = "alice-pass-456".ToCharArray();
             try
             {
-                using (var vmAdmin = await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, admin, encryptFilenames: true, kdfParams: null))
+                using (var vmAdmin = await VaultManager.CreateUvfVaultAsync(vaultDir, admin))
                 {
                     await WriteAllAsync(vmAdmin.EncryptingStorage, "/secret.txt", Content);
                 }
@@ -54,7 +54,7 @@ namespace UvfLib.Tests.integration
             string vaultFile = Path.Combine(vaultDir, "vault.uvf");
             try
             {
-                using (var vm = await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, admin, encryptFilenames: true, kdfParams: null))
+                using (var vm = await VaultManager.CreateUvfVaultAsync(vaultDir, admin))
                 {
                     await WriteAllAsync(vm.EncryptingStorage, "/before.txt", Content);
                 }
@@ -75,19 +75,19 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
-        public async Task Uvf_MultiUser_RotateKeys_IsBlockedWithClearError()
+        public async Task Uvf_MultiUser_RotateKeys_KeepsEveryUser()
         {
-            string vaultDir = NewVaultDir("rotate-blocked");
+            string vaultDir = NewVaultDir("rotate-users");
             char[] admin = "admin-pass-123".ToCharArray();
             try
             {
-                using (await VaultManager.CreateMultiUserUvfVaultAsync(vaultDir, admin, encryptFilenames: true, kdfParams: null)) { }
+                using (await VaultManager.CreateUvfVaultAsync(vaultDir, admin)) { }
                 await VaultManager.AddUserToVaultAsync(vaultDir, "admin-pass-123".ToCharArray(), "bob", "bob-pass-789".ToCharArray());
 
-                // With a non-admin user present, rotation is refused with a clear InvalidOperationException
-                // (not a generic NotImplementedException).
-                await Assert.ThrowsExceptionAsync<InvalidOperationException>(
-                    () => VaultManager.RotateVaultKeysAsync(vaultDir, "admin-pass-123".ToCharArray()));
+                await VaultManager.RotateVaultKeysAsync(vaultDir, "admin-pass-123".ToCharArray());
+
+                using VaultManager bob = await VaultManager.LoadUvfVaultAsync(vaultDir, "bob-pass-789".ToCharArray(), "bob");
+                Assert.AreEqual(2, bob.SeedDigests.Count);
             }
             finally { TryDelete(vaultDir); }
         }

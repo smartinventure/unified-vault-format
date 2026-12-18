@@ -1,8 +1,8 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using UvfLib.Core.Api;
-using UvfLib.Core.Jwe;
 
 namespace UvfLib.Core.Common
 {
@@ -11,6 +11,9 @@ namespace UvfLib.Core.Common
     /// </summary>
     public static class JsonSerialization
     {
+        private const string ReflectionReason =
+            "Types other than MasterkeyFile and KeyDerivationParameters are serialized with reflection.";
+
         private static readonly JsonSerializerOptions _options = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -24,14 +27,14 @@ namespace UvfLib.Core.Common
         /// <typeparam name="T">The type of the object</typeparam>
         /// <param name="obj">The object to serialize</param>
         /// <returns>The JSON string</returns>
+        [RequiresUnreferencedCode(ReflectionReason)]
+        [RequiresDynamicCode(ReflectionReason)]
         public static string ToJson<T>(T obj)
         {
             if (obj == null)
                 throw new ArgumentNullException(nameof(obj));
 
             // For AOT compatibility, try to use UvfJsonContext first for known types
-            if (typeof(T) == typeof(UvfMasterkeyPayload))
-                return JsonSerializer.Serialize((UvfMasterkeyPayload)(object)obj!, UvfJsonContext.Default.UvfMasterkeyPayload);
             if (typeof(T) == typeof(MasterkeyFile))
                 return JsonSerializer.Serialize((MasterkeyFile)(object)obj!, UvfJsonContext.Default.MasterkeyFile);
             if (typeof(T) == typeof(KeyDerivationParameters))
@@ -47,15 +50,14 @@ namespace UvfLib.Core.Common
         /// <typeparam name="T">The type of the object</typeparam>
         /// <param name="json">The JSON string</param>
         /// <returns>The deserialized object</returns>
+        [RequiresUnreferencedCode(ReflectionReason)]
+        [RequiresDynamicCode(ReflectionReason)]
         public static T FromJson<T>(string json)
         {
             if (string.IsNullOrEmpty(json))
                 throw new ArgumentNullException(nameof(json));
 
             // For AOT compatibility, try to use UvfJsonContext first for known types
-            if (typeof(T) == typeof(UvfMasterkeyPayload))
-                return (T)(object)(JsonSerializer.Deserialize<UvfMasterkeyPayload>(json, UvfJsonContext.Default.UvfMasterkeyPayload) ?? 
-                    throw new InvalidOperationException("Deserialization returned null"));
             if (typeof(T) == typeof(MasterkeyFile))
                 return (T)(object)(JsonSerializer.Deserialize<MasterkeyFile>(json, UvfJsonContext.Default.MasterkeyFile) ?? 
                     throw new InvalidOperationException("Deserialization returned null"));
@@ -74,6 +76,8 @@ namespace UvfLib.Core.Common
         /// <param name="json">The JSON string</param>
         /// <param name="type">The type of the object</param>
         /// <returns>The deserialized object</returns>
+        [RequiresUnreferencedCode(ReflectionReason)]
+        [RequiresDynamicCode(ReflectionReason)]
         public static object FromJson(string json, Type type)
         {
             if (string.IsNullOrEmpty(json))
@@ -91,6 +95,8 @@ namespace UvfLib.Core.Common
         /// <typeparam name="T">The type of the object</typeparam>
         /// <param name="obj">The object to clone</param>
         /// <returns>A clone of the object</returns>
+        [RequiresUnreferencedCode(ReflectionReason)]
+        [RequiresDynamicCode(ReflectionReason)]
         public static T Clone<T>(T obj)
         {
             if (obj == null)

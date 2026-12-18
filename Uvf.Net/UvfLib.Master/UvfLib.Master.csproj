@@ -19,7 +19,7 @@
     <RepositoryUrl>https://github.com/smartinventure/unified-vault-format</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/smartinventure/unified-vault-format</PackageProjectUrl>
-    <Version>1.0.12</Version>
+    <Version>2.0.0-beta.1</Version>
   </PropertyGroup>
   
   <!-- Release-only AOT Configuration -->
@@ -30,7 +30,9 @@
     <IsAotCompatible>true</IsAotCompatible>
     <NativeLib>Shared</NativeLib>
     <SelfContained>true</SelfContained>
-    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <!-- Without -r, build for the machine that builds (win-x64, linux-x64, linux-arm64, osx-arm64, ...),
+         so "dotnet test -c Release" works on every OS. A publish for another platform passes -r. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
     <Optimize>true</Optimize>
     <DebugType>embedded</DebugType>
     <TrimMode>full</TrimMode>
@@ -47,7 +49,11 @@
   </PropertyGroup>
   
   <ItemGroup>
-    <PackageReference Include="SmartInVenture.StorageLib" Version="2.2.1" />
+    <InternalsVisibleTo Include="UvfLib.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SmartInVenture.StorageLib" Version="2.3.2" />
     <ProjectReference Include="..\UvfLib.Core\UvfLib.Core.csproj" />
     <ProjectReference Include="..\UvfLib.Vault\UvfLib.Vault.csproj" />
   </ItemGroup>
@@ -65,12 +71,16 @@
     <Message Text="📂 Setting up distribution directory: $(DistPath)" Importance="high" />
     <MakeDir Directories="$(DistPath)" />
     
+    <!-- The native library is TitanVault.dll on Windows, TitanVault.so on Linux, TitanVault.dylib on macOS. -->
     <ItemGroup>
-      <FilesToCopy Include="$(PublishDir)TitanVault.dll" />
+      <FilesToCopy Include="$(PublishDir)TitanVault.dll" Condition="Exists('$(PublishDir)TitanVault.dll')" />
+      <FilesToCopy Include="$(PublishDir)TitanVault.so" Condition="Exists('$(PublishDir)TitanVault.so')" />
+      <FilesToCopy Include="$(PublishDir)TitanVault.dylib" Condition="Exists('$(PublishDir)TitanVault.dylib')" />
       <FilesToCopy Include="$(PublishDir)TitanVault.pdb" Condition="Exists('$(PublishDir)TitanVault.pdb')" />
     </ItemGroup>
     
-    <Copy SourceFiles="@(FilesToCopy)" DestinationFolder="$(DistPath)" />
+    <Error Condition="'@(FilesToCopy)' == ''" Text="The AOT publish produced no TitanVault native library in $(PublishDir)." />
+    <Copy SourceFiles="@(FilesToCopy)" DestinationFolder="$(DistPath)" SkipUnchangedFiles="true" />
     <Message Text="✅ Copied TitanVault native library to $(DistPath)" Importance="high" />
     <Message Text="🎯 DemoApp is now ready to use the native AOT library!" Importance="high" />
   </Target>
@@ -83,7 +93,7 @@
       <AotOutput>$(OutputPath)publish\</AotOutput>
     </PropertyGroup>
     
-    <Exec Command="dotnet publish $(MSBuildProjectFile) -c $(Configuration) -r win-x64 --self-contained true -p:PublishAot=true -o $(AotOutput)" 
+    <Exec Command="dotnet publish $(MSBuildProjectFile) -c $(Configuration) -r $(RuntimeIdentifier) --self-contained true -p:PublishAot=true -o $(AotOutput)" 
           ContinueOnError="false" />
     
     <Message Text="✅ Auto-AOT compilation completed" Importance="high" />

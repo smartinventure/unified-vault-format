@@ -18,9 +18,9 @@ namespace UvfLib.Core.V3
         public const string CONTENT_ENC_ALG = "AES";
         
         /// <summary>
-        /// UVF magic bytes
+        /// UVF magic bytes; the spec version follows them
         /// </summary>
-        public static readonly byte[] UVF_MAGIC_BYTES = new byte[] { (byte)'u', (byte)'v', (byte)'f', 0x00 };
+        public static readonly byte[] UVF_MAGIC_BYTES = new byte[] { (byte)'u', (byte)'v', (byte)'f' };
         
         /// <summary>
         /// GCM nonce size (96 bit IVs strongly recommended for GCM)
@@ -28,9 +28,9 @@ namespace UvfLib.Core.V3
         public const int GCM_NONCE_SIZE = 12;
         
         /// <summary>
-        /// Size of the payload (32KB)
+        /// Cleartext bytes in a full block
         /// </summary>
-        public const int PAYLOAD_SIZE = 32 * 1024;
+        public const int PAYLOAD_SIZE = UvfLib.Core.Uvf.UvfSpec.CleartextBlockSize;
         
         /// <summary>
         /// Size of the GCM tag
@@ -38,7 +38,7 @@ namespace UvfLib.Core.V3
         public const int GCM_TAG_SIZE = 16;
         
         /// <summary>
-        /// Size of a chunk (nonce + payload + tag)
+        /// Size of a full block on disk (nonce + payload + tag): 32 KiB
         /// </summary>
         public const int CHUNK_SIZE = GCM_NONCE_SIZE + PAYLOAD_SIZE + GCM_TAG_SIZE;
 

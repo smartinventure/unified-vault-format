@@ -20,7 +20,7 @@ namespace UvfLib.Master.PathTranslators
     /// - Content directories: /vault/d/XX/YYYYYYYY/ (based on UUID)
     /// - Content files: /vault/d/XX/YYYYYYYY/encrypted_filename.c9r
     /// </summary>
-    public class CryptomatorPathTranslator : IVaultPathTranslator
+    public partial class CryptomatorPathTranslator : IVaultPathTranslator
     {
         private readonly VaultHandler _vault;
         private readonly IStorage _underlyingStorage;
@@ -33,7 +33,7 @@ namespace UvfLib.Master.PathTranslators
             _underlyingStorage = underlyingStorage ?? throw new ArgumentNullException(nameof(underlyingStorage));
             
             // vaultBasePath is required when LocalStorage is initialized with root path
-            _vaultBasePath = vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath));
+            _vaultBasePath = StoragePaths.BaseOf(vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath)));
             
             if (!_vault.IsCryptomatorV8())
             {
@@ -44,7 +44,6 @@ namespace UvfLib.Master.PathTranslators
         #region IVaultPathTranslator Properties
 
         public UvfLib.Master.Abstractions.VaultFormat Format => UvfLib.Master.Abstractions.VaultFormat.CryptomatorV8;
-        public bool IsEncryptionEnabled => true; // Cryptomator is always encrypted
         public string BaseStoragePath => _vaultBasePath;
 
         #endregion
@@ -54,30 +53,113 @@ namespace UvfLib.Master.PathTranslators
         public async Task<VaultPathResult> TranslateToStoragePathAsync(string virtualPath)
         {
             // Normalize the virtual path first
-            virtualPath = PathNormalizer.NormalizeVirtualPath(virtualPath);
+            virtualPath = CryptomatorPath.Normalize(virtualPath);
             
-            if (virtualPath == PathNormalizer.VirtualRoot)
+            if (virtualPath == CryptomatorPath.Root)
             {
                 // Root directory - return the root directory path
-                string rootDirPath = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-                string rootStoragePath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPath);
+                string rootDirPath = _vault.GetRootDirectoryPath();
+                string rootStoragePath = StoragePaths.Combine(_vaultBasePath, rootDirPath);
                 
                 return new VaultPathResult
                 {
                     StoragePath = rootStoragePath,
                     ContentDirectoryPath = rootStoragePath,
-                    IsEncrypted = true,
                     RequiresDirectoryCreation = false
                 };
             }
 
             // Split path into components
-            string[] pathParts = virtualPath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            string[] pathParts = CryptomatorPath.Split(virtualPath);
             
-            // Navigate through the directory hierarchy using REFERENCE directories
+            DirectoryMetadata currentDirMetadata = await ResolveParentAsync(pathParts, passed: null).ConfigureAwait(false);
+
+            // Handle the final path component (could be file or directory)
+            string finalName = pathParts[pathParts.Length - 1];
+            string encryptedFinalName = _vault.EncryptFilename(finalName, currentDirMetadata);
+            
+            if (IsDirectory(virtualPath))
+            {
+                // Check if the final directory name needs shortening
+                string actualFinalDirectoryName;
+                if (NameShorteningHelper.NeedsShortening(encryptedFinalName))
+                {
+                    actualFinalDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedFinalName);
+                }
+                else
+                {
+                    actualFinalDirectoryName = encryptedFinalName;
+                }
+                
+                // It's a directory - its <name>.c9r reference entry lives in the parent's CONTENT dir.
+                string finalDirReferencePath = StoragePaths.Combine(ContentDirOf(currentDirMetadata), actualFinalDirectoryName);
+                return new VaultPathResult
+                {
+                    StoragePath = finalDirReferencePath,
+                    ContentDirectoryPath = finalDirReferencePath,
+                    EncryptedFilename = actualFinalDirectoryName,
+                    ParentMetadata = currentDirMetadata,
+                    RequiresDirectoryCreation = true
+                };
+            }
+            else
+            {
+                // It's a file - files are stored in the CONTENT directory, not the reference directory
+                // The currentDirMetadata tells us which content directory to use
+                string vaultDirectoryPath = _vault.GetDirectoryPath(currentDirMetadata);
+                string contentDir = StoragePaths.Combine(_vaultBasePath, vaultDirectoryPath);
+                
+                // The encryptedFinalName already includes the .c9r extension from VaultHandler.EncryptFilename
+                // Check if the file name needs shortening
+                string actualFileName;
+                bool isShortened = false;
+                
+                if (NameShorteningHelper.NeedsShortening(encryptedFinalName))
+                {
+                    // For files, we create a shortened directory structure with contents.c9r
+                    actualFileName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedFinalName);
+                    isShortened = true;
+                }
+                else
+                {
+                    actualFileName = encryptedFinalName;
+                }
+                
+                return new VaultPathResult
+                {
+                    // For shortened files, StoragePath points to the .c9s directory, not the contents.c9r file
+                    // The OpenWriteAsync/OpenReadAsync methods will handle accessing contents.c9r inside this directory
+                    StoragePath = StoragePaths.Combine(contentDir, actualFileName),
+                    ContentDirectoryPath = contentDir,
+                    EncryptedFilename = actualFileName,
+                    ParentMetadata = currentDirMetadata,
+                    RequiresDirectoryCreation = isShortened // Shortened files need directory creation
+                };
+            }
+        }
+
+        /// <summary>
+        /// Where the entry at a path other than the root is stored: the folder of a directory, or the file or folder of a
+        /// file. Also the content directories of the root and of every directory above it.
+        /// </summary>
+        /// <exception cref="DirectoryNotFoundException">A directory on the way is missing.</exception>
+        internal async Task<(string Stored, List<string> Parents)> FindEntryAsync(string virtualPath)
+        {
+            string[] pathParts = CryptomatorPath.Split(virtualPath);
+            var passed = new List<string>();
+            DirectoryMetadata parent = await ResolveParentAsync(pathParts, passed).ConfigureAwait(false);
+            string encrypted = _vault.EncryptFilename(pathParts[^1], parent);
+            string stored = NameShorteningHelper.NeedsShortening(encrypted) ? NameShorteningHelper.CreateShortenedDirectoryName(encrypted) : encrypted;
+            return (StoragePaths.Combine(ContentDirOf(parent), stored), passed);
+        }
+
+        /// <summary>Walks to the directory that holds the last name of a path, from the root.</summary>
+        /// <param name="pathParts">The names in the path.</param>
+        /// <param name="passed">Gets the content directories on the way, from the root's.</param>
+        private async Task<DirectoryMetadata> ResolveParentAsync(string[] pathParts, ICollection<string>? passed)
+        {
             DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
-            string rootDirPathNormalized = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-            string currentReferenceDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPathNormalized);
+            passed?.Add(ContentDirOf(currentDirMetadata));
 
             // Process each directory part except the last (which might be a file)
             for (int i = 0; i < pathParts.Length - 1; i++)
@@ -101,77 +183,14 @@ namespace UvfLib.Master.PathTranslators
                 // The subdirectory's <name>.c9r reference entry lives in the CURRENT directory's CONTENT
                 // directory (not in the previous reference directory). Resolving it from the content
                 // directory each step is what lets nested paths (a/b/c) hop between content directories.
-                currentReferenceDir = Path.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
+                string currentReferenceDir = StoragePaths.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
 
                 // Load the subdirectory metadata from dir.c9r in the REFERENCE directory
-                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, CancellationToken.None);
+                currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(currentReferenceDir, CancellationToken.None).ConfigureAwait(false);
+                passed?.Add(ContentDirOf(currentDirMetadata));
             }
 
-            // Handle the final path component (could be file or directory)
-            string finalName = pathParts[pathParts.Length - 1];
-            string encryptedFinalName = _vault.EncryptFilename(finalName, currentDirMetadata);
-            
-            if (IsDirectory(virtualPath))
-            {
-                // Check if the final directory name needs shortening
-                string actualFinalDirectoryName;
-                if (NameShorteningHelper.NeedsShortening(encryptedFinalName))
-                {
-                    actualFinalDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedFinalName);
-                }
-                else
-                {
-                    actualFinalDirectoryName = encryptedFinalName;
-                }
-                
-                // It's a directory - its <name>.c9r reference entry lives in the parent's CONTENT dir.
-                string finalDirReferencePath = Path.Combine(ContentDirOf(currentDirMetadata), actualFinalDirectoryName);
-                return new VaultPathResult
-                {
-                    StoragePath = finalDirReferencePath,
-                    ContentDirectoryPath = finalDirReferencePath,
-                    EncryptedFilename = actualFinalDirectoryName,
-                    ParentMetadata = currentDirMetadata,
-                    IsEncrypted = true,
-                    RequiresDirectoryCreation = true
-                };
-            }
-            else
-            {
-                // It's a file - files are stored in the CONTENT directory, not the reference directory
-                // The currentDirMetadata tells us which content directory to use
-                string vaultDirectoryPath = _vault.GetDirectoryPath(currentDirMetadata);
-                string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirectoryPath);
-                string contentDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                
-                // The encryptedFinalName already includes the .c9r extension from VaultHandler.EncryptFilename
-                // Check if the file name needs shortening
-                string actualFileName;
-                bool isShortened = false;
-                
-                if (NameShorteningHelper.NeedsShortening(encryptedFinalName))
-                {
-                    // For files, we create a shortened directory structure with contents.c9r
-                    actualFileName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedFinalName);
-                    isShortened = true;
-                }
-                else
-                {
-                    actualFileName = encryptedFinalName;
-                }
-                
-                return new VaultPathResult
-                {
-                    // For shortened files, StoragePath points to the .c9s directory, not the contents.c9r file
-                    // The OpenWriteAsync/OpenReadAsync methods will handle accessing contents.c9r inside this directory
-                    StoragePath = Path.Combine(contentDir, actualFileName),
-                    ContentDirectoryPath = contentDir,
-                    EncryptedFilename = actualFileName,
-                    ParentMetadata = currentDirMetadata,
-                    IsEncrypted = true,
-                    RequiresDirectoryCreation = isShortened // Shortened files need directory creation
-                };
-            }
+            return currentDirMetadata;
         }
 
         public async Task<string?> TranslateToVirtualPathAsync(string storagePath)
@@ -187,12 +206,12 @@ namespace UvfLib.Master.PathTranslators
 
         public string GetEncryptedFileExtension()
         {
-            return ".c9r";
+            return CryptomatorFolderFiles.EncryptedSuffix;
         }
 
         public string GetMetadataFileName()
         {
-            return "dir.c9r";
+            return CryptomatorFolderFiles.Directory;
         }
 
         #endregion
@@ -205,8 +224,8 @@ namespace UvfLib.Master.PathTranslators
         /// </summary>
         private string ContentDirOf(DirectoryMetadata metadata)
         {
-            string vaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetDirectoryPath(metadata));
-            return PathNormalizer.CombineWithMountPoint(_vaultBasePath, vaultDirPath);
+            string vaultDirPath = _vault.GetDirectoryPath(metadata);
+            return StoragePaths.Combine(_vaultBasePath, vaultDirPath);
         }
 
         private bool IsDirectory(string virtualPath)
@@ -216,287 +235,14 @@ namespace UvfLib.Master.PathTranslators
             return !Path.HasExtension(virtualPath);
         }
 
-        /// <summary>
-        /// Loads directory metadata from a dir.c9r file in a reference directory.
-        /// Follows the exact pattern from Program.cs ProcessDirectory.
-        /// </summary>
+        /// <summary>The directory that the dir.c9r in a folder points to, read by the rule of <see cref="CryptomatorDirectoryFile"/>.</summary>
+        /// <exception cref="DirectoryNotFoundException">The dir.c9r is missing or damaged.</exception>
+        /// <exception cref="IOException">The storage failed.</exception>
         public async Task<DirectoryMetadata> LoadDirectoryMetadataFromDirC9rAsync(string referenceDir, CancellationToken cancellationToken)
         {
-            string dirC9rPath = Path.Combine(referenceDir, "dir.c9r");
-            
-            if (!await _underlyingStorage.FileExistsAsync(dirC9rPath, cancellationToken))
-            {
-                throw new DirectoryNotFoundException($"dir.c9r file not found at {dirC9rPath}");
-            }
-
-            // Read the UUID from dir.c9r (plaintext) using IStorage interface
-            // Since dir.c9r is plaintext, we can read it directly through the underlying storage
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirC9rPath, OpenFlags.ReadOnly, cancellationToken);
-            try
-            {
-                // Get file size
-                var fileInfo = await _underlyingStorage.GetFileInfoAsync(dirC9rPath, cancellationToken);
-                long fileSize = fileInfo.Size;
-                
-                if (fileSize <= 0)
-                {
-                    throw new InvalidDataException($"dir.c9r file is empty at {dirC9rPath}");
-                }
-                
-                // Read file content
-                IntPtr dataPtr = Marshal.AllocHGlobal((int)fileSize);
-                try
-                {
-                    await _underlyingStorage.ReadAsync(dirC9rPath, fileHandle, 0, fileSize, dataPtr, cancellationToken);
-                    
-                    // Copy to managed array
-                    byte[] fileBytes = new byte[fileSize];
-                    Marshal.Copy(dataPtr, fileBytes, 0, (int)fileSize);
-                    
-                    // Convert to string and trim
-                    string uuidString = System.Text.Encoding.UTF8.GetString(fileBytes).Trim();
-                    
-                    // Create directory metadata from the UUID
-                    return _vault.CreateCryptomatorV8DirectoryMetadataFromUuid(uuidString);
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(dataPtr);
-                }
-            }
-            finally
-            {
-                await _underlyingStorage.CloseAsync(dirC9rPath, fileHandle, cancellationToken);
-            }
-        }
-
-        /// <summary>
-        /// Creates a new directory in the Cryptomator V8 structure.
-        /// This follows the exact Program.cs CreateDirectory pattern.
-        /// </summary>
-        public async Task CreateDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken = default)
-        {
-            // Normalize the virtual path
-            virtualDirPath = PathNormalizer.NormalizeVirtualPath(virtualDirPath);
-            
-            if (virtualDirPath == PathNormalizer.VirtualRoot)
-            {
-                // Root directory should already exist
-                return;
-            }
-
-            string[] pathParts = virtualDirPath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-            
-            DirectoryMetadata currentDirMetadata = _vault.GetRootDirectoryMetadata();
-            string rootDirPathNormalized = PathNormalizer.NormalizeVaultDirectoryPath(_vault.GetRootDirectoryPath());
-            string currentReferenceDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, rootDirPathNormalized);
-
-            // Navigate through the path, creating directories as needed
-            foreach (string dirName in pathParts)
-            {
-                // 1. Create new directory metadata (UUID)
-                DirectoryMetadata subDirMetadata = _vault.CreateNewDirectoryMetadata();
-                
-                // 2. Encrypt directory name
-                string encryptedSubDirName = _vault.EncryptFilename(dirName, currentDirMetadata);
-                
-                // 3. Check if name shortening is needed
-                string actualDirectoryName;
-                bool needsShortening = NameShorteningHelper.NeedsShortening(encryptedSubDirName);
-                
-                if (needsShortening)
-                {
-                    // Create shortened directory name
-                    actualDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedSubDirName);
-                }
-                else
-                {
-                    actualDirectoryName = encryptedSubDirName;
-                }
-                
-                // 4. Create reference directory IN THE PARENT'S CONTENT directory (where its children
-                //    live), not under the previous reference directory — otherwise nested dirs (a/b/c)
-                //    are placed wrongly.
-                string subDirReferenceDir = Path.Combine(ContentDirOf(currentDirMetadata), actualDirectoryName);
-
-                // If it already exists (mkdir -p over an existing parent), navigate into it instead of
-                // recreating it with a new id (which would orphan the parent's existing contents).
-                if (await _underlyingStorage.FileExistsAsync(Path.Combine(subDirReferenceDir, "dir.c9r"), cancellationToken))
-                {
-                    currentDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(subDirReferenceDir, cancellationToken);
-                    currentReferenceDir = subDirReferenceDir;
-                    continue;
-                }
-
-                await _underlyingStorage.CreateDirectoryAsync(subDirReferenceDir, cancellationToken);
-                
-                // 5. If name shortening was used, create the name.c9s file
-                if (needsShortening)
-                {
-                    await CreateNameFileForShortenedDirectoryAsync(
-                        currentReferenceDir, actualDirectoryName, encryptedSubDirName, cancellationToken);
-                }
-                
-                // 4. Create dir.c9r file (plaintext UUID) using IStorage interface
-                byte[] decodedDirIdBytes = Convert.FromBase64String(subDirMetadata.DirId);
-                string rawUuidString = System.Text.Encoding.ASCII.GetString(decodedDirIdBytes);
-                string dirC9rPath = Path.Combine(subDirReferenceDir, "dir.c9r");
-                
-                // Write dir.c9r file using IStorage interface for consistency
-                byte[] uuidBytes = System.Text.Encoding.UTF8.GetBytes(rawUuidString);
-                IntPtr dataPtr = Marshal.AllocHGlobal(uuidBytes.Length);
-                try
-                {
-                    Marshal.Copy(uuidBytes, 0, dataPtr, uuidBytes.Length);
-                    
-                    // Use IStorage interface to create and write the file
-                    IntPtr fileHandle = await _underlyingStorage.OpenAsync(dirC9rPath, 
-                        OpenFlags.Create | OpenFlags.WriteOnly | OpenFlags.Truncate, cancellationToken);
-                    try
-                    {
-                        await _underlyingStorage.WriteAsync(dirC9rPath, fileHandle, 0, uuidBytes.Length, dataPtr, cancellationToken);
-                    }
-                    finally
-                    {
-                        await _underlyingStorage.CloseAsync(dirC9rPath, fileHandle, cancellationToken);
-                    }
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(dataPtr);
-                }
-                
-                // 5. Create actual content directory
-                string vaultDirPath = _vault.GetDirectoryPath(subDirMetadata);
-                // Use PathNormalizer for consistent path handling
-                string normalizedVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(vaultDirPath);
-                string actualContentPath = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedVaultDirPath);
-                await StorageDirectory.CreateWithParentsAsync(_underlyingStorage, actualContentPath, cancellationToken);
-                
-                // 6. Create dirid.c9r in content directory (encrypted own UUID)
-                // CRITICAL: Root directory has empty dirid.c9r, subdirectories have their own UUID
-                string diridFilePath = Path.Combine(actualContentPath, "dirid.c9r");
-                
-                // Ensure parent directory exists using IStorage
-                string? diridParentDir = Path.GetDirectoryName(diridFilePath);
-                if (!string.IsNullOrEmpty(diridParentDir) && !await _underlyingStorage.DirectoryExistsAsync(diridParentDir, cancellationToken))
-                {
-                    await _underlyingStorage.CreateDirectoryAsync(diridParentDir, cancellationToken);
-                }
-
-                // Check if this is effectively a root directory
-                // Note: In our case, we're creating subdirectories under root, so they're never root
-                bool isRootDirectory = false; // This method only creates subdirectories
-
-                // Create dirid.c9r file using IStorage
-                string actualDirIdToEncrypt;
-                if (isRootDirectory)
-                {
-                    actualDirIdToEncrypt = ""; // Root directory ID is empty string for Cryptomator
-                }
-                else
-                {
-                    // For CryptomatorV8 subdirectories: dirid.c9r should contain raw UUID string (36 bytes)
-                    if (string.IsNullOrEmpty(subDirMetadata.DirId))
-                    {
-                        actualDirIdToEncrypt = "";
-                    }
-                    else
-                    {
-                        // Decode Base64 DirId to get raw UUID string
-                        byte[] dirIdDecodedBytes = Convert.FromBase64String(subDirMetadata.DirId);
-                        actualDirIdToEncrypt = System.Text.Encoding.ASCII.GetString(dirIdDecodedBytes);
-                    }
-                }
-
-                // Write dirid.c9r using IStorage - create encrypted file
-                byte[] dirIdBytes = System.Text.Encoding.ASCII.GetBytes(actualDirIdToEncrypt);
-                
-                // Create encrypted content in memory first
-                byte[] encryptedData;
-                using (var memoryStream = new MemoryStream())
-                {
-                    using (var encryptingStream = _vault.GetEncryptingStream(memoryStream))
-                    {
-                        await encryptingStream.WriteAsync(dirIdBytes, 0, dirIdBytes.Length, cancellationToken);
-                        await encryptingStream.FlushAsync(cancellationToken);
-                    }
-                    encryptedData = memoryStream.ToArray();
-                }
-                
-                // Write the encrypted data to storage using OpenAsync
-                var diridHandle = await _underlyingStorage.OpenAsync(diridFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
-                try
-                {
-                    // Write the encrypted data using Marshal to convert byte array to IntPtr
-                    IntPtr diridDataPtr = Marshal.AllocHGlobal(encryptedData.Length);
-                    try
-                    {
-                        Marshal.Copy(encryptedData, 0, diridDataPtr, encryptedData.Length);
-                        await _underlyingStorage.WriteAsync(diridFilePath, diridHandle, 0, encryptedData.Length, diridDataPtr, cancellationToken);
-                    }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(diridDataPtr);
-                    }
-                }
-                finally
-                {
-                    await _underlyingStorage.CloseAsync(diridFilePath, diridHandle, cancellationToken);
-                }
-                
-                // Move to the next level
-                currentDirMetadata = subDirMetadata;
-                currentReferenceDir = subDirReferenceDir;
-            }
-        }
-
-        /// <summary>
-        /// Deletes a directory in the Cryptomator V8 structure.
-        /// This deletes both the content directory (recursively) and the reference directory.
-        /// </summary>
-        public async Task DeleteDirectoryAsync(string virtualDirPath, CancellationToken cancellationToken = default)
-        {
-            // Normalize the virtual path
-            virtualDirPath = PathNormalizer.NormalizeVirtualPath(virtualDirPath);
-            
-            if (virtualDirPath == PathNormalizer.VirtualRoot)
-            {
-                throw new ArgumentException("Cannot delete root directory", nameof(virtualDirPath));
-            }
-
-            // Resolve the reference folder the same way every other lookup does: a subdirectory's entry lives
-            // in its parent's CONTENT directory (and may be a shortened <hash>.c9s), not under the parent's
-            // reference folder.
-            string targetReferenceDir = (await TranslateToStoragePathAsync(virtualDirPath)).StoragePath;
-
-            // Get the target directory's metadata to find its content directory
-            DirectoryMetadata targetDirMetadata = await LoadDirectoryMetadataFromDirC9rAsync(targetReferenceDir, cancellationToken);
-            
-            // Content directory path
-            string targetVaultDirPath = _vault.GetDirectoryPath(targetDirMetadata);
-            // Use PathNormalizer for consistent path handling
-            string normalizedTargetVaultDirPath = PathNormalizer.NormalizeVaultDirectoryPath(targetVaultDirPath);
-            string targetContentDir = PathNormalizer.CombineWithMountPoint(_vaultBasePath, normalizedTargetVaultDirPath);
-
-            try
-            {
-                // Step 1: Delete content directory recursively (this contains all files and subdirectories)
-                if (await _underlyingStorage.DirectoryExistsAsync(targetContentDir, cancellationToken))
-                {
-                    await _underlyingStorage.DeleteDirectoryAsync(targetContentDir, cancellationToken);
-                }
-
-                // Step 2: Delete reference directory (this contains dir.c9r file)
-                if (await _underlyingStorage.DirectoryExistsAsync(targetReferenceDir, cancellationToken))
-                {
-                    await _underlyingStorage.DeleteDirectoryAsync(targetReferenceDir, cancellationToken);
-                }
-            }
-            catch (Exception ex)
-            {
-                throw new IOException($"Failed to delete directory {virtualDirPath}: {ex.Message}", ex);
-            }
+            string dirC9rPath = StoragePaths.Combine(referenceDir, CryptomatorFolderFiles.Directory);
+            return await CryptomatorDirectoryFile.TryReadAsync(_underlyingStorage, _vault, dirC9rPath, cancellationToken).ConfigureAwait(false)
+                ?? throw new DirectoryNotFoundException($"No readable dir.c9r at {dirC9rPath}");
         }
 
         #endregion
@@ -517,23 +263,23 @@ namespace UvfLib.Master.PathTranslators
         /// </summary>
         public async Task MoveDirectoryReferenceAsync(string sourceVirtualPath, string destinationVirtualPath, CancellationToken cancellationToken = default)
         {
-            var source = await TranslateToStoragePathAsync(sourceVirtualPath);
-            var destination = await TranslateToStoragePathAsync(destinationVirtualPath);
+            var source = await TranslateToStoragePathAsync(sourceVirtualPath).ConfigureAwait(false);
+            var destination = await TranslateToStoragePathAsync(destinationVirtualPath).ConfigureAwait(false);
             var destinationParent = destination.ParentMetadata
                 ?? throw new IOException($"Cannot resolve the parent of '{destinationVirtualPath}'");
 
-            string destinationName = Path.GetFileName(PathNormalizer.NormalizeVirtualPath(destinationVirtualPath));
+            string destinationName = CryptomatorPath.NameOf(CryptomatorPath.Normalize(destinationVirtualPath));
             string fullEncryptedName = _vault.EncryptFilename(destinationName, destinationParent);
 
             await ReferenceDirectoryMover.MoveAsync(
-                _underlyingStorage, source.StoragePath, destination.StoragePath, InflatedNameFile, cancellationToken);
+                _underlyingStorage, source.StoragePath, destination.StoragePath, InflatedNameFile, cancellationToken).ConfigureAwait(false);
 
             if (NameShorteningHelper.NeedsShortening(fullEncryptedName))
             {
-                string parentContentDirectory = Path.GetDirectoryName(destination.StoragePath)
+                string parentContentDirectory = StoragePaths.DirectoryOf(destination.StoragePath)
                     ?? throw new IOException($"Invalid storage path for '{destinationVirtualPath}'");
                 await CreateNameFileForShortenedDirectoryAsync(
-                    parentContentDirectory, Path.GetFileName(destination.StoragePath), fullEncryptedName, cancellationToken);
+                    parentContentDirectory, Path.GetFileName(destination.StoragePath), fullEncryptedName, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -547,19 +293,19 @@ namespace UvfLib.Master.PathTranslators
         {
             // Get the path for the name.c9s file
             string nameFilePath = NameShorteningHelper.GetInflatedNameFilePath(shortenedDirectoryName);
-            string fullNameFilePath = Path.Combine(parentDirectoryPath, nameFilePath);
+            string fullNameFilePath = StoragePaths.Combine(parentDirectoryPath, nameFilePath);
 
             // Write the original filename to the name.c9s file
             byte[] filenameBytes = Encoding.UTF8.GetBytes(originalEncryptedFilename);
             
-            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken);
+            IntPtr fileHandle = await _underlyingStorage.OpenAsync(fullNameFilePath, OpenFlags.Create | OpenFlags.WriteOnly, cancellationToken).ConfigureAwait(false);
             try
             {
                 IntPtr dataPtr = Marshal.AllocHGlobal(filenameBytes.Length);
                 try
                 {
                     Marshal.Copy(filenameBytes, 0, dataPtr, filenameBytes.Length);
-                    await _underlyingStorage.WriteAsync(fullNameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken);
+                    await _underlyingStorage.WriteAsync(fullNameFilePath, fileHandle, 0, filenameBytes.Length, dataPtr, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -568,7 +314,7 @@ namespace UvfLib.Master.PathTranslators
             }
             finally
             {
-                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken);
+                await _underlyingStorage.CloseAsync(fullNameFilePath, fileHandle, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -586,13 +332,13 @@ namespace UvfLib.Master.PathTranslators
             string originalEncryptedFilename,
             CancellationToken cancellationToken)
         {
-            string shortenedDirectoryPath = Path.Combine(contentDirectoryPath, shortenedFileName);
+            string shortenedDirectoryPath = StoragePaths.Combine(contentDirectoryPath, shortenedFileName);
             
             // Create the .c9s directory
-            await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken);
+            await _underlyingStorage.CreateDirectoryAsync(shortenedDirectoryPath, cancellationToken).ConfigureAwait(false);
             
             // Create the name.c9s file with the original filename
-            await CreateNameFileForShortenedDirectoryAsync(contentDirectoryPath, shortenedFileName, originalEncryptedFilename, cancellationToken);
+            await CreateNameFileForShortenedDirectoryAsync(contentDirectoryPath, shortenedFileName, originalEncryptedFilename, cancellationToken).ConfigureAwait(false);
             
             // Note: contents.c9r will be created when the file content is written
         }
@@ -611,4 +357,4 @@ namespace UvfLib.Master.PathTranslators
 
         #endregion
     }
-} 
+} 

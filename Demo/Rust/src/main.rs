@@ -35,6 +35,9 @@ use libloading::{Library, Symbol};
 const TITAN_VAULT_SUCCESS: i32 = 0;
 const TITAN_VAULT_FORMAT_CRYPTOMATOR: i32 = 0;
 const TITAN_VAULT_FORMAT_UVF: i32 = 1;
+const TITAN_VAULT_NAME_SHORTENING_RECOMMENDED: i32 = 0;
+const TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER: i32 = -6;
+const TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY: i32 = -12;
 const TITAN_VAULT_SEEK_BEGIN: i32 = 0;
 const MAX_LIST: usize = 256;
 
@@ -61,26 +64,30 @@ type FnChangeCryptomatorPassword =
     unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32) -> i32;
 
 type FnCreateUvf = unsafe extern "C" fn(*const u8, i32, *const u8, i32, i32, i32, i32) -> i32;
-type FnLoadUvf = unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32) -> Handle;
+// The two trailing parameters are the seed pins (32 bytes each); this demo passes none.
+type FnLoadUvf = unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32) -> Handle;
+// Every change of vault.uvf ends in: seed pins in, new seed digests out (*const u8, i32, *mut *mut u8, *mut i32).
 type FnChangeUvfAdminPassword =
-    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32) -> i32;
+    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *mut *mut u8, *mut i32) -> i32;
 type FnChangeUvfUserPassword =
-    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32) -> i32;
+    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *mut *mut u8, *mut i32) -> i32;
 
 type FnAddUser =
-    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32) -> i32;
-type FnRemoveUser = unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32) -> i32;
-type FnGetVaultUsers =
-    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *mut *mut c_char, *mut i32) -> i32;
-type FnRotateKeys = unsafe extern "C" fn(*const u8, i32, *const u8, i32, i32) -> i32;
+    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *mut *mut u8, *mut i32) -> i32;
+type FnRemoveUser = unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *mut *mut u8, *mut i32) -> i32;
+type FnGetVaultUsers = unsafe extern "C" fn(
+    *const u8, i32, *const u8, i32, *const u8, i32, *mut *mut c_char, *mut *mut c_char, *mut i32,
+) -> i32;
+type FnRotateKeys = unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *mut *mut u8, *mut i32) -> i32;
 
 type FnGenerateUserKeypair =
     unsafe extern "C" fn(*const u8, i32, *mut u8, *mut i32, *mut u8, *mut i32) -> i32;
 type FnAddUserByPublicKey =
-    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32) -> i32;
-type FnLoadUvfWithKey =
-    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32) -> Handle;
-type FnRotateKeysPubkey = unsafe extern "C" fn(*const u8, i32, *const u8, i32) -> i32;
+    unsafe extern "C" fn(*const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *mut *mut u8, *mut i32) -> i32;
+type FnLoadUvfWithKey = unsafe extern "C" fn(
+    *const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32, *const u8, i32,
+) -> Handle;
+type FnDeleteEmptyDirectory = unsafe extern "C" fn(Handle, *const u8, i32) -> i32;
 
 type FnWriteFile = unsafe extern "C" fn(Handle, *const u8, i32, *const u8, i32) -> i32;
 type FnReadFile = unsafe extern "C" fn(Handle, *const u8, i32, *mut u8, *mut i32) -> i32;
@@ -141,7 +148,7 @@ struct Api {
     generate_user_keypair: FnGenerateUserKeypair,
     add_user_by_public_key: FnAddUserByPublicKey,
     load_uvf_with_key: FnLoadUvfWithKey,
-    rotate_keys_pubkey: FnRotateKeysPubkey,
+    delete_empty_directory: FnDeleteEmptyDirectory,
 
     write_file: FnWriteFile,
     read_file: FnReadFile,
@@ -215,7 +222,7 @@ impl Api {
                 generate_user_keypair: sym(&lib, b"titan_vault_generate_user_keypair\0"),
                 add_user_by_public_key: sym(&lib, b"titan_vault_add_user_by_public_key\0"),
                 load_uvf_with_key: sym(&lib, b"titan_vault_load_uvf_vault_with_key\0"),
-                rotate_keys_pubkey: sym(&lib, b"titan_vault_rotate_keys_pubkey\0"),
+                delete_empty_directory: sym(&lib, b"titan_vault_delete_empty_directory\0"),
 
                 write_file: sym(&lib, b"titan_vault_write_file\0"),
                 read_file: sym(&lib, b"titan_vault_read_file\0"),
@@ -302,17 +309,25 @@ impl Api {
         out
     }
 
+    // On INSUFFICIENT_BUFFER, maxn holds the number of entries: ask again with that size (the directory can grow meanwhile).
     fn list_dir(&self, handle: Handle, path: &str) -> Result<Vec<String>, String> {
         let pb = path.as_bytes();
-        let mut entries: [*mut c_char; MAX_LIST] = [std::ptr::null_mut(); MAX_LIST];
-        let mut maxn: i32 = MAX_LIST as i32;
-        let n = unsafe {
-            (self.list_directory)(handle, pb.as_ptr(), pb.len() as i32, entries.as_mut_ptr(), &mut maxn)
-        };
-        if n < 0 {
-            return Err(format!("list_directory {path} rc={n}: {}", self.last_error()));
+        let mut capacity: i32 = MAX_LIST as i32;
+        for _ in 0..5 {
+            let mut entries: Vec<*mut c_char> = vec![std::ptr::null_mut(); capacity.max(1) as usize];
+            let mut maxn: i32 = capacity;
+            let n = unsafe {
+                (self.list_directory)(handle, pb.as_ptr(), pb.len() as i32, entries.as_mut_ptr(), &mut maxn)
+            };
+            if n >= 0 {
+                return Ok(self.read_string_array(&entries, n as usize));
+            }
+            if n != TITAN_VAULT_ERROR_INSUFFICIENT_BUFFER {
+                return Err(format!("list_directory {path} rc={n}: {}", self.last_error()));
+            }
+            capacity = maxn;
         }
-        Ok(self.read_string_array(&entries, n as usize))
+        Err(format!("list_directory {path}: the directory kept growing"))
     }
 
     // Read a whole vault file, growing the buffer to the required size and retrying.
@@ -355,7 +370,7 @@ impl Api {
                     Some(u) => (u.as_bytes().as_ptr(), u.len() as i32),
                     None => (std::ptr::null(), 0),
                 };
-                (self.load_uvf)(vb.as_ptr(), vb.len() as i32, pwb.as_ptr(), pwb.len() as i32, uid_ptr, uid_len)
+                (self.load_uvf)(vb.as_ptr(), vb.len() as i32, pwb.as_ptr(), pwb.len() as i32, uid_ptr, uid_len, std::ptr::null(), 0)
             } else {
                 let pb = password.as_bytes();
                 (self.load_cryptomator)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32)
@@ -431,7 +446,7 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
     unsafe {
         if format == "uvf" {
             api.check(
-                (api.create_uvf)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, 1, 0, 0),
+                (api.create_uvf)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0),
                 "create_uvf_vault",
             )?;
         } else {
@@ -568,6 +583,18 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
             return Err(format!("rename not reflected (got {})", json_list(&names)));
         }
         println!("    /docs now contains: {} (size of note was {sz} bytes)", json_list(&names));
+
+        // delete_empty_directory refuses a directory with content (like rmdir); delete_directory doesn't.
+        let empty = "/docs/empty";
+        unsafe {
+            api.check((api.create_directory)(handle, empty.as_bytes().as_ptr(), empty.len() as i32), "create_directory /docs/empty")?;
+            let rc = (api.delete_empty_directory)(handle, dir.as_bytes().as_ptr(), dir.len() as i32);
+            if rc != TITAN_VAULT_ERROR_DIRECTORY_NOT_EMPTY {
+                return Err(format!("delete_empty_directory /docs gave {rc}, expected DIRECTORY_NOT_EMPTY"));
+            }
+            api.check((api.delete_empty_directory)(handle, empty.as_bytes().as_ptr(), empty.len() as i32), "delete_empty_directory")?;
+        }
+        println!("    delete_empty_directory refused /docs (not empty) and removed /docs/empty");
         Ok(())
     });
 
@@ -744,18 +771,17 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
 
     // 5/6. UVF-only: key rotation, public-key multi-user, password multi-user.
     if format == "uvf" {
-        let rc = unsafe { (api.rotate_keys)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, TITAN_VAULT_FORMAT_UVF) };
-        if rc == TITAN_VAULT_SUCCESS {
-            println!("  Key rotation tests for UVF: PASSED");
-        } else {
-            let e = api.last_error();
-            if e.to_lowercase().contains("not implemented") {
-                println!("  Key rotation tests for UVF: SKIPPED (not implemented)");
-            } else {
-                st.failed += 1;
-                println!("  Key rotation tests for UVF: FAILED — {e}");
+        // Every change of vault.uvf takes the stored seed pins and hands back the new digests to store.
+        // This demo keeps no pins (NULL in, NULL out); see the Python or C++ demo for how to keep them.
+        let rotate = || -> Result<(), String> {
+            unsafe {
+                api.check(
+                    (api.rotate_keys)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut()),
+                    "rotate_keys",
+                )
             }
-        }
+        };
+        section(st, "Key rotation", format, || rotate());
 
         section(st, "Public-key multi-user", format, || {
             let bob = "bob";
@@ -795,6 +821,7 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
                         bob.len() as i32,
                         pub_buf.as_ptr(),
                         pub_buf.len() as i32,
+                        std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
                     ),
                     "add_user_by_public_key",
                 )?;
@@ -812,6 +839,8 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
                         key_pw.len() as i32,
                         bob.as_bytes().as_ptr(),
                         bob.len() as i32,
+                        std::ptr::null(),
+                        0,
                     )
                 };
                 if h.is_null() {
@@ -832,13 +861,8 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
             read_as_bob()?;
             println!("    opened as bob (public-key user) and read the admin file OK");
 
-            // 4. Rotate the key for public-key members — admin alone — then bob still reads.
-            unsafe {
-                api.check(
-                    (api.rotate_keys_pubkey)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32),
-                    "rotate_keys_pubkey",
-                )?;
-            }
+            // 4. Rotate the key — admin alone, no bob password — then bob still reads.
+            rotate()?;
             read_as_bob()?;
             println!("    rotated keys (no member password) and bob still reads OK");
             Ok(())
@@ -858,6 +882,7 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
                         alice.len() as i32,
                         alice_pw.as_bytes().as_ptr(),
                         alice_pw.len() as i32,
+                        std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
                     ),
                     "add_user",
                 )?;
@@ -865,7 +890,10 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
             let mut ub: [*mut c_char; MAX_LIST] = [std::ptr::null_mut(); MAX_LIST];
             let mut um: i32 = MAX_LIST as i32;
             let n = unsafe {
-                (api.get_vault_users)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, ub.as_mut_ptr(), &mut um)
+                (api.get_vault_users)(
+                    vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32,
+                    std::ptr::null(), 0, ub.as_mut_ptr(), std::ptr::null_mut(), &mut um,
+                )
             };
             if n < 0 {
                 return Err(format!("get_vault_users rc={n}: {}", api.last_error()));
@@ -876,11 +904,11 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
                 return Err(format!("added user not listed (got {})", json_list(&users)));
             }
 
-            // Best-effort: open as the new user (a known library limitation — reported, not failed).
+            // Open as the new user and read the admin-written file.
             let alice_open = (|| -> Result<(), String> {
                 let ah = api.open_vault("uvf", vault_dir, password, Some(alice), Some(alice_pw));
                 if ah.is_null() {
-                    return Err(api.last_error());
+                    return Err(format!("load as alice failed: {}", api.last_error()));
                 }
                 let result = api.read_file_full(ah, pp).and_then(|got| {
                     if got != persist {
@@ -894,10 +922,8 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
                 }
                 result
             })();
-            match alice_open {
-                Ok(()) => println!("    opened as second user and read the admin-written file OK"),
-                Err(e) => println!("    ⚠ opening as a secondary user is not yet supported by the library: {e}"),
-            }
+            alice_open?;
+            println!("    opened as second user and read the admin-written file OK");
 
             // Change a member's password (admin-driven), then remove the member and confirm they're gone.
             let alice_new_pw = "alice-passphrase-456";
@@ -912,18 +938,25 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
                         alice.len() as i32,
                         alice_new_pw.as_bytes().as_ptr(),
                         alice_new_pw.len() as i32,
+                        std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
                     ),
                     "change_uvf_user_password",
                 )?;
                 api.check(
-                    (api.remove_user)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, alice.as_bytes().as_ptr(), alice.len() as i32),
+                    (api.remove_user)(
+                        vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32,
+                        alice.as_bytes().as_ptr(), alice.len() as i32, std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
+                    ),
                     "remove_user",
                 )?;
             }
             let mut ub2: [*mut c_char; MAX_LIST] = [std::ptr::null_mut(); MAX_LIST];
             let mut um2: i32 = MAX_LIST as i32;
             let n2 = unsafe {
-                (api.get_vault_users)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, ub2.as_mut_ptr(), &mut um2)
+                (api.get_vault_users)(
+                    vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32,
+                    std::ptr::null(), 0, ub2.as_mut_ptr(), std::ptr::null_mut(), &mut um2,
+                )
             };
             let users2 = api.read_string_array(&ub2, if n2 < 0 { 0 } else { n2 as usize });
             if users2.iter().any(|u| u == alice) {
@@ -962,7 +995,10 @@ fn run_demo(api: &Api, format: &str, vault_dir: &str, password: &str, st: &mut S
         unsafe {
             if format == "uvf" {
                 api.check(
-                    (api.change_uvf_admin_password)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, np.as_ptr(), np.len() as i32),
+                    (api.change_uvf_admin_password)(
+                        vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32,
+                        np.as_ptr(), np.len() as i32, std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(),
+                    ),
                     "change_uvf_admin_password",
                 )?;
             } else {
@@ -1132,13 +1168,13 @@ fn bench_one(api: &Api, format: &str, size_bytes: i64, chunk_size: usize) -> Res
 
         unsafe {
             if format == "uvf" {
-                api.check((api.create_uvf)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, 1, 0, 0), "create_uvf_vault")?;
+                api.check((api.create_uvf)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, TITAN_VAULT_NAME_SHORTENING_RECOMMENDED, 0, 0), "create_uvf_vault")?;
             } else {
                 api.check((api.create_cryptomator)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32), "create_cryptomator_vault")?;
             }
         }
         let handle = if format == "uvf" {
-            unsafe { (api.load_uvf)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, std::ptr::null(), 0) }
+            unsafe { (api.load_uvf)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32, std::ptr::null(), 0, std::ptr::null(), 0) }
         } else {
             unsafe { (api.load_cryptomator)(vb.as_ptr(), vb.len() as i32, pb.as_ptr(), pb.len() as i32) }
         };

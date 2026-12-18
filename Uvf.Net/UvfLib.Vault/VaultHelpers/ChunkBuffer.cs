@@ -4,12 +4,12 @@ using System.Buffers;
 namespace UvfLib.Vault.VaultHelpers
 {
     /// <summary>
-    /// The cleartext of one 32 KiB chunk held in memory for random writes. The buffer is rented from the
+    /// The cleartext of one chunk held in memory for random writes. The buffer is rented from the
     /// shared array pool and wiped before it goes back, since it holds plaintext.
     /// </summary>
     internal class ChunkBuffer : IDisposable
     {
-        public const int CLEARTEXT_CHUNK_SIZE = 32 * 1024; // 32KB
+        private readonly int _capacity;
 
         public long ChunkNumber { get; }
 
@@ -22,12 +22,15 @@ namespace UvfLib.Vault.VaultHelpers
 
         private bool _disposed;
 
-        public ChunkBuffer(long chunkNumber)
+        /// <param name="chunkNumber">The chunk's number in the file.</param>
+        /// <param name="capacity">Cleartext bytes in a full chunk of the file's format.</param>
+        public ChunkBuffer(long chunkNumber, int capacity)
         {
+            _capacity = capacity;
             ChunkNumber = chunkNumber;
             // A pooled array may hold stale bytes. Only [0, ValidDataSize) is ever read, and a write that
             // starts past ValidDataSize zeroes the gap first (see WriteAt).
-            Data = ArrayPool<byte>.Shared.Rent(CLEARTEXT_CHUNK_SIZE);
+            Data = ArrayPool<byte>.Shared.Rent(_capacity);
             IsDirty = false;
             ValidDataSize = 0;
         }
@@ -38,9 +41,9 @@ namespace UvfLib.Vault.VaultHelpers
         public void WriteAt(int offset, ReadOnlySpan<byte> data)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ChunkBuffer));
-            if (offset < 0 || offset >= CLEARTEXT_CHUNK_SIZE)
+            if (offset < 0 || offset >= _capacity)
                 throw new ArgumentOutOfRangeException(nameof(offset));
-            if (offset + data.Length > CLEARTEXT_CHUNK_SIZE)
+            if (offset + data.Length > _capacity)
                 throw new ArgumentException("Write would exceed chunk boundary");
 
             // A write that starts past the current end leaves a hole; it must read back as zeros.
@@ -64,7 +67,7 @@ namespace UvfLib.Vault.VaultHelpers
         public int ReadAt(int offset, Span<byte> destination)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(ChunkBuffer));
-            if (offset < 0 || offset >= CLEARTEXT_CHUNK_SIZE)
+            if (offset < 0 || offset >= _capacity)
                 throw new ArgumentOutOfRangeException(nameof(offset));
 
             // Don't read beyond the valid data
