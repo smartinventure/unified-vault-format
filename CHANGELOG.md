@@ -1,6 +1,9 @@
 # Changelog
 
-## 2.0.0 (not released yet)
+## 2.0.0-beta.1 (2026-12-18)
+
+A beta because spec v2 is still a draft: if the final text differs, a later version may be unable to open vaults made
+with this one.
 
 TitanVault now writes vaults as the Unified Vault Format specifies them: spec v2 (draft, name shortening) for new
 vaults, and it reads spec v1 and v2. **UVF vaults created by TitanVault before 2.0 can no longer be opened, and their

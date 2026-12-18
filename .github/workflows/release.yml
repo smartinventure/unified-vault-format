@@ -114,6 +114,8 @@ jobs:
         with:
           # Publishing this (non-draft) Release fires publish-nuget.yml -> nuget.org push.
           draft: false
+          # A tag such as v2.0.0-beta.1 must not become the "latest" release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
