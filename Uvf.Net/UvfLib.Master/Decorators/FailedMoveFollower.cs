@@ -14,25 +14,27 @@ namespace UvfLib.Master.Decorators
     internal sealed class FailedMoveFollower(IStorage storage, OpenFileRegistry openFiles)
     {
         /// <summary>
-        /// Remembers the headers of both files if the one at the destination is open, so that it can be recognized after the
-        /// move has failed. Null if it is not open, or if a file could not be read. An open file that was only created may
-        /// have no header yet: then it is recognized by that, but only on a local disk. Elsewhere, a copy of the source that
-        /// was interrupted can look the same.
+        /// Remembers the header of the file at the destination if it is open, so that it can be recognized after the move has
+        /// failed. Null if it is not open or could not be read, or if the source is a copy of it. An open file that was only
+        /// created may have no header yet: then it is recognized by that, but only on a local disk. Elsewhere, a copy of the
+        /// source that was interrupted can look the same.
         /// </summary>
         public async Task<ReplacedFile?> LookAtAsync(string source, string destination)
         {
             bool isOpen = openFiles.FilesAtOrBelow(destination).Any(file => file.Content.HasHandles);
-            if (!isOpen
-                || await TryReadHeaderAsync(destination).ConfigureAwait(false) is not byte[] ownHeader
-                || await TryReadHeaderAsync(source).ConfigureAwait(false) is not byte[] newHeader
-                || (ownHeader.Length < BlockLayout.FileHeaderSize && storage.Type != EnumStorageType.Local)
-                || newHeader.Length < BlockLayout.FileHeaderSize
-                || ownHeader.AsSpan().SequenceEqual(newHeader))
+            if (!isOpen || await TryReadHeaderAsync(destination).ConfigureAwait(false) is not byte[] ownHeader)
             {
                 return null;
             }
 
-            return new ReplacedFile(ownHeader, newHeader);
+            byte[]? newHeader = await TryReadHeaderAsync(source).ConfigureAwait(false);
+            bool isLikeSource = newHeader is not null && newHeader.AsSpan().SequenceEqual(ownHeader);
+            if (ownHeader.Length == BlockLayout.FileHeaderSize)
+            {
+                return isLikeSource ? null : new ReplacedFile(ownHeader, IsLikeSource: false);
+            }
+
+            return storage.Type == EnumStorageType.Local && newHeader is not null ? new ReplacedFile(ownHeader, isLikeSource) : null;
         }
 
         /// <summary>
@@ -42,7 +44,7 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         /// <param name="source">What was to be moved.</param>
         /// <param name="destination">Where to.</param>
-        /// <param name="replaced">The headers of an open destination, see <see cref="LookAtAsync"/>.</param>
+        /// <param name="replaced">What an open destination looked like, see <see cref="LookAtAsync"/>.</param>
         /// <param name="overwrite">
         /// Whether the move could replace the destination. If not, the destination is as it was: it may have come into
         /// being just before the move, which is why the move failed.
@@ -54,7 +56,7 @@ namespace UvfLib.Master.Decorators
             foreach (string path in destinations)
             {
                 // A file that is there can be the old one or a copy of the source, which only the header tells.
-                if (replaced == null || !await HasHeaderAsync(path, replaced.OwnHeader).ConfigureAwait(false))
+                if (replaced == null || !await IsStillThereAsync(path, replaced, source).ConfigureAwait(false))
                 {
                     openFiles.Detach(path, isGone: false);
                 }
@@ -110,8 +112,13 @@ namespace UvfLib.Master.Decorators
             }
         }
 
-        private async Task<bool> HasHeaderAsync(string path, byte[] header) =>
-            await TryReadHeaderAsync(path).ConfigureAwait(false) is byte[] found && found.AsSpan().SequenceEqual(header);
+        /// <summary>
+        /// Whether the file is the one from before the move. If the source looked the same, it is if the source was not moved.
+        /// </summary>
+        private async Task<bool> IsStillThereAsync(string path, ReplacedFile replaced, string source) =>
+            await TryReadHeaderAsync(path).ConfigureAwait(false) is byte[] found
+            && found.AsSpan().SequenceEqual(replaced.OwnHeader)
+            && (!replaced.IsLikeSource || await ExistsAsync(source).ConfigureAwait(false) == true);
 
         /// <summary>The header, or what there is of it, or null if the file can't be read.</summary>
         private async Task<byte[]?> TryReadHeaderAsync(string path)

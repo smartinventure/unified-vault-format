@@ -63,6 +63,7 @@ namespace UvfLib.Tests.integration
                 // Windows does not replace an open file, so there is no new file that the old handle could reach.
                 await RefusedReplacement.AssertChangesNothingAsync(
                     vault.Manager,
+                    vault.DirectoryPath!,
                     OtherPath,
                     FilePath,
                     async () =>
@@ -271,16 +272,17 @@ namespace UvfLib.Tests.integration
 
         private sealed class Vault : IAsyncDisposable
         {
-            private readonly string? _directory;
-
             private Vault(VaultManager manager, string? directory, NumberedHandleStorage? numbered)
             {
                 Manager = manager;
-                _directory = directory;
+                DirectoryPath = directory;
                 Numbered = numbered;
             }
 
             public VaultManager Manager { get; }
+
+            /// <summary>The folder with the vault, or null if it is not on the disk.</summary>
+            public string? DirectoryPath { get; }
 
             /// <summary>The storage of the kind "Numbered", else null.</summary>
             public NumberedHandleStorage? Numbered { get; }
@@ -313,11 +315,11 @@ namespace UvfLib.Tests.integration
             public async ValueTask DisposeAsync()
             {
                 Manager.Dispose();
-                if (_directory is not null)
+                if (DirectoryPath is not null)
                 {
                     try
                     {
-                        Directory.Delete(_directory, recursive: true);
+                        Directory.Delete(DirectoryPath, recursive: true);
                     }
                     catch (IOException)
                     {

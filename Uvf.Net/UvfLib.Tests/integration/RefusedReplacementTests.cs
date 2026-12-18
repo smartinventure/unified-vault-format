@@ -22,7 +22,8 @@ namespace UvfLib.Tests.integration
             from TestVaultFormat format in new[] { TestVaultFormat.Uvf, TestVaultFormat.Cryptomator }
             from bool isLongName in new[] { false, true }
             from bool isSaved in new[] { false, true }
-            select new object[] { format, isLongName, isSaved };
+            from bool isSourceSaved in new[] { false, true }
+            select new object[] { format, isLongName, isSaved, isSourceSaved };
 
         [TestMethod]
         [DataRow(TestVaultFormat.Uvf, false)]
@@ -40,6 +41,7 @@ namespace UvfLib.Tests.integration
 
             await RefusedReplacement.AssertChangesNothingAsync(
                 vault.Manager,
+                vault.DirectoryPath,
                 source,
                 target,
                 async () =>
@@ -54,12 +56,14 @@ namespace UvfLib.Tests.integration
         /// <summary>Two handles of one file share its content, also after a move over it was refused.</summary>
         [TestMethod]
         [DynamicData(nameof(Cases))]
-        public async Task Move_OverAnOpenFileIsRefused_LaterHandlesShareTheFile(TestVaultFormat format, bool isLongName, bool isSaved)
+        public async Task Move_OverAnOpenFileIsRefused_LaterHandlesShareTheFile(
+            TestVaultFormat format, bool isLongName, bool isSaved, bool isSourceSaved)
         {
             await using RecordedVault vault = await RecordedVault.CreateAsync(format);
             (string source, string target) = Names(isLongName);
             byte[] content = Data(3 * Block);
-            await vault.Manager.WriteAllBytesAsync(source, Data(300));
+            byte[] sourceContent = Data(Block + 300);
+            OpenVaultFile moved = await OpenAsync(vault, source, isSourceSaved);
             OpenVaultFile first = await OpenAsync(vault, target, isSaved);
             RefuseMoves(vault);
             await Assert.ThrowsExceptionAsync<IOException>(
@@ -71,6 +75,47 @@ namespace UvfLib.Tests.integration
             await first.WriteAsync(2 * Block, content[(2 * Block)..]);
             await second.CloseAsync();
             await first.CloseAsync();
+            await moved.WriteAsync(0, sourceContent);
+            await moved.CloseAsync();
+
+            CollectionAssert.AreEqual(content, await vault.Manager.ReadAllBytesAsync(target));
+            CollectionAssert.AreEqual(sourceContent, await vault.Manager.ReadAllBytesAsync(source));
+        }
+
+        /// <summary>Two files without a header look the same. The move took effect, so the open target is another file now.</summary>
+        [TestMethod]
+        [DataRow(TestVaultFormat.Uvf, false)]
+        [DataRow(TestVaultFormat.Uvf, true)]
+        [DataRow(TestVaultFormat.Cryptomator, false)]
+        [DataRow(TestVaultFormat.Cryptomator, true)]
+        public async Task Move_OfACreatedFileOverACreatedOneIsReportedAsFailed_OldHandleLeavesTheMovedFileAlone(TestVaultFormat format, bool isLongName)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("Windows does not replace an open file, so the move can't take effect.");
+            }
+
+            await using RecordedVault vault = await RecordedVault.CreateAsync(format);
+            (string source, string target) = Names(isLongName);
+            byte[] content = Data(2 * Block);
+            OpenVaultFile moved = await OpenAsync(vault, source, isSaved: false);
+            OpenVaultFile replaced = await OpenAsync(vault, target, isSaved: false);
+            vault.Recorder.AfterCall = member =>
+            {
+                if (member == nameof(IStorage.MoveAsync))
+                {
+                    throw new IOException("The answer was lost.");
+                }
+            };
+            await Assert.ThrowsExceptionAsync<IOException>(
+                () => vault.Manager.EncryptingStorage.MoveAsync(source, target, overwrite: true));
+            vault.Recorder.AfterCall = null;
+
+            await moved.WriteAsync(0, content);
+            await moved.FlushAsync();
+            await replaced.WriteAsync(0, Data(10));
+            await replaced.CloseAsync();
+            await moved.CloseAsync();
 
             CollectionAssert.AreEqual(content, await vault.Manager.ReadAllBytesAsync(target));
         }

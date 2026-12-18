@@ -93,6 +93,7 @@ namespace UvfLib.Tests.integration
                 await moved.FlushAsync();
                 await RefusedReplacement.AssertChangesNothingAsync(
                     vault.Manager,
+                    vault.DirectoryPath,
                     MovedPath,
                     FilePath,
                     async () =>

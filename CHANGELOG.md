@@ -354,9 +354,11 @@ Other ABI behavior:
   folder must be writable now, not only the file. The new file keeps the permissions of the old one (on Linux and
   macOS), but belongs to the user and group of the process; an owner that has to stay must be set again. If
   `masterkey.cryptomator` is a symbolic link, the file it leads to is replaced and the link stays.
-- Windows refuses to move a file over one that is open. If the open file of a Cryptomator vault had only been created
-  and nothing was written yet, the vault then no longer knew that it was open, so a second handle on it and the first
-  one overwrote each other's data. Now the refused move changes nothing.
+- Windows refuses to move a file over one that is open. If one of the two files of a Cryptomator vault had only been
+  created and nothing was written yet, the vault then no longer knew that the other one was open, so a second handle on
+  it and the first one overwrote each other's data. Now a later handle shares the file with the first one. That is also so
+  for any other failed move on a local folder that left the files as they were. On other storages, it is still not so if
+  nothing was written yet to the file at the destination: what is there then can be a part of the moved file.
 - On Windows, the storage below a vault gets paths with `/` only. Before, they had `\` in places
   (`/d/44/XYZ\name.uvf`). StorageLib's local, SFTP, rclone and memory storages read both alike, so nothing changes with
   them. Another `IStorage` that takes `\` as part of a name, as object stores do, got a layout that no other system finds.
