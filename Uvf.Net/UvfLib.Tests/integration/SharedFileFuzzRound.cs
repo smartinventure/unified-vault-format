@@ -157,7 +157,7 @@ namespace UvfLib.Tests.integration
         private static byte[] Cell(int stamp)
         {
             byte[] cell = new byte[CellSize];
-            MemoryMarshal.Cast<byte, int>(cell).Fill(stamp);
+            MemoryMarshal.Cast<byte, int>(cell.AsSpan()).Fill(stamp);
             return cell;
         }
 
