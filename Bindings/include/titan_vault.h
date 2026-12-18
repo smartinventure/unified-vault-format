@@ -192,7 +192,10 @@ int titan_vault_create_cryptomator_vault(
 
 /**
  * Load an existing Cryptomator V8 vault.
- * @return Vault handle (close with titan_vault_close_vault) or NULL on error.
+ * @return Vault handle (close with titan_vault_close_vault) or NULL. Then
+ *         titan_vault_get_last_error_code() gives INVALID_PASSWORD,
+ *         VAULT_NOT_FOUND, ACCESS_DENIED (no permission to read the vault's
+ *         files), VAULT_CORRUPTED (damaged masterkey.cryptomator), ...
  */
 TitanVaultHandle titan_vault_load_cryptomator_vault(
     const unsigned char* vault_path_bytes,
@@ -202,7 +205,9 @@ TitanVaultHandle titan_vault_load_cryptomator_vault(
 
 /**
  * Change a Cryptomator vault's password.
- * @return TITAN_VAULT_SUCCESS or a negative error code.
+ * @return TITAN_VAULT_SUCCESS or a negative error code, the same ones as for
+ *         titan_vault_load_cryptomator_vault (INVALID_PASSWORD: the old
+ *         password is wrong).
  */
 int titan_vault_change_cryptomator_password(
     const unsigned char* vault_path_bytes,

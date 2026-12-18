@@ -226,6 +226,8 @@ namespace UvfLib.Master
         /// <param name="vaultPath">Path to the vault</param>
         /// <param name="oldPassword">Current password (char[])</param>
         /// <param name="newPassword">New password (char[])</param>
+        /// <exception cref="UvfLib.Core.Api.InvalidCredentialException">The old password is wrong.</exception>
+        /// <exception cref="UvfLib.Core.Api.InvalidVaultFileException">The masterkey file is damaged.</exception>
         public static async Task ChangeCryptomatorVaultPasswordAsync(string vaultPath, char[] oldPassword, char[] newPassword)
         {
             if (string.IsNullOrEmpty(vaultPath)) throw new ArgumentNullException(nameof(vaultPath));

@@ -53,7 +53,7 @@ namespace UvfLib.Master
         /// <param name="password">The vault's password</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <returns>The recovery key words, separated by single spaces</returns>
-        /// <exception cref="UnauthorizedAccessException">The password is wrong.</exception>
+        /// <exception cref="InvalidCredentialException">The password is wrong.</exception>
         public static async Task<string> CreateCryptomatorRecoveryKeyAsync(IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(storage);
@@ -85,8 +85,7 @@ namespace UvfLib.Master
         /// <param name="cancellationToken">Cancellation token</param>
         /// <param name="pins">For a UVF vault, the <see cref="SeedDigests"/> stored when it was last used</param>
         /// <exception cref="FileNotFoundException">There is no vault at this location.</exception>
-        /// <exception cref="InvalidCredentialException">The password of a UVF vault is wrong.</exception>
-        /// <exception cref="UnauthorizedAccessException">The password of a Cryptomator vault is wrong.</exception>
+        /// <exception cref="InvalidCredentialException">The password is wrong.</exception>
         public static async Task<string> CreateRecoveryKeyAsync(
             IStorage storage, string vaultBasePath, char[] password, CancellationToken cancellationToken = default, SeedPins? pins = null)
         {

@@ -209,23 +209,16 @@ namespace UvfLib.Master
             byte[] masterkeyBytes = await new Common.VaultFileStore(_baseStorage!, _vaultBasePath!)
                 .ReadAllBytesAsync(CryptomatorMasterkeyFileName).ConfigureAwait(false);
 
+            // TODO: Update VaultHandler to use char[] passwords
+            byte[] passwordBytes = System.Text.Encoding.UTF8.GetBytes(password);
             try
             {
-                // TODO: Update VaultHandler to use char[] passwords
-                byte[] passwordBytes = System.Text.Encoding.UTF8.GetBytes(password);
-                try
-                {
-                    _vault = VaultHandler.LoadCryptomatorV8Vault(masterkeyBytes, passwordBytes);
-                }
-                finally
-                {
-                    // Clear the temporary password bytes from memory
-                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(passwordBytes);
-                }
+                _vault = VaultHandler.LoadCryptomatorV8Vault(masterkeyBytes, passwordBytes);
             }
-            catch (Exception ex)
+            finally
             {
-                throw new UnauthorizedAccessException($"Invalid vault credentials: {ex.Message}", ex);
+                // Clear the temporary password bytes from memory
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(passwordBytes);
             }
 
             // Create vault storage decorator

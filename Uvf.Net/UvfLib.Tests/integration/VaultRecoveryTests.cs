@@ -131,7 +131,7 @@ namespace UvfLib.Tests.integration
 
             await VaultManager.RecoverCryptomatorVaultAsync(storage, VaultManager.StorageRoot, recoveryKey, NewPassword.ToCharArray());
 
-            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+            await Assert.ThrowsExceptionAsync<UvfLib.Core.Api.InvalidCredentialException>(
                 () => VaultManager.LoadCryptomatorVaultAsync(storage, Password.ToCharArray(), VaultManager.StorageRoot));
             using (await VaultManager.LoadCryptomatorVaultAsync(storage, NewPassword.ToCharArray(), VaultManager.StorageRoot)) { }
             var names = (await storage.ReadDirAsync("/")).Select(e => Path.GetFileName(e.Filename)).ToList();
@@ -164,7 +164,7 @@ namespace UvfLib.Tests.integration
 
             await Assert.ThrowsExceptionAsync<UvfLib.Core.Api.InvalidCredentialException>(
                 () => VaultManager.CreateRecoveryKeyAsync(uvfStorage, VaultManager.StorageRoot, NewPassword.ToCharArray()));
-            await Assert.ThrowsExceptionAsync<UnauthorizedAccessException>(
+            await Assert.ThrowsExceptionAsync<UvfLib.Core.Api.InvalidCredentialException>(
                 () => VaultManager.CreateRecoveryKeyAsync(cryptomatorStorage, VaultManager.StorageRoot, NewPassword.ToCharArray()));
         }
 

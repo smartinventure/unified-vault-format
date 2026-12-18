@@ -823,22 +823,8 @@ namespace UvfLib.Core.Common
                 throw new ArgumentException("Invalid new passphrase", nameof(newPassphrase));
             }
 
-            try
-            {
-                // Unlock the masterkey with the old passphrase
-                var masterkey = Unlock(masterkeyFile, oldPassphrase);
-
-                // Lock the masterkey with the new passphrase
-                return Lock(masterkey, newPassphrase, masterkeyFile.VaultVersion, masterkeyFile.ScryptCostParam);
-            }
-            catch (InvalidCredentialException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidCredentialException("Failed to change passphrase", ex);
-            }
+            using PerpetualMasterkey masterkey = Unlock(masterkeyFile, oldPassphrase);
+            return Lock(masterkey, newPassphrase, masterkeyFile.VaultVersion, masterkeyFile.ScryptCostParam);
         }
 
         /// <summary>

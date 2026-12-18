@@ -281,24 +281,9 @@ namespace UvfLib.Master.Exports
                         Array.Clear(passwordChars, 0, passwordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
-            {
-                Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid password");
-                return IntPtr.Zero;
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to load Cryptomator vault: {ex.InnerException.Message}");
-                return IntPtr.Zero;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid password");
-                return IntPtr.Zero;
-            }
             catch (Exception ex)
             {
-                Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to load Cryptomator vault: {ex.Message}");
+                Fail(ex, "Failed to load Cryptomator vault");
                 return IntPtr.Zero;
             }
         }
@@ -346,21 +331,9 @@ namespace UvfLib.Master.Exports
                         Array.Clear(newPasswordChars, 0, newPasswordChars.Length);
                 }
             }
-            catch (AggregateException ex) when (ex.InnerException is UnauthorizedAccessException)
-            {
-                return Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid old password");
-            }
-            catch (AggregateException ex) when (ex.InnerException != null)
-            {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to change password: {ex.InnerException.Message}");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return Fail(TITAN_VAULT_ERROR_INVALID_PASSWORD, "Invalid old password");
-            }
             catch (Exception ex)
             {
-                return Fail(TITAN_VAULT_ERROR_INTERNAL, $"Failed to change password: {ex.Message}");
+                return Fail(ex, "Failed to change password");
             }
         }
 

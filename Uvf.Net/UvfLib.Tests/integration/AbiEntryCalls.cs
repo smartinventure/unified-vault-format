@@ -30,6 +30,16 @@ namespace UvfLib.Tests.integration
             }
         }
 
+        public static int ChangeCryptomatorPassword(string path, string oldPassword, string newPassword)
+        {
+            delegate* unmanaged<byte*, int, byte*, int, byte*, int, int> function = &TitanVaultExports.ChangeCryptomatorPassword;
+            byte[] p = AbiCalls.Utf8(path)!, o = AbiCalls.Utf8(oldPassword)!, n = AbiCalls.Utf8(newPassword)!;
+            fixed (byte* pp = p, po = o, pn = n)
+            {
+                return function(pp, p.Length, po, o.Length, pn, n.Length);
+            }
+        }
+
         public static int OpenRead(IntPtr vault, string path) => OpenThenClose(&TitanVaultExports.OpenReadStream, vault, path);
 
         public static int OpenWrite(IntPtr vault, string path) => OpenThenClose(&TitanVaultExports.OpenWriteStream, vault, path);

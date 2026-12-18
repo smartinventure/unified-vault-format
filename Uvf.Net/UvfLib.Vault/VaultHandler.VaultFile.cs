@@ -65,33 +65,16 @@ namespace UvfLib.Vault
         /// <param name="pepper">Optional pepper to use during key derivation. If null, an empty pepper is used.</param>
         /// <returns>An initialized Vault instance ready for operations.</returns>
         /// <exception cref="ArgumentNullException">If key content or password is null.</exception>
-        /// <exception cref="InvalidPassphraseException">If the password is incorrect.</exception>
-        /// <exception cref="AuthenticationFailedException">If the master key file MAC is invalid.</exception>
-        /// <exception cref="UnsupportedVaultFormatException">If the vault format is not supported.</exception>
-        /// <exception cref="MasterkeyLoadingFailedException">For other key loading errors.</exception>
-        /// <exception cref="CryptoException">For general cryptographic errors.</exception>
+        /// <exception cref="InvalidCredentialException">If the password is incorrect.</exception>
+        /// <exception cref="InvalidVaultFileException">If the master key file is damaged.</exception>
         public static VaultHandler LoadCryptomatorV8Vault(byte[] encryptedKeyFileContent, byte[] passwordBytes, byte[]? pepper = null)
         {
             if (encryptedKeyFileContent == null) throw new ArgumentNullException(nameof(encryptedKeyFileContent));
             if (passwordBytes == null) throw new ArgumentNullException(nameof(passwordBytes));
-            byte[] effectivePepper = pepper ?? Array.Empty<byte>();
 
-            // This path uses MasterkeyFileAccess for the old format.
-            MasterkeyFile masterkeyFile = MasterkeyFile.FromJson(encryptedKeyFileContent); 
-            var keyAccessor = new MasterkeyFileAccess(effectivePepper, RandomNumberGenerator.Create());
-            
             // TODO: Update MasterkeyFileAccess to use byte[] passwords
-            string passwordString = System.Text.Encoding.UTF8.GetString(passwordBytes);
-            UvfLib.Core.Common.PerpetualMasterkey perpetualMasterkey;
-            try
-            {
-                perpetualMasterkey = keyAccessor.Unlock(masterkeyFile, passwordString);
-            }
-            finally
-            {
-                // Clear temporary string from memory (best effort)
-                passwordString = null;
-            }
+            PerpetualMasterkey perpetualMasterkey = UnlockCryptomatorMasterkey(
+                encryptedKeyFileContent, passwordBytes, pepper ?? Array.Empty<byte>());
             
             // For Cryptomator V8, we use the new CryptomatorV8 provider
             var provider = new UvfLib.Core.CryptomatorV8.CryptorProviderImpl();
@@ -109,14 +92,16 @@ namespace UvfLib.Vault
         /// <param name="pepper">Optional pepper to use during key derivation. If null, an empty pepper is used.</param>
         /// <returns>A byte array containing the newly encrypted masterkey.cryptomator file data.</returns>
         /// <exception cref="ArgumentNullException">If file content or passwords are null.</exception>
-        /// <exception cref="InvalidPassphraseException">If the oldPassword is incorrect.</exception>
-        /// <exception cref="AuthenticationFailedException">If the master key file MAC is invalid.</exception>
-        /// <exception cref="CryptoException">If key operations fail.</exception>
+        /// <exception cref="ArgumentException">If a password is empty.</exception>
+        /// <exception cref="InvalidCredentialException">If the old password is incorrect.</exception>
+        /// <exception cref="InvalidVaultFileException">If the master key file is damaged.</exception>
         public static byte[] ChangeCryptomatorV8VaultPassword(byte[] encryptedKeyFileContent, byte[] oldPasswordBytes, byte[] newPasswordBytes, byte[]? pepper = null)
         {
             if (encryptedKeyFileContent == null) throw new ArgumentNullException(nameof(encryptedKeyFileContent));
             if (oldPasswordBytes == null) throw new ArgumentNullException(nameof(oldPasswordBytes));
             if (newPasswordBytes == null) throw new ArgumentNullException(nameof(newPasswordBytes));
+            EnsureNotEmpty(oldPasswordBytes, nameof(oldPasswordBytes));
+            EnsureNotEmpty(newPasswordBytes, nameof(newPasswordBytes));
             byte[] effectivePepper = pepper ?? Array.Empty<byte>();
 
             // Use MasterkeyFileAccess.ChangePassphrase method which handles the encryption/decryption
@@ -129,6 +114,10 @@ namespace UvfLib.Vault
             try
             {
                 result = keyAccessor.ChangePassphrase(encryptedKeyFileContent, oldPasswordString, newPasswordString);
+            }
+            catch (Exception ex) when (IsDamagedMasterkeyFile(ex))
+            {
+                throw DamagedMasterkeyFile();
             }
             finally
             {

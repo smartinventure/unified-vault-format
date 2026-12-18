@@ -122,6 +122,11 @@ Other ABI behavior:
 - `titan_vault_read_all_text` of an empty file returns an allocated empty string (free it with
   `titan_vault_free_string`). Before, it returned NULL, which looked like an error, and the last error code was stale.
   No other function that returns a string returns NULL on success either.
+- A wrong password of a Cryptomator vault is `INVALID_PASSWORD` (`-3`) on every call. Before,
+  `titan_vault_change_cryptomator_password` gave `INTERNAL` (`-100`). `titan_vault_load_cryptomator_vault` gave `-3` for
+  errors that have nothing to do with the password too. Now a `masterkey.cryptomator` without read permission is
+  `ACCESS_DENIED` (`-4`), a damaged one `VAULT_CORRUPTED` (`-5`) and a missing one `VAULT_NOT_FOUND` (`-2`), for load,
+  password change and recovery key alike.
 - `titan_vault_detect_vault_format` and `titan_vault_backup_files` recognize a UVF vault whose save was interrupted
   (only `vault.uvf.<32 hex digits>.tmp` left) and back that file up too.
 
