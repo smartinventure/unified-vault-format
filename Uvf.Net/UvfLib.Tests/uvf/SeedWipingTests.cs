@@ -74,6 +74,19 @@ public class SeedWipingTests
             Assert.ThrowsException<InvalidVaultFileException>(() => UvfPayload.Parse(json, 2))));
     }
 
+    [TestMethod]
+    public async Task Restore_InvalidPassword_SeedsWiped()
+    {
+        using UvfVaultFile file = Open(WithUsers());
+        using UvfPayload payload = file.Payload.Clone();
+
+        await AssertWipedAsync(() =>
+        {
+            Assert.ThrowsException<InvalidPassphraseException>(() => UvfVaultFile.Restore(payload, new[] { '\ud800' }));
+            return Task.CompletedTask;
+        });
+    }
+
     private static async Task<VaultFolder> CreateVaultAsync()
     {
         VaultFolder folder = await VaultFolder.CreateAsync();

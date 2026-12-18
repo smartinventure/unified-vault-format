@@ -96,9 +96,17 @@ public sealed partial class UvfVaultFile : IDisposable
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(adminPassword);
         UvfPayload own = payload.Clone();
-        own.RecipientDetails.Clear();
-        return ForNewAdmin(
-            UvfProtectedHeader.Create(own.SpecVersion), own, KeyDerivationParameters.Default(), adminPassword, VaultFileSettings.Default);
+        try
+        {
+            own.RecipientDetails.Clear();
+            return ForNewAdmin(
+                UvfProtectedHeader.Create(own.SpecVersion), own, KeyDerivationParameters.Default(), adminPassword, VaultFileSettings.Default);
+        }
+        catch
+        {
+            own.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Opens, checks and decrypts a file.</summary>
