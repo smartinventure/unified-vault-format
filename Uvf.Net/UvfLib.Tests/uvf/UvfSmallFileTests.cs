@@ -188,7 +188,8 @@ public class UvfSmallFileTests
     public void Vault_FileWithUnsupportedVersionOrUnknownSeed_Throws(int position, int value)
     {
         byte[] file = s_fixture.Encrypt(new byte[100]);
-        file[position] = (byte)value;
+        // The fixture's seed ID is random and may begin with this value.
+        file[position] = file[position] == value ? (byte)(value ^ 1) : (byte)value;
 
         Assert.ThrowsException<InvalidCiphertextException>(() => s_fixture.Decrypt(file));
         var stored = new MemoryStream();
