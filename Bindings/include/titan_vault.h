@@ -352,7 +352,9 @@ int titan_vault_add_user(
  * the old vault.uvf. The user is named by user ID, or by the name
  * titan_vault_get_vault_users gives ("kid:" and its key ID) for a recipient
  * without user ID, such as one another application added, or for one of two with
- * the same user ID. A listed name removes only the recipient listed under it.
+ * the same user ID. A listed name removes only the recipient listed under it. A
+ * "kid:" name from an older list still names the same recipient, even if it is
+ * listed by its user ID by now.
  * The shared user ID of two recipients is not a listed name; it removes both.
  * @return TITAN_VAULT_SUCCESS or a negative error code.
  */
@@ -989,7 +991,8 @@ void titan_vault_secure_zero_memory(unsigned char* buffer, int size);
  * @param overwrite_existing 1 to overwrite existing files, 0 to fail if there is
  *                           one (TITAN_VAULT_ERROR_INTERNAL).
  * @return TITAN_VAULT_SUCCESS or a negative error code:
- *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND, TITAN_VAULT_ERROR_ACCESS_DENIED
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no such folder or no
+ *         vault in it, TITAN_VAULT_ERROR_ACCESS_DENIED
  *         only for missing permissions, TITAN_VAULT_ERROR_VAULT_CORRUPTED for a
  *         vault file that is too large to be one, or TITAN_VAULT_ERROR_INTERNAL
  *         for other errors of the disk.

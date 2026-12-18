@@ -185,6 +185,39 @@ namespace UvfLib.Tests.integration
             StringAssert.Contains(System.IO.File.ReadAllText(VaultFile), $"io.speedbits.uvf.{kept}.alice");
         }
 
+        // After the first removal the other entry is listed as "alice" again, but a list from before still names it by kid.
+        [TestMethod]
+        public void RemoveUser_BothNamesOfOneOldList_EachRemovesItsEntryOnly()
+        {
+            byte[] pins = PinsOfNewVault();
+            pins = AbiCalls.Edit(AbiEdits.AddUser, pins, VaultPath, AdminPassword, Alice, AlicePassword).Digests!;
+            using var key = System.Security.Cryptography.ECDiffieHellman.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384);
+            VaultManager.AddPublicKeyUserAsync(VaultPath, AdminPassword.ToCharArray(), "mallory", key.ExportSubjectPublicKeyInfo()).GetAwaiter().GetResult();
+            AlterKid("io.speedbits.uvf.pubkey.mallory", "io.speedbits.uvf.pubkey.alice");
+            string[] names = AbiQueries.GetVaultUsers(VaultPath, AdminPassword, pins).Users[1..]!;
+            Assert.AreEqual(2, names.Length);
+
+            (int code, byte[]? newPins) = AbiCalls.Edit(AbiEdits.RemoveUser, pins, VaultPath, AdminPassword, names[0]);
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code, AbiCalls.LastError());
+
+            // Removed already: the name must not select the other entry.
+            Assert.AreNotEqual(TITAN_VAULT_SUCCESS, AbiCalls.Edit(AbiEdits.RemoveUser, newPins, VaultPath, AdminPassword, names[0]).Code);
+            CollectionAssert.AreEqual(new[] { "admin", Alice }, AbiQueries.GetVaultUsers(VaultPath, AdminPassword, newPins).Users);
+
+            (code, newPins) = AbiCalls.Edit(AbiEdits.RemoveUser, newPins, VaultPath, AdminPassword, names[1]);
+            Assert.AreEqual(TITAN_VAULT_SUCCESS, code, AbiCalls.LastError());
+            CollectionAssert.AreEqual(new[] { "admin" }, AbiQueries.GetVaultUsers(VaultPath, AdminPassword, newPins).Users);
+        }
+
+        [TestMethod]
+        public async System.Threading.Tasks.Task RemoveListedUser_UnknownKid_ThrowsKeyNotFound()
+        {
+            PinsOfNewVault();
+
+            await Assert.ThrowsExceptionAsync<System.Collections.Generic.KeyNotFoundException>(
+                () => VaultManager.RemoveListedUserFromVaultAsync(VaultPath, AdminPassword.ToCharArray(), "kid:nobody"));
+        }
+
         // In C, a string ends at the first NUL.
         [TestMethod]
         public void GetVaultUsers_KidsDifferOnlyAfterANul_AreDistinguishableAndRemovable()

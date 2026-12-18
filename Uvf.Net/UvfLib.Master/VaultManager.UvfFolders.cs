@@ -42,16 +42,20 @@ namespace UvfLib.Master
 
         /// <summary>
         /// Like <see cref="RemoveUserFromVaultAsync"/>, also for a <see cref="VaultRecipient.Name"/> that a list of users
-        /// shows. Such a name removes only the recipient that is listed under it.
+        /// shows. Such a name removes only the recipient that is listed under it. A name with <c>kid:</c> is looked up by
+        /// <see cref="VaultRecipient.KeyIdName"/>, so it also works if the list is older and the recipient is now listed by user ID.
         /// </summary>
+        /// <exception cref="KeyNotFoundException">There is no such user or recipient.</exception>
         internal static Task<IReadOnlyList<byte[]>> RemoveListedUserFromVaultAsync(
             string vaultPath, char[] adminPassword, string name, SeedPins? pins = null)
             => EditFolderAsync(
                 vaultPath,
                 new VaultFileEdit(adminPassword, file =>
                 {
-                    if (file.Users.FirstOrDefault(user => user.Name == name) is { } listed)
+                    if (name.StartsWith(VaultRecipient.KeyIdNamePrefix, StringComparison.Ordinal))
                     {
+                        VaultRecipient listed = file.Users.FirstOrDefault(user => user.KeyIdName == name)
+                            ?? throw new KeyNotFoundException($"The vault file has no recipient '{name}'.");
                         file.RemoveRecipient(listed.KeyId);
                     }
                     else

@@ -39,7 +39,13 @@ public sealed record VaultRecipient(string KeyId, string? UserId, VaultRecipient
     /// (<see cref="IsUserIdShared"/>). Control characters and backslashes in the kid are written as <c>\uXXXX</c>.
     /// Different recipients of a file never have the same name, and none is <see cref="AdminName"/>.
     /// </summary>
-    public string Name => UserId is not null && !IsUserIdShared ? UserId : KeyIdNamePrefix + Escape(KeyId);
+    public string Name => UserId is not null && !IsUserIdShared ? UserId : KeyIdName;
+
+    /// <summary>
+    /// The form of <see cref="Name"/> that names the recipient by its kid, also if it is listed by user ID. It never
+    /// changes, while <see cref="Name"/> can once another recipient is added or removed.
+    /// </summary>
+    public string KeyIdName => KeyIdNamePrefix + Escape(KeyId);
 
     /// <summary>
     /// The <see cref="Fingerprint"/> that a user with this public key has, computed from the user's own key, for comparing
