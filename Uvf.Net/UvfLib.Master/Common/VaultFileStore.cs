@@ -26,10 +26,10 @@ namespace UvfLib.Master.Common
         /// </summary>
         public const int MaxFileSize = 4 * 1024 * 1024;
 
-        /// <summary>The files of which each one shows that the folder has a vault. UVF first: its leftovers count too.</summary>
-        private static readonly string[] VaultFileNames =
+        /// <summary>The files of which each one shows that the folder has a Cryptomator vault.</summary>
+        private static readonly string[] CryptomatorFileNames =
         {
-            VaultManager.UvfVaultFileName, VaultManager.CryptomatorMasterkeyFileName, VaultManager.CryptomatorVaultConfigFileName,
+            VaultManager.CryptomatorMasterkeyFileName, VaultManager.CryptomatorVaultConfigFileName,
         };
 
         private readonly IStorage _storage;
@@ -88,6 +88,54 @@ namespace UvfLib.Master.Common
             await EnsureBaseDirectoryAsync(cancellationToken).ConfigureAwait(false);
 
             await StorageFileContent.WriteToDiskAsync(_storage, PathOf(fileName), content, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Creates a file of a new vault, see <see cref="StorageFileContent.WriteNewAsync"/>. An existing one is never
+        /// replaced, except in the moment between the check and the move of a storage that can't do both in one step.
+        /// </summary>
+        /// <exception cref="VaultExistsException">Somebody else has created the file.</exception>
+        public async Task WriteNewAsync(string fileName, byte[] content)
+        {
+            ArgumentNullException.ThrowIfNull(content);
+            await EnsureBaseDirectoryAsync().ConfigureAwait(false);
+            try
+            {
+                await StorageFileContent.WriteNewAsync(_storage, PathOf(fileName), content).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                byte[]? found = await ReadIfPossibleAsync(fileName).ConfigureAwait(false);
+                if (found is not null && !found.AsSpan().SequenceEqual(content))
+                {
+                    throw new VaultExistsException(fileName);
+                }
+
+                throw;
+            }
+        }
+
+        /// <summary>Deletes the file if that is possible, but only if it has this content.</summary>
+        public async Task TryDeleteAsync(string fileName, byte[] content)
+        {
+            byte[]? found = await ReadIfPossibleAsync(fileName).ConfigureAwait(false);
+            if (found is not null && found.AsSpan().SequenceEqual(content))
+            {
+                await TryDeleteAsync(fileName).ConfigureAwait(false);
+            }
+        }
+
+        // For the handling of an error, which is the one to report.
+        private async Task<byte[]?> ReadIfPossibleAsync(string fileName)
+        {
+            try
+            {
+                return await TryReadAllBytesAsync(fileName, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         /// <summary>The content, or null if the storage says that there is no such file. Other errors are thrown.</summary>
@@ -157,14 +205,22 @@ namespace UvfLib.Master.Common
             await new VaultFileReplacement(this, fileName, content).CreateAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>Fails if the folder has a vault of any format, or if that can't be determined.</summary>
+        /// <summary>
+        /// Fails if the folder has a vault of any format, or if that can't be determined. Only of vault.uvf, the files of
+        /// interrupted saves count: they can hold its only copy. Those of the Cryptomator files never do, because the old
+        /// file stays until a complete new one takes its place.
+        /// </summary>
         /// <exception cref="VaultExistsException">There is a file of a UVF or Cryptomator vault.</exception>
-        /// <exception cref="IOException">There is a file of an interrupted save, or the storage failed.</exception>
+        /// <exception cref="IOException">There is a file of an interrupted save of vault.uvf, or the storage failed.</exception>
         public async Task EnsureNoVaultAsync(CancellationToken cancellationToken = default)
         {
-            foreach (string fileName in VaultFileNames)
+            await EnsureMissingAsync(VaultManager.UvfVaultFileName, cancellationToken).ConfigureAwait(false);
+            foreach (string fileName in CryptomatorFileNames)
             {
-                await EnsureMissingAsync(fileName, cancellationToken).ConfigureAwait(false);
+                if (!await IsMissingAsync(PathOf(fileName), cancellationToken).ConfigureAwait(false))
+                {
+                    throw new VaultExistsException(fileName);
+                }
             }
         }
 

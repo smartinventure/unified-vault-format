@@ -36,7 +36,7 @@ namespace UvfLib.Tests.integration
             folder.Recorder.BeforePath = (member, path) =>
             {
                 bool isCleanup = member == nameof(IStorage.DeleteAsync) && cleanupFailsToo;
-                if (isActive && (isCleanup || (member == nameof(IStorage.WriteAsync) && path.EndsWith(failing, StringComparison.Ordinal))))
+                if (isActive && (isCleanup || (member == nameof(IStorage.WriteAsync) && path.Contains(failing, StringComparison.Ordinal))))
                 {
                     throw new IOException(isCleanup ? "cleanup" : "The disk is full.");
                 }
@@ -56,6 +56,133 @@ namespace UvfLib.Tests.integration
             isActive = false;
             (await VaultManager.CreateCryptomatorVaultAsync(folder.Storage, Password, "/")).Dispose();
             Assert.IsTrue(File.Exists(Path.Combine(folder.Path, ConfigFile)));
+        }
+
+        [TestMethod]
+        [DataRow(KeyFile)]
+        [DataRow(ConfigFile)]
+        public async Task CreateVault_AnotherVaultAppearsAfterTheCheck_ItSurvivesUnchanged(string appearing)
+        {
+            using VaultFolder folder = await VaultFolder.CreateAsync();
+            string foreign = Path.Combine(folder.Path, appearing);
+            folder.Recorder.BeforePath = (member, path) =>
+            {
+                if (member == nameof(IStorage.WriteAsync) && path.Contains(appearing, StringComparison.Ordinal))
+                {
+                    File.WriteAllText(foreign, "keys of the other vault");
+                }
+            };
+
+            await Assert.ThrowsExceptionAsync<VaultExistsException>(
+                () => VaultManager.CreateCryptomatorVaultAsync(folder.Storage, Password, "/"));
+
+            // What this call had written before is gone.
+            CollectionAssert.AreEqual(new[] { foreign }, Directory.GetFiles(folder.Path));
+            Assert.AreEqual("keys of the other vault", File.ReadAllText(foreign));
+        }
+
+        [TestMethod]
+        public async Task CreateVault_AnotherVaultReplacesWrittenFile_ItSurvivesUnchanged()
+        {
+            using VaultFolder folder = await VaultFolder.CreateAsync();
+            string foreign = Path.Combine(folder.Path, KeyFile);
+            folder.Recorder.BeforePath = (member, path) =>
+            {
+                if (member == nameof(IStorage.WriteAsync) && path.Contains(ConfigFile, StringComparison.Ordinal))
+                {
+                    File.WriteAllText(foreign, "keys of the other vault");
+                    throw new IOException("The disk is full.");
+                }
+            };
+
+            await Assert.ThrowsExceptionAsync<IOException>(
+                () => VaultManager.CreateCryptomatorVaultAsync(folder.Storage, Password, "/"));
+
+            CollectionAssert.AreEqual(new[] { foreign }, Directory.GetFiles(folder.Path));
+            Assert.AreEqual("keys of the other vault", File.ReadAllText(foreign));
+        }
+
+        // The storage moved the file, but its answer got lost.
+        [TestMethod]
+        public async Task CreateVault_MoveDoneButReportedAsFailed_FileIsCleanedUp()
+        {
+            using VaultFolder folder = await VaultFolder.CreateAsync();
+            folder.Recorder.BeforePath = (member, path) =>
+            {
+                if (member == nameof(IStorage.MoveAsync))
+                {
+                    string source = Directory.GetFiles(folder.Path, KeyFile + ".*.tmp").Single();
+                    File.Move(source, Path.Combine(folder.Path, KeyFile));
+                    throw new IOException("The connection was lost.");
+                }
+            };
+
+            var error = await Assert.ThrowsExceptionAsync<IOException>(
+                () => VaultManager.CreateCryptomatorVaultAsync(folder.Storage, Password, "/"));
+
+            Assert.AreEqual("The connection was lost.", error.Message);
+            Assert.AreEqual(0, Directory.GetFiles(folder.Path).Length);
+        }
+
+        [TestMethod]
+        [DataRow(KeyFile)]
+        [DataRow(ConfigFile)]
+        public async Task CreateVault_LeftoverOfAnInterruptedWrite_Works(string fileName)
+        {
+            using var directory = new TempDirectory();
+            string leftover = Path.Combine(directory.Path, $"{fileName}.{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(leftover, "incomplete");
+
+            (await VaultManager.CreateCryptomatorVaultAsync(directory.Path, Password)).Dispose();
+
+            (await VaultManager.LoadCryptomatorVaultAsync(directory.Path, Password)).Dispose();
+            Assert.AreEqual("incomplete", File.ReadAllText(leftover));
+        }
+
+        [TestMethod]
+        public void CreateNewCryptomatorV8VaultComplete_SecondFileFails_FirstIsCleanedUp()
+        {
+            using var directory = new TempDirectory();
+            Directory.CreateDirectory(Path.Combine(directory.Path, ConfigFile));
+
+            Exception? error = null;
+            try
+            {
+                VaultHandler.CreateNewCryptomatorV8VaultComplete(directory.Path, Encoding.UTF8.GetBytes("password"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                error = ex;
+            }
+
+            Assert.IsNotNull(error);
+            Assert.AreEqual(0, directory.Files().Length);
+        }
+
+        [TestMethod]
+        public void NewLocalFile_FileExists_ThrowsAndKeepsIt()
+        {
+            using var directory = new TempDirectory();
+            string file = Path.Combine(directory.Path, KeyFile);
+            File.WriteAllText(file, "keys");
+
+            Assert.ThrowsException<VaultExistsException>(() => NewLocalFile.Create(file, new byte[] { 1 }));
+
+            Assert.AreEqual("keys", File.ReadAllText(file));
+        }
+
+        [TestMethod]
+        [DataRow("keys", false)]
+        [DataRow("keys of the other vault", true)]
+        public void NewLocalFile_TryDelete_OnlyOwnContent(string found, bool isKept)
+        {
+            using var directory = new TempDirectory();
+            string file = Path.Combine(directory.Path, KeyFile);
+            File.WriteAllText(file, found);
+
+            NewLocalFile.TryDelete(file, Encoding.UTF8.GetBytes("keys"));
+
+            Assert.AreEqual(isKept, File.Exists(file));
         }
 
         [TestMethod]
@@ -107,6 +234,51 @@ namespace UvfLib.Tests.integration
             CollectionAssert.AreEquivalent(names, directory.Files());
             Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
             (await VaultManager.LoadCryptomatorVaultAsync(directory.Path, NewPassword)).Dispose();
+        }
+
+        [TestMethod]
+        [DataRow("0400")]
+        [DataRow("0600")]
+        [DataRow("0666")]
+        public async Task ChangePassword_Permissions_StayWhateverTheUmask(string octal)
+        {
+            RequireUnix();
+            using var directory = new TempDirectory();
+            (await VaultManager.CreateCryptomatorVaultAsync(directory.Path, Password)).Dispose();
+            string file = Path.Combine(directory.Path, KeyFile);
+            var mode = (UnixFileMode)Convert.ToInt32(octal, 8);
+            File.SetUnixFileMode(file, mode);
+
+            await VaultManager.ChangeCryptomatorVaultPasswordAsync(directory.Path, Password, NewPassword);
+
+            Assert.AreEqual(mode, File.GetUnixFileMode(file));
+            (await VaultManager.LoadCryptomatorVaultAsync(directory.Path, NewPassword)).Dispose();
+        }
+
+        [TestMethod]
+        public async Task ChangePassword_KeyFileIsALink_TargetIsReplacedAndLinkStays()
+        {
+            RequireUnix();
+            using var directory = new TempDirectory();
+            using var elsewhere = new TempDirectory();
+            (await VaultManager.CreateCryptomatorVaultAsync(directory.Path, Password)).Dispose();
+            string file = Path.Combine(directory.Path, KeyFile);
+            string target = Path.Combine(elsewhere.Path, "keys.json");
+            string middle = Path.Combine(elsewhere.Path, "middle");
+            File.Move(file, target);
+            File.CreateSymbolicLink(middle, "keys.json");
+            File.CreateSymbolicLink(file, middle);
+            byte[] before = File.ReadAllBytes(target);
+
+            await VaultManager.ChangeCryptomatorVaultPasswordAsync(directory.Path, Password, NewPassword);
+
+            Assert.AreEqual(middle, new FileInfo(file).LinkTarget);
+            Assert.AreEqual("keys.json", new FileInfo(middle).LinkTarget);
+            CollectionAssert.AreNotEqual(before, File.ReadAllBytes(target));
+            Assert.AreEqual(2, Directory.GetFiles(elsewhere.Path).Length);
+
+            // The local storage can't read a file through a link, so the new password is checked by using it once more.
+            await VaultManager.ChangeCryptomatorVaultPasswordAsync(directory.Path, NewPassword, Password);
         }
 
         [TestMethod]

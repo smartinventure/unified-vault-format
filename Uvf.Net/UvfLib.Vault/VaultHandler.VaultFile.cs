@@ -300,12 +300,12 @@ namespace UvfLib.Vault
             if (string.IsNullOrEmpty(filePath)) throw new ArgumentNullException(nameof(filePath));
             EnsureMissing(filePath);
             byte[] vaultFileContent = CreateNewCryptomatorV8VaultFileContent(passwordBytes, pepper);
-            WriteNewFile(filePath, vaultFileContent);
+            NewLocalFile.Create(filePath, vaultFileContent);
         }
 
         /// <summary>
         /// Creates both masterkey.cryptomator and vault.cryptomator files for a complete Cryptomator V8 vault. An existing
-        /// vault, of any format, is never replaced.
+        /// vault, of any format, is never replaced. If it fails, the files it has created are deleted again.
         /// </summary>
         /// <exception cref="VaultExistsException">The folder has a vault.</exception>
         /// <param name="vaultDirectory">The directory where the vault files will be created.</param>
@@ -323,8 +323,16 @@ namespace UvfLib.Vault
             EnsureMissing(configPath);
 
             var (masterkeyContent, vaultConfigContent) = CreateNewCryptomatorV8VaultFiles(passwordBytes, pepper);
-            WriteNewFile(masterkeyPath, masterkeyContent);
-            WriteNewFile(configPath, vaultConfigContent);
+            NewLocalFile.Create(masterkeyPath, masterkeyContent);
+            try
+            {
+                NewLocalFile.Create(configPath, vaultConfigContent);
+            }
+            catch
+            {
+                NewLocalFile.TryDelete(masterkeyPath, masterkeyContent);
+                throw;
+            }
         }
 
         private static void EnsureMissing(string path)
@@ -333,13 +341,6 @@ namespace UvfLib.Vault
             {
                 throw new VaultExistsException(Path.GetFileName(path));
             }
-        }
-
-        // Fails if somebody has created the file since the check.
-        private static void WriteNewFile(string path, byte[] content)
-        {
-            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            stream.Write(content);
         }
 
         /// <summary>

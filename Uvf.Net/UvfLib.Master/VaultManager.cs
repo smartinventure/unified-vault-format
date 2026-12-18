@@ -141,10 +141,12 @@ namespace UvfLib.Master
             _vaultFormat = VaultFormat.CryptomatorV8;
 
             Common.VaultFileStore? vaultFiles = null;
-            var written = new List<string>();
+            var written = new List<(string Name, byte[] Content)>();
+            IDisposable? entered = null;
             try
             {
                 vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
+                entered = await vaultFiles.LockAsync(CancellationToken.None).ConfigureAwait(false);
                 await vaultFiles.EnsureNoVaultAsync().ConfigureAwait(false);
 
                 // TODO: Update VaultHandler to use char[] passwords
@@ -152,10 +154,12 @@ namespace UvfLib.Master
                 try
                 {
                     var (masterkeyContent, vaultConfigContent) = VaultHandler.CreateNewCryptomatorV8VaultFiles(passwordBytes);
-                    written.Add(CryptomatorMasterkeyFileName);
-                    await vaultFiles.WriteAllBytesAsync(CryptomatorMasterkeyFileName, masterkeyContent).ConfigureAwait(false);
-                    written.Add(CryptomatorVaultConfigFileName);
-                    await vaultFiles.WriteAllBytesAsync(CryptomatorVaultConfigFileName, vaultConfigContent).ConfigureAwait(false);
+                    // Added before the write, which can create the file and still fail (a lost answer of a server). The
+                    // cleanup recognizes our files by their content, which holds random keys.
+                    written.Add((CryptomatorMasterkeyFileName, masterkeyContent));
+                    await vaultFiles.WriteNewAsync(CryptomatorMasterkeyFileName, masterkeyContent).ConfigureAwait(false);
+                    written.Add((CryptomatorVaultConfigFileName, vaultConfigContent));
+                    await vaultFiles.WriteNewAsync(CryptomatorVaultConfigFileName, vaultConfigContent).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -176,9 +180,10 @@ namespace UvfLib.Master
             catch
             {
                 // Nobody got this vault, so nothing is encrypted with its keys. Its files would only stop a second attempt.
-                foreach (string fileName in written)
+                // Files of somebody else who created a vault here at the same time stay.
+                foreach ((string name, byte[] content) in written)
                 {
-                    await vaultFiles!.TryDeleteAsync(fileName).ConfigureAwait(false);
+                    await vaultFiles!.TryDeleteAsync(name, content).ConfigureAwait(false);
                 }
 
                 // Cleanup on failure
@@ -187,6 +192,10 @@ namespace UvfLib.Master
                     disposable.Dispose();
                 }
                 throw;
+            }
+            finally
+            {
+                entered?.Dispose();
             }
         }
         
