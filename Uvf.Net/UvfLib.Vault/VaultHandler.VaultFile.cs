@@ -288,21 +288,26 @@ namespace UvfLib.Vault
         }
 
         /// <summary>
-        /// Creates a new Cryptomator V8 vault file (masterkey.cryptomator) at the specified path.
+        /// Creates a new Cryptomator V8 vault file (masterkey.cryptomator) at the specified path. An existing file is never
+        /// replaced: its vault could not be read any more.
         /// </summary>
+        /// <exception cref="VaultExistsException">The file exists.</exception>
         /// <param name="filePath">The path where the vault file will be created.</param>
         /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
         /// <param name="pepper">Optional pepper to use during key derivation. If null, an empty pepper is used.</param>
         public static void CreateNewCryptomatorV8Vault(string filePath, byte[] passwordBytes, byte[]? pepper = null)
         {
             if (string.IsNullOrEmpty(filePath)) throw new ArgumentNullException(nameof(filePath));
+            EnsureMissing(filePath);
             byte[] vaultFileContent = CreateNewCryptomatorV8VaultFileContent(passwordBytes, pepper);
-            File.WriteAllBytes(filePath, vaultFileContent);
+            WriteNewFile(filePath, vaultFileContent);
         }
 
         /// <summary>
-        /// Creates both masterkey.cryptomator and vault.cryptomator files for a complete Cryptomator V8 vault.
+        /// Creates both masterkey.cryptomator and vault.cryptomator files for a complete Cryptomator V8 vault. An existing
+        /// vault, of any format, is never replaced.
         /// </summary>
+        /// <exception cref="VaultExistsException">The folder has a vault.</exception>
         /// <param name="vaultDirectory">The directory where the vault files will be created.</param>
         /// <param name="passwordBytes">Password as UTF-8 encoded bytes</param>
         /// <param name="pepper">Optional pepper to use during key derivation. If null, an empty pepper is used.</param>
@@ -311,10 +316,30 @@ namespace UvfLib.Vault
             if (string.IsNullOrEmpty(vaultDirectory)) throw new ArgumentNullException(nameof(vaultDirectory));
             
             Directory.CreateDirectory(vaultDirectory);
+            string masterkeyPath = Path.Combine(vaultDirectory, "masterkey.cryptomator");
+            string configPath = Path.Combine(vaultDirectory, "vault.cryptomator");
+            EnsureMissing(Path.Combine(vaultDirectory, "vault.uvf"));
+            EnsureMissing(masterkeyPath);
+            EnsureMissing(configPath);
 
             var (masterkeyContent, vaultConfigContent) = CreateNewCryptomatorV8VaultFiles(passwordBytes, pepper);
-            File.WriteAllBytes(Path.Combine(vaultDirectory, "masterkey.cryptomator"), masterkeyContent);
-            File.WriteAllBytes(Path.Combine(vaultDirectory, "vault.cryptomator"), vaultConfigContent);
+            WriteNewFile(masterkeyPath, masterkeyContent);
+            WriteNewFile(configPath, vaultConfigContent);
+        }
+
+        private static void EnsureMissing(string path)
+        {
+            if (File.Exists(path))
+            {
+                throw new VaultExistsException(Path.GetFileName(path));
+            }
+        }
+
+        // Fails if somebody has created the file since the check.
+        private static void WriteNewFile(string path, byte[] content)
+        {
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(content);
         }
 
         /// <summary>

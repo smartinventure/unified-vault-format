@@ -258,7 +258,7 @@ namespace UvfLib.Master
                 );
 
                 // Write updated masterkey content
-                await File.WriteAllBytesAsync(masterkeyPath, newMasterkeyContent);
+                await Common.LocalKeyFile.ReplaceAsync(masterkeyPath, newMasterkeyContent).ConfigureAwait(false);
             }
             finally
             {

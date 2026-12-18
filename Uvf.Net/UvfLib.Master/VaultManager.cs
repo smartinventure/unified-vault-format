@@ -140,9 +140,11 @@ namespace UvfLib.Master
             _ownsStorage = ownsStorage;
             _vaultFormat = VaultFormat.CryptomatorV8;
 
+            Common.VaultFileStore? vaultFiles = null;
+            var written = new List<string>();
             try
             {
-                var vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
+                vaultFiles = new Common.VaultFileStore(_baseStorage, _vaultBasePath);
                 await vaultFiles.EnsureNoVaultAsync().ConfigureAwait(false);
 
                 // TODO: Update VaultHandler to use char[] passwords
@@ -150,7 +152,9 @@ namespace UvfLib.Master
                 try
                 {
                     var (masterkeyContent, vaultConfigContent) = VaultHandler.CreateNewCryptomatorV8VaultFiles(passwordBytes);
+                    written.Add(CryptomatorMasterkeyFileName);
                     await vaultFiles.WriteAllBytesAsync(CryptomatorMasterkeyFileName, masterkeyContent).ConfigureAwait(false);
+                    written.Add(CryptomatorVaultConfigFileName);
                     await vaultFiles.WriteAllBytesAsync(CryptomatorVaultConfigFileName, vaultConfigContent).ConfigureAwait(false);
                 }
                 finally
@@ -171,6 +175,12 @@ namespace UvfLib.Master
             }
             catch
             {
+                // Nobody got this vault, so nothing is encrypted with its keys. Its files would only stop a second attempt.
+                foreach (string fileName in written)
+                {
+                    await vaultFiles!.TryDeleteAsync(fileName).ConfigureAwait(false);
+                }
+
                 // Cleanup on failure
                 if (_ownsStorage && storage is IDisposable disposable)
                 {

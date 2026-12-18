@@ -187,10 +187,17 @@ namespace UvfLib.Master.Common
             var incomplete = new List<string>();
             foreach (string name in temporaryFiles)
             {
-                byte[]? content = await TryReadAllBytesAsync(name, cancellationToken).ConfigureAwait(false);
-                if (content is not null && !UvfVaultFile.HasValidForm(content))
+                try
                 {
-                    incomplete.Add(name);
+                    byte[]? content = await TryReadAllBytesAsync(name, cancellationToken).ConfigureAwait(false);
+                    if (content is not null && !UvfVaultFile.HasValidForm(content))
+                    {
+                        incomplete.Add(name);
+                    }
+                }
+                catch (InvalidVaultFileException)
+                {
+                    incomplete.Add(name); // too large to be one
                 }
             }
 

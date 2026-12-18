@@ -47,6 +47,20 @@ public class VaultFileSizeLimitTests
     }
 
     [TestMethod]
+    public async Task CreateUvfVault_LargeLeftoverOfASave_CountsAsIncomplete()
+    {
+        using var directory = new TempDirectory();
+        string leftover = $"{directory.VaultFile}.{Guid.NewGuid():N}.tmp";
+        MakeSparse(leftover, Large);
+
+        IOException error = await AssertRefusedAsync<IOException>(() => VaultManager.CreateUvfVaultAsync(directory.Path, Password));
+
+        Assert.IsInstanceOfType<VaultFileMissingException>(error.InnerException);
+        StringAssert.Contains(error.Message, Path.GetFileName(leftover));
+        Assert.AreEqual(1, directory.Files().Length);
+    }
+
+    [TestMethod]
     [DataRow("load", "masterkey.cryptomator")]
     [DataRow("recovery key", "masterkey.cryptomator")]
     [DataRow("recover", "vault.cryptomator")]
