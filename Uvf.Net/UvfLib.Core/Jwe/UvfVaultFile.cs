@@ -54,7 +54,8 @@ public sealed partial class UvfVaultFile : IDisposable
 
     /// <summary>
     /// The payload as read or last saved; changes show up in it when they are saved. It contains the seeds: never log
-    /// it. Don't modify it.
+    /// it. Don't modify it. It belongs to this object, which wipes it when it is disposed or saved: use
+    /// <see cref="UvfPayload.Clone"/> to keep it longer.
     /// </summary>
     public UvfPayload Payload
     {
@@ -204,10 +205,11 @@ public sealed partial class UvfVaultFile : IDisposable
         };
     }
 
-    /// <summary>Wipes the keys of changes that were not saved, and lets go of the payload.</summary>
+    /// <summary>Wipes the keys of changes that were not saved, and the seeds in <see cref="Payload"/>.</summary>
     public void Dispose()
     {
         ForgetChanges();
+        _payload?.Dispose();
         _payload = null;
         _isDisposed = true;
     }

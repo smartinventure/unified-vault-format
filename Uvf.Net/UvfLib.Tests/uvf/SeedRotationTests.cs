@@ -27,7 +27,7 @@ public class SeedRotationTests
         Assert.AreEqual(0, draws.Count);
         Assert.AreEqual(2, vault.Payload.Seeds.Count);
         Assert.AreEqual(initial, vault.Payload.InitialSeed);
-        Assert.AreEqual(Base64Url.Encode(other), vault.Payload.Seeds[vault.Payload.LatestSeed]);
+        CollectionAssert.AreEqual(other, vault.Payload.Seeds[vault.Payload.LatestSeed]);
     }
 
     // Another seed with the same ID must not replace the existing one. Such a pair is found by trying 2^16 seeds or so.
@@ -51,8 +51,8 @@ public class SeedRotationTests
 
         using UvfVaultFile read = Open(saved);
         Assert.AreEqual(3, read.Payload.Seeds.Count);
-        CollectionAssert.Contains(read.Payload.Seeds.Values, Base64Url.Encode(pair.First));
-        CollectionAssert.DoesNotContain(read.Payload.Seeds.Values, Base64Url.Encode(pair.Second));
+        CollectionAssert.Contains(SeedTexts(read.Payload).Values, Base64Url.Encode(pair.First));
+        CollectionAssert.DoesNotContain(SeedTexts(read.Payload).Values, Base64Url.Encode(pair.Second));
     }
 
     private static (byte[] First, byte[] Second) FindCollision(byte[] kdfSalt)

@@ -222,7 +222,7 @@ public class UvfVaultFileUsersTests
         Assert.AreEqual(old.Payload.Seeds.Count + 1, current.Payload.Seeds.Count);
         Assert.IsFalse(old.Payload.Seeds.ContainsKey(current.Payload.LatestSeed), "The latest seed is not the new one.");
         Assert.AreEqual(old.Payload.InitialSeed, current.Payload.InitialSeed);
-        CollectionAssert.IsSubsetOf(old.Payload.Seeds.ToArray(), current.Payload.Seeds.ToArray());
+        CollectionAssert.IsSubsetOf(SeedTexts(old.Payload).ToArray(), SeedTexts(current.Payload).ToArray());
     }
 
     internal static string SaltOf(byte[] content, string keyId) => EntryOf(content, keyId).Header["p2s"]!.ToString();

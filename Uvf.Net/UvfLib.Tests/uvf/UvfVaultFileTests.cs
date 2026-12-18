@@ -39,12 +39,37 @@ public class UvfVaultFileTests
     }
 
     [TestMethod]
+    public void Dispose_SeedsOfPayload_Wiped()
+    {
+        UvfVaultFile vault = Open(Create().Save());
+        byte[] seed = vault.Payload.Seeds.Values.Single();
+
+        vault.Dispose();
+
+        CollectionAssert.AreEqual(new byte[seed.Length], seed);
+    }
+
+    [TestMethod]
+    public void Save_SeedsOfReplacedPayload_Wiped()
+    {
+        using UvfVaultFile vault = Create();
+        vault.Save();
+        byte[] before = vault.Payload.Seeds.Values.Single();
+        byte[] copy = (byte[])before.Clone();
+
+        vault.Save();
+
+        CollectionAssert.AreEqual(new byte[before.Length], before);
+        CollectionAssert.AreEqual(copy, vault.Payload.Seeds.Values.Single());
+    }
+
+    [TestMethod]
     public void Create_TwoVaults_ShareNoSeedOrSalt()
     {
         using UvfVaultFile first = Create();
         using UvfVaultFile second = Create();
 
-        Assert.AreNotEqual(first.Payload.Seeds.Values.Single(), second.Payload.Seeds.Values.Single());
+        Assert.AreNotEqual(SeedTexts(first.Payload).Values.Single(), SeedTexts(second.Payload).Values.Single());
         Assert.AreNotEqual(first.Payload.KdfSalt, second.Payload.KdfSalt);
     }
 
@@ -137,7 +162,7 @@ public class UvfVaultFileTests
 
         using UvfVaultFile before = Open(original);
         using UvfVaultFile after = Open(saved, pins: new SeedPins(before.SeedDigests));
-        CollectionAssert.AreEqual(before.Payload.Seeds.ToArray(), after.Payload.Seeds.ToArray());
+        CollectionAssert.AreEqual(SeedTexts(before.Payload).ToArray(), SeedTexts(after.Payload).ToArray());
         Assert.AreEqual(before.Payload.LatestSeed, after.Payload.LatestSeed);
         CollectionAssert.AreEqual(before.Users.ToArray(), after.Users.ToArray());
     }
@@ -212,7 +237,7 @@ public class UvfVaultFileTests
 
         byte[] first = vault.Save();
         using UvfVaultFile read = Open(first);
-        CollectionAssert.AreEqual(read.Payload.Seeds.ToArray(), vault.Payload.Seeds.ToArray());
+        CollectionAssert.AreEqual(SeedTexts(read.Payload).ToArray(), SeedTexts(vault.Payload).ToArray());
         Assert.AreEqual(read.Payload.LatestSeed, vault.Payload.LatestSeed);
 
         vault.RemoveUser("anna");

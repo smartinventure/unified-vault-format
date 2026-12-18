@@ -6,7 +6,8 @@ namespace UvfLib.Master.Common
 {
     /// <summary>
     /// What is known about the stored <c>vault.uvf</c>. It contains no secrets and never changes: every edit opens the
-    /// file anew and, only once the new one is stored, gives a new object. So a failed edit leaves nothing behind.
+    /// file anew and, only once the new one is stored, gives a new object. So a failed edit leaves nothing behind. Every
+    /// method also returns the payload, which the caller disposes to wipe its seeds.
     /// </summary>
     internal sealed class StoredVaultFile
     {
@@ -34,7 +35,7 @@ namespace UvfLib.Master.Common
             using UvfVaultFile file = UvfVaultFile.Create(options, adminPassword);
             byte[] content = file.Save(adminPassword);
             await store.CreateAsync(FileName, content, cancellationToken).ConfigureAwait(false);
-            return (new StoredVaultFile(content, file), file.Payload);
+            return (new StoredVaultFile(content, file), file.Payload.Clone());
         }
 
         /// <summary>Reads and decrypts the file once.</summary>
@@ -45,7 +46,7 @@ namespace UvfLib.Master.Common
                 .OpenAsync(known: null, cancellationToken).ConfigureAwait(false);
             using (file)
             {
-                return (new StoredVaultFile(content, file), file.Payload);
+                return (new StoredVaultFile(content, file), file.Payload.Clone());
             }
         }
 
@@ -79,7 +80,7 @@ namespace UvfLib.Master.Common
                 edit.Change(file);
                 byte[] next = file.Save(edit.NewAdminPassword ?? edit.AdminPassword);
                 await store.ReplaceAsync(FileName, current, next, cancellationToken).ConfigureAwait(false);
-                return (new StoredVaultFile(next, file), file.Payload);
+                return (new StoredVaultFile(next, file), file.Payload.Clone());
             }
         }
     }

@@ -7,6 +7,7 @@ using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
 using UvfLib.Core.Recovery;
 using UvfLib.Core.Uvf;
+using static UvfLib.Tests.Uvf.VaultFiles;
 
 namespace UvfLib.Tests.recovery
 {
@@ -39,7 +40,7 @@ namespace UvfLib.Tests.recovery
             Assert.AreEqual(original.KdfSalt, restored.KdfSalt);
             Assert.AreEqual(original.InitialSeed, restored.InitialSeed);
             Assert.AreEqual(original.LatestSeed, restored.LatestSeed);
-            CollectionAssert.AreEqual(original.Seeds.ToList(), restored.Seeds.ToList());
+            CollectionAssert.AreEqual(SeedTexts(original).ToList(), SeedTexts(restored).ToList());
         }
 
         [TestMethod]
@@ -123,7 +124,7 @@ namespace UvfLib.Tests.recovery
             Assert.AreEqual(original.KdfSalt, restored.KdfSalt);
             Assert.AreEqual(original.InitialSeed, restored.InitialSeed);
             Assert.AreEqual(original.LatestSeed, restored.LatestSeed);
-            CollectionAssert.AreEqual(original.Seeds.ToList(), restored.Seeds.ToList());
+            CollectionAssert.AreEqual(SeedTexts(original).ToList(), SeedTexts(restored).ToList());
             Assert.AreEqual(0, restored.RecipientDetails.Count);
         }
 
@@ -143,7 +144,7 @@ namespace UvfLib.Tests.recovery
             string[] middle = payload.Seeds.Keys.Where(id => id != payload.InitialSeed && id != payload.LatestSeed).ToArray();
             string[] order = new[] { payload.InitialSeed }.Concat(middle).Append(payload.LatestSeed).Distinct().ToArray();
             string body = "02" + specVersion.ToString("X2") + thresholdBytes + Hex(payload.KdfSalt) + seedCount.ToString("X4")
-                + string.Concat(order.Select(id => Hex(payload.Seeds[id])));
+                + string.Concat(order.Select(id => Convert.ToHexString(payload.Seeds[id])));
             string expected = body + Convert.ToHexString(SHA256.HashData(Convert.FromHexString(body)))[..8];
             Assert.AreEqual(expected, actual[..expected.Length]);
             Assert.AreEqual("", actual[expected.Length..].Trim('0'));
@@ -237,7 +238,7 @@ namespace UvfLib.Tests.recovery
                     payload.KdfSalt = Base64Url.Encode(new byte[31]);
                     break;
                 default:
-                    payload.Seeds[payload.LatestSeed] = Base64Url.Encode(new byte[33]);
+                    payload.Seeds[payload.LatestSeed] = new byte[33];
                     break;
             }
 
@@ -264,7 +265,7 @@ namespace UvfLib.Tests.recovery
             {
                 byte[] seed = RandomNumberGenerator.GetBytes(32);
                 string id = SeedId.ToText(SeedId.FromDigest(SeedId.Digest(seed, salt)));
-                payload.Seeds[id] = Base64Url.Encode(seed);
+                payload.Seeds[id] = seed;
                 payload.InitialSeed = i == 0 ? id : payload.InitialSeed;
                 payload.LatestSeed = id;
             }

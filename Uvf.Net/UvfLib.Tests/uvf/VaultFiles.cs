@@ -25,6 +25,10 @@ internal static class VaultFiles
     public static readonly VaultFileSettings Settings =
         VaultFileSettings.Default with { MinIterations = Pbes2Parameters.MinIterations };
 
+    /// <summary>The seeds of a payload as base64url by their ID, to compare them by value.</summary>
+    public static SortedDictionary<string, string> SeedTexts(UvfPayload payload)
+        => new(payload.Seeds.ToDictionary(entry => entry.Key, entry => UvfLib.Core.Common.Base64Url.Encode(entry.Value)), StringComparer.Ordinal);
+
     public static UvfVaultOptions Options => UvfVaultOptions.Default with
     {
         Kdf = KeyDerivationParameters.Pbkdf2(Pbes2Parameters.MinIterations),

@@ -44,8 +44,8 @@ namespace UvfLib.Tests.Api
         public void Constructor_Payload_TakesOverSeedsAndSalt()
         {
             var payload = new UvfPayload { InitialSeed = INITIAL_SEED_B64, LatestSeed = LATEST_SEED_B64, KdfSalt = KDF_SALT_B64 };
-            payload.Seeds[INITIAL_SEED_B64] = SEED_VALUE1_B64;
-            payload.Seeds[LATEST_SEED_B64] = SEED_VALUE2_B64;
+            payload.Seeds[INITIAL_SEED_B64] = Base64Url.Decode(SEED_VALUE1_B64);
+            payload.Seeds[LATEST_SEED_B64] = Base64Url.Decode(SEED_VALUE2_B64);
 
             using var masterkey = new UVFMasterkeyImpl(payload, specVersion: 1);
 
@@ -55,6 +55,33 @@ namespace UvfLib.Tests.Api
             CollectionAssert.AreEqual(DeriveExpected(SEED_VALUE1_B64, "rootDirId"), masterkey.GetRootDirId());
             using DestroyableSecretKey subkey = masterkey.SubKey(masterkey.LatestSeed, 32, Encoding.ASCII.GetBytes("fileHeader"), "AES");
             CollectionAssert.AreEqual(DeriveExpected(SEED_VALUE2_B64, "fileHeader"), subkey.GetEncoded());
+        }
+
+        [TestMethod]
+        public void Constructor_Payload_KeepsOwnCopyOfSeeds()
+        {
+            var payload = new UvfPayload { InitialSeed = INITIAL_SEED_B64, LatestSeed = LATEST_SEED_B64, KdfSalt = KDF_SALT_B64 };
+            payload.Seeds[INITIAL_SEED_B64] = Base64Url.Decode(SEED_VALUE1_B64);
+            payload.Seeds[LATEST_SEED_B64] = Base64Url.Decode(SEED_VALUE2_B64);
+
+            using var masterkey = new UVFMasterkeyImpl(payload, specVersion: 1);
+            payload.Dispose();
+
+            CollectionAssert.AreEqual(DeriveExpected(SEED_VALUE1_B64, "rootDirId"), masterkey.GetRootDirId());
+        }
+
+        [TestMethod]
+        [DataRow("siv", 32)]
+        [DataRow("fileHeader", 64)]
+        [DataRow("unknown", 32)]
+        public void SubKey_LengthNotThatOfContext_Throws(string context, int size)
+        {
+            using var masterkey = new UVFMasterkeyImpl(
+                new Dictionary<int, byte[]> { { -1540072521, Base64Url.Decode(TEST_SEED_VALUE_B64) } },
+                Base64Url.Decode(TEST_KDF_SALT_B64), -1540072521, -1540072521);
+
+            Assert.ThrowsException<ArgumentException>(
+                () => masterkey.SubKey(-1540072521, size, Encoding.ASCII.GetBytes(context), "AES"));
         }
 
         [TestMethod]

@@ -10,9 +10,9 @@ namespace UvfLib.Core.Jwe;
 
 /// <summary>
 /// The decrypted content of vault.uvf (vault-metadata/README.md, "Encrypted Payload"). It holds every seed of the vault:
-/// never log it. The seeds are strings here and therefore stay in memory until they are garbage collected.
+/// never log it. The seeds are byte arrays, decoded straight from the JSON; <see cref="Dispose"/> wipes them.
 /// </summary>
-public sealed class UvfPayload
+public sealed class UvfPayload : IDisposable
 {
     private const string Description = "payload";
     private const string FileFormatMember = "fileFormat";
@@ -47,10 +47,14 @@ public sealed class UvfPayload
     [JsonPropertyName(NameFormatMember)]
     public string NameFormat { get; set; } = "";
 
-    /// <summary>Seed IDs and seeds, both as base64url.</summary>
+    /// <summary>
+    /// Seeds by their ID. The IDs are base64url, as in JSON; the seeds are the decoded bytes, which <see cref="Dispose"/>
+    /// wipes. A seed put in here belongs to the payload from then on.
+    /// </summary>
     [JsonPropertyName(SeedsMember)]
-    [JsonObjectCreationHandling(JsonObjectCreationHandling.Populate)] // keeps the ordinal comparer
-    public SortedDictionary<string, string> Seeds { get; } = new(StringComparer.Ordinal);
+    [JsonInclude]
+    [JsonConverter(typeof(SeedMapConverter))] // keeps the ordinal comparer, and the seeds out of strings
+    public SortedDictionary<string, byte[]> Seeds { get; internal set; } = new(StringComparer.Ordinal);
 
     /// <summary>ID of the first seed, from which the root directory ID is derived.</summary>
     [JsonPropertyName(InitialSeedMember)]
@@ -140,8 +144,11 @@ public sealed class UvfPayload
         return JsonSerializer.SerializeToUtf8Bytes(this, UvfJsonContext.Default.UvfPayload);
     }
 
-    /// <summary>An independent copy of everything, including unknown members.</summary>
-    internal UvfPayload Clone()
+    /// <summary>Wipes the seeds and removes them. The payload must not be used any more.</summary>
+    public void Dispose() => SeedMapConverter.Wipe(Seeds);
+
+    /// <summary>An independent copy of everything, including unknown members. The caller disposes it.</summary>
+    public UvfPayload Clone()
     {
         byte[] utf8Json = ToUtf8Json();
         try

@@ -156,7 +156,7 @@ public static class UvfPayloadValidator
         }
 
         var digests = new List<byte[]>(payload.Seeds.Count);
-        foreach ((string id, string seed) in payload.Seeds)
+        foreach ((string id, byte[] seed) in payload.Seeds)
         {
             byte[] digest = SeedPins.DigestOf(seed, kdfSalt);
 

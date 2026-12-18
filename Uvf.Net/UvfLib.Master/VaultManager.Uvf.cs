@@ -102,7 +102,11 @@ namespace UvfLib.Master
             {
                 (StoredVaultFile stored, UvfPayload payload) = await obtainFile(new VaultFileStore(storage, vaultBasePath)).ConfigureAwait(false);
                 manager._storedVaultFile = stored;
-                manager._vault = VaultHandler.LoadUvfVault(payload, payload.SpecVersion);
+                using (payload)
+                {
+                    manager._vault = VaultHandler.LoadUvfVault(payload, payload.SpecVersion);
+                }
+
                 manager._vaultStorage = new UvfStorageDecorator(storage, manager._vault, vaultBasePath, logger);
                 try
                 {

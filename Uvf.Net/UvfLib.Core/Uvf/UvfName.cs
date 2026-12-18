@@ -75,6 +75,13 @@ public static class UvfName
     public static byte[] DecodeCanonicalBase64Url(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        return DecodeCanonicalBase64Url(text.AsSpan());
+    }
+
+    /// <summary>Like <see cref="DecodeCanonicalBase64Url(string)"/>, for text held in a buffer the caller wipes.</summary>
+    /// <exception cref="FormatException">The text is not canonical.</exception>
+    public static byte[] DecodeCanonicalBase64Url(ReadOnlySpan<char> text)
+    {
         int paddedLength = (text.Length + Base64GroupLength - 1) / Base64GroupLength * Base64GroupLength;
 
         // The text can be a secret, so there are no strings here, and the buffers are wiped.
@@ -148,7 +155,7 @@ public static class UvfName
     }
 
     // Translates the alphabet and adds the padding. Padding in the text itself is not allowed.
-    private static void ToStandardBase64(string text, Span<char> standard)
+    private static void ToStandardBase64(ReadOnlySpan<char> text, Span<char> standard)
     {
         standard.Fill('=');
         for (int i = 0; i < text.Length; i++)

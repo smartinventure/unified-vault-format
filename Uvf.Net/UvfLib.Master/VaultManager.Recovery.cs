@@ -37,8 +37,9 @@ namespace UvfLib.Master
             ArgumentException.ThrowIfNullOrEmpty(vaultBasePath);
             ArgumentNullException.ThrowIfNull(password);
 
-            (_, UvfPayload payload) = await Common.StoredVaultFile.OpenAsync(
+            (_, UvfPayload opened) = await Common.StoredVaultFile.OpenAsync(
                 new Common.VaultFileStore(storage, vaultBasePath), password, pins ?? SeedPins.None, expectedRecipient: null, cancellationToken).ConfigureAwait(false);
+            using UvfPayload payload = opened;
             using UvfRecoveryKey recoveryKey = UvfRecoveryKey.FromPayload(payload, payload.SpecVersion);
             return recoveryKey.ToWords();
         }
@@ -235,8 +236,11 @@ namespace UvfLib.Master
                 payload = key.ToPayload();
             }
 
-            return await new Common.UvfVaultRecovery(storage, vaultBasePath)
-                .RecoverAsync(payload, newPassword, pins ?? SeedPins.None, cancellationToken).ConfigureAwait(false);
+            using (payload)
+            {
+                return await new Common.UvfVaultRecovery(storage, vaultBasePath)
+                    .RecoverAsync(payload, newPassword, pins ?? SeedPins.None, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         #endregion

@@ -114,10 +114,12 @@ namespace UvfLib.Master
                 StoredVaultFile known = OpenVaultFile;
                 var store = new VaultFileStore(_baseStorage!, _vaultBasePath!);
                 (StoredVaultFile stored, UvfPayload payload) = await known.EditAsync(store, edit, cancellationToken).ConfigureAwait(false);
-
-                // Only now: if anything above failed, the vault goes on with the file it knew.
-                _storedVaultFile = stored;
-                _vault?.AdoptUvfSeeds(payload);
+                using (payload)
+                {
+                    // Only now: if anything above failed, the vault goes on with the file it knew.
+                    _storedVaultFile = stored;
+                    _vault?.AdoptUvfSeeds(payload);
+                }
             }
             finally
             {

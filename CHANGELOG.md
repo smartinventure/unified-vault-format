@@ -157,6 +157,13 @@ Other ABI behavior:
 - `CryptomatorPathTranslator.LoadDirectoryMetadataFromDirC9rAsync` reads a `dir.c9r` of at most 1000 bytes and
   throws `DirectoryNotFoundException` for one that is missing, empty, larger or only white space. Before, it read any
   size and threw `InvalidDataException` for an empty one.
+- `UvfPayload.Seeds` maps seed IDs to the seed bytes (`byte[]`), decoded straight from the JSON; no seed is held as a
+  string any more. `UvfPayload` is `IDisposable`: `Dispose` wipes the seeds. `UvfPayload.Clone` is public. The
+  payload in `UvfVaultFile.Payload` belongs to the file, which wipes it when it is disposed or saved; clone it to keep
+  it longer. Before, the seeds were base64url strings that stayed in memory until the garbage collector reused it,
+  also after the vault was locked.
+- `UVFMasterkeyImpl.SubKey` derives only with the one output length the spec gives each KDF context and throws an
+  `ArgumentException` for any other (or an unknown context), as `UvfKdf.Derive` does.
 - `UvfLib.Vault.VaultHelpers.CryptomatorVault` is gone. Nothing used it, and it turned `\` into `/` in names, which
   Cryptomator keeps as they are. Open Cryptomator vaults through `VaultManager`.
 

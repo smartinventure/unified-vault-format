@@ -83,7 +83,7 @@ namespace UvfLib.Core.Recovery
             {
                 foreach (string id in OrderSeedIds(payload))
                 {
-                    seeds.Add(Decode(payload.Seeds[id], "seed", UvfSpec.SeedLength));
+                    seeds.Add(Copy(payload.Seeds[id], "seed", UvfSpec.SeedLength));
                 }
 
                 return recoveryKey;
@@ -154,7 +154,8 @@ namespace UvfLib.Core.Recovery
 
         /// <summary>
         /// Builds a vault payload without recipients from the recovery key. The spec version, threshold for name
-        /// shortening, seeds, salt and root directory are the original ones, so every existing file stays readable.
+        /// shortening, seeds, salt and root directory are the original ones, so every existing file stays readable. The
+        /// caller disposes it.
         /// </summary>
         public UvfPayload ToPayload()
         {
@@ -173,7 +174,7 @@ namespace UvfLib.Core.Recovery
             };
             for (int i = 0; i < ids.Length; i++)
             {
-                payload.Seeds[ids[i]] = Base64Url.Encode(_seeds[i]);
+                payload.Seeds[ids[i]] = (byte[])_seeds[i].Clone();
             }
 
             return payload;
@@ -219,6 +220,11 @@ namespace UvfLib.Core.Recovery
             CryptographicOperations.ZeroMemory(value);
             throw new InvalidVaultFileException($"The {name} does not have {length} bytes.");
         }
+
+        private static byte[] Copy(byte[] value, string name, int length)
+            => value.Length == length
+                ? (byte[])value.Clone()
+                : throw new InvalidVaultFileException($"The {name} does not have {length} bytes.");
 
         private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
     }

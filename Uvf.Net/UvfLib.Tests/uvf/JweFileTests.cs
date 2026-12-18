@@ -37,7 +37,7 @@ public class JweFileTests
         Assert.AreEqual(vectors.Seeds[^1].SeedIdBase64Url, payload.LatestSeed);
         CollectionAssert.AreEquivalent(
             vectors.Seeds.ToDictionary(seed => seed.SeedIdBase64Url, seed => Base64Url.Encode(seed.Seed)),
-            payload.Seeds);
+            VaultFiles.SeedTexts(payload));
         Assert.AreEqual(version == 2 ? 100 : null, payload.NameShorteningThreshold);
         Assert.AreEqual("PBES2-HS512+A256KW", payload.RecipientDetails["com.example.vaultpassword"].Alg);
         Assert.AreEqual(42, payload.Other["org.example.customfield"].GetInt32());

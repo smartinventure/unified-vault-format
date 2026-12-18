@@ -42,21 +42,11 @@ public sealed class SeedPins
     /// <exception cref="InvalidVaultFileException">A seed or the kdfSalt is malformed.</exception>
     public bool AreAllIn(UvfPayload payload) => AreAllIn(DigestsOf(payload));
 
-    /// <summary>The digest of one seed in its text form.</summary>
-    internal static byte[] DigestOf(string encodedSeed, byte[] kdfSalt)
-    {
-        byte[] seed = JsonMembers.DecodeBytes(encodedSeed, "seed");
-        try
-        {
-            return seed.Length == UvfSpec.SeedLength
-                ? SeedId.Digest(seed, kdfSalt)
-                : throw new InvalidVaultFileException($"A seed does not have {UvfSpec.SeedLength} bytes.");
-        }
-        finally
-        {
-            ZeroingOperations.ZeroMemory(seed);
-        }
-    }
+    /// <summary>The digest of one seed.</summary>
+    internal static byte[] DigestOf(byte[] seed, byte[] kdfSalt)
+        => seed.Length == UvfSpec.SeedLength
+            ? SeedId.Digest(seed, kdfSalt)
+            : throw new InvalidVaultFileException($"A seed does not have {UvfSpec.SeedLength} bytes.");
 
     /// <summary>Whether every pinned digest is among the given ones.</summary>
     internal bool AreAllIn(IReadOnlyCollection<byte[]> digests)

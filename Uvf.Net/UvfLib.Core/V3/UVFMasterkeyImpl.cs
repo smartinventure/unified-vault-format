@@ -2,7 +2,7 @@
 // Copyright (c) Smart In Venture 2025- https://www.speedbits.io
 // Licensed under AGPL-3.0 (commercial licenses available); see LICENSE.
 
-using System.Security.Cryptography;
+using System.Text;
 using UvfLib.Core.Api;
 using UvfLib.Core.Common;
 using UvfLib.Core.Jwe;
@@ -32,7 +32,7 @@ namespace UvfLib.Core.V3
             ArgumentNullException.ThrowIfNull(payload);
             SpecVersion = specVersion;
             _kdfSalt = JsonMembers.DecodeBytes(payload.KdfSalt, "kdfSalt");
-            _seeds = ReadSeeds(payload, new Dictionary<int, byte[]>());
+            _seeds = CopySeeds(ReadSeedIds(payload), payload, new Dictionary<int, byte[]>());
         }
 
         /// <summary>Creates a master key from single values, which are copied.</summary>
@@ -68,20 +68,22 @@ namespace UvfLib.Core.V3
         /// </summary>
         /// <param name="payload">The validated payload of a later version of the same vault file.</param>
         /// <exception cref="ArgumentException">The payload lacks a seed of this key, so it is not a later version.</exception>
-        /// <exception cref="InvalidVaultFileException">A seed is malformed.</exception>
+        /// <exception cref="InvalidVaultFileException">A seed ID is malformed.</exception>
         public void AdoptSeeds(UvfPayload payload)
         {
             ArgumentNullException.ThrowIfNull(payload);
             lock (_changes)
             {
                 SeedSet current = Seeds;
-                SeedSet next = ReadSeeds(payload, current.ById);
-                if (next.Initial != current.Initial || !current.ById.Keys.All(next.ById.ContainsKey))
+
+                // Checked on the IDs alone, so that a refused payload leaves no copy of a seed behind.
+                SeedIds ids = ReadSeedIds(payload);
+                if (ids.Initial != current.Initial || !current.ById.Keys.All(ids.ById.ContainsKey))
                 {
                     throw new ArgumentException("The payload lacks a seed of this vault.", nameof(payload));
                 }
 
-                _seeds = next;
+                _seeds = CopySeeds(ids, payload, current.ById);
             }
         }
 
@@ -114,7 +116,8 @@ namespace UvfLib.Core.V3
                 throw new ArgumentException($"No seed for revision {seedId}", nameof(seedId));
             }
 
-            byte[] subkey = HKDF.DeriveKey(HashAlgorithmName.SHA512, seed, size, _kdfSalt, context);
+            // UvfKdf holds every context to its one length (kdf/README.md).
+            byte[] subkey = UvfKdf.Derive(seed, _kdfSalt, Encoding.UTF8.GetString(context), size);
             try
             {
                 return new DestroyableSecretKey(subkey, algorithm);
@@ -145,17 +148,13 @@ namespace UvfLib.Core.V3
         /// <inheritdoc/>
         public void Dispose() => Destroy();
 
-        // Seeds that are known already keep their array, as another thread may be deriving a key from it.
-        private static SeedSet ReadSeeds(UvfPayload payload, IReadOnlyDictionary<int, byte[]> known)
+        // The seed IDs of the payload by their number. No seed is copied.
+        private static SeedIds ReadSeedIds(UvfPayload payload)
         {
             try
             {
-                return new SeedSet(
-                    payload.Seeds.ToDictionary(
-                        entry => SeedId.Parse(entry.Key),
-                        entry => known.TryGetValue(SeedId.Parse(entry.Key), out byte[]? seed)
-                            ? seed
-                            : JsonMembers.DecodeBytes(entry.Value, "seed")),
+                return new SeedIds(
+                    payload.Seeds.Keys.ToDictionary(SeedId.Parse, id => id),
                     SeedId.Parse(payload.InitialSeed),
                     SeedId.Parse(payload.LatestSeed));
             }
@@ -164,6 +163,18 @@ namespace UvfLib.Core.V3
                 throw new InvalidVaultFileException("A seed ID is malformed.");
             }
         }
+
+        // The payload keeps its own arrays, which its owner wipes. Seeds that are known already keep their array, as
+        // another thread may be deriving a key from it.
+        private static SeedSet CopySeeds(SeedIds ids, UvfPayload payload, IReadOnlyDictionary<int, byte[]> known)
+            => new(
+                ids.ById.ToDictionary(
+                    entry => entry.Key,
+                    entry => known.TryGetValue(entry.Key, out byte[]? seed) ? seed : (byte[])payload.Seeds[entry.Value].Clone()),
+                ids.Initial,
+                ids.Latest);
+
+        private sealed record SeedIds(IReadOnlyDictionary<int, string> ById, int Initial, int Latest);
 
         private sealed record SeedSet(IReadOnlyDictionary<int, byte[]> ById, int Initial, int Latest);
     }

@@ -92,7 +92,7 @@ public sealed partial class UvfVaultFile
         byte[]? utf8Json = null;
         try
         {
-            UvfPayload payload = _payload!.Clone();
+            using UvfPayload payload = _payload!.Clone();
             payload.RecipientDetails = _details.ToDictionary(entry => entry.Key, entry => entry.Value.Clone(), StringComparer.Ordinal);
             if (_isSeedPending)
             {
@@ -145,6 +145,7 @@ public sealed partial class UvfVaultFile
 
         _file = file;
         SettleAdmin(admin);
+        _payload!.Dispose();
         _payload = payload;
         _details = CopyDetails(payload);
         ForgetChanges();

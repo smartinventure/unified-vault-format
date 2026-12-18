@@ -111,10 +111,63 @@ public class UvfPayloadTests
     [TestMethod]
     public void Parse_Seeds_KeepOrdinalComparer()
     {
-        UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"a\":\"1\",\"A\":\"2\",\"_\":\"3\"}}"), 2);
+        UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"a\":\"AQ\",\"A\":\"Ag\",\"_\":\"Aw\"}}"), 2);
 
         Assert.AreSame(StringComparer.Ordinal, payload.Seeds.Comparer);
         CollectionAssert.AreEqual(new[] { "A", "_", "a" }, payload.Seeds.Keys);
+    }
+
+    [TestMethod]
+    [DataRow("AQID")]
+    [DataRow("\\u0041QID")] // escaped in JSON
+    public void Parse_Seed_DecodedToBytes(string seed)
+    {
+        using UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"AAAAAA\":\"" + seed + "\"}}"), 2);
+
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, payload.Seeds["AAAAAA"]);
+    }
+
+    [TestMethod]
+    [DataRow("AQI=")] // padded
+    [DataRow("AQJ")] // non-zero trailing bits
+    [DataRow("AQ+D")] // standard alphabet
+    [DataRow("A\\u00e4ID")] // not ASCII
+    public void Parse_SeedNotCanonical_Rejected(string seed)
+        => AssertRejected("{\"seeds\":{\"AAAAAA\":\"" + seed + "\"}}", "base64url");
+
+    [TestMethod]
+    public void ToUtf8Json_Seeds_WrittenAsBase64Url()
+    {
+        using var payload = new UvfPayload();
+        payload.Seeds["AAAAAA"] = new byte[] { 0xFB, 0xFF };
+
+        using JsonDocument written = JsonDocument.Parse(payload.ToUtf8Json());
+
+        Assert.AreEqual("-_8", written.RootElement.GetProperty("seeds").GetProperty("AAAAAA").GetString());
+    }
+
+    [TestMethod]
+    public void Dispose_Seeds_Wiped()
+    {
+        UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"AAAAAA\":\"AQID\"}}"), 2);
+        byte[] seed = payload.Seeds["AAAAAA"];
+
+        payload.Dispose();
+
+        CollectionAssert.AreEqual(new byte[3], seed);
+        Assert.AreEqual(0, payload.Seeds.Count);
+    }
+
+    [TestMethod]
+    public void Clone_Seeds_OwnArrays()
+    {
+        UvfPayload payload = UvfPayload.Parse(Encoding.UTF8.GetBytes("{\"seeds\":{\"AAAAAA\":\"AQID\"}}"), 2);
+        using UvfPayload clone = payload.Clone();
+
+        payload.Dispose();
+
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, clone.Seeds["AAAAAA"]);
+        Assert.AreSame(StringComparer.Ordinal, clone.Seeds.Comparer);
     }
 
     private static void AssertSameValues(string expected, JsonElement actual)
