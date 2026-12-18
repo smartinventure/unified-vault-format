@@ -16,6 +16,16 @@ namespace UvfLib.Master.Common
     /// </summary>
     internal sealed class VaultFileStore
     {
+        /// <summary>
+        /// The largest of these files that is read. They are read whole into memory, so one that a damaged file system or
+        /// a crafted stick reports as huge must not be. The spec sets no limit; this library writes at most 1000
+        /// recipients (<see cref="JweFile.MaxRecipients"/>) with user IDs of up to 128 characters: measured, 760 bytes for
+        /// a password user and 930 for a key-pair user, so up to about 0.9 MiB, plus about 70 bytes per seed. The limit
+        /// leaves room above that. A
+        /// Cryptomator key or configuration file has well under 1 KiB.
+        /// </summary>
+        public const int MaxFileSize = 4 * 1024 * 1024;
+
         private readonly IStorage _storage;
         private readonly string _vaultBasePath;
 
@@ -35,6 +45,8 @@ namespace UvfLib.Master.Common
             return info != null && !info.IsDirectory;
         }
 
+        /// <exception cref="FileNotFoundException">There is no such file.</exception>
+        /// <exception cref="InvalidVaultFileException">The file is larger than <see cref="MaxFileSize"/>.</exception>
         public async Task<byte[]> ReadAllBytesAsync(string fileName, CancellationToken cancellationToken = default)
         {
             string path = PathOf(fileName);
@@ -44,7 +56,24 @@ namespace UvfLib.Master.Common
                 throw new FileNotFoundException($"Vault file not found: {fileName}", fileName);
             }
 
-            return await StorageFileContent.ReadAsync(_storage, path, cancellationToken).ConfigureAwait(false);
+            return await ReadCappedAsync(fileName, path, info.Size, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Fails for a file larger than <see cref="MaxFileSize"/>, which is never read.</summary>
+        /// <exception cref="InvalidVaultFileException">The file is too large.</exception>
+        public static void EnsureNotTooLarge(string fileName, long size)
+        {
+            if (size > MaxFileSize)
+            {
+                throw new InvalidVaultFileException(
+                    $"{fileName} has {size} bytes, more than the {MaxFileSize} that any such file has. It is not read.");
+            }
+        }
+
+        private async Task<byte[]> ReadCappedAsync(string fileName, string path, long size, CancellationToken cancellationToken)
+        {
+            EnsureNotTooLarge(fileName, size);
+            return await StorageFileContent.ReadAsync(_storage, path, size, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task WriteAllBytesAsync(string fileName, byte[] content, CancellationToken cancellationToken = default)
@@ -56,6 +85,7 @@ namespace UvfLib.Master.Common
         }
 
         /// <summary>The content, or null if the storage says that there is no such file. Other errors are thrown.</summary>
+        /// <exception cref="InvalidVaultFileException">The file is larger than <see cref="MaxFileSize"/>.</exception>
         public async Task<byte[]?> TryReadAllBytesAsync(string fileName, CancellationToken cancellationToken)
         {
             string path = PathOf(fileName);
@@ -66,7 +96,8 @@ namespace UvfLib.Master.Common
 
             try
             {
-                return await StorageFileContent.ReadAsync(_storage, path, cancellationToken).ConfigureAwait(false);
+                FileObject info = await _storage.GetFileInfoAsync(path, cancellationToken).ConfigureAwait(false);
+                return await ReadCappedAsync(fileName, path, info.Size, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

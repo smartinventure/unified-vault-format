@@ -291,6 +291,13 @@ Other ABI behavior:
 - Opening `vault.uvf`: a recipient entry whose key material the platform's cryptography refuses
   (`CryptographicException`) is skipped like a malformed one. Before, the exception ended the search, so a later entry
   that fitted was never tried, and the caller got an untyped error.
+- The files that hold the keys (`vault.uvf` and the files of interrupted saves of it, `masterkey.cryptomator`,
+  `vault.cryptomator`) are read whole into memory only up to 4 MiB. A larger one (a damaged file system, a crafted
+  stick) is refused before anything is allocated with an `InvalidVaultFileException` that names it (C ABI:
+  `VAULT_CORRUPTED`, `-5`); a file of an interrupted save that is too large counts as incomplete. This holds for
+  loading, editing, recovery, recovery keys, backups and the Cryptomator password change. Before, any size was
+  allocated, so one such file could exhaust the memory at every unlock, and one over 2 GiB failed with an
+  `OverflowException`.
 - The text of `RecoveryKeyDocument` says which changes outdate a printed UVF recovery key.
 - PKCS#12 export and `P384KeyPair.Load` work on Linux and macOS: the certificate's friendly name is set only on Windows
   (the setter throws elsewhere), and a P-384 key is recognized by its curve OID instead of a Windows-only name.

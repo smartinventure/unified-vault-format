@@ -94,7 +94,17 @@ namespace UvfLib.Master.Common
             var incomplete = new List<string>();
             foreach (string name in names)
             {
-                byte[]? content = await store.TryReadAllBytesAsync(name, cancellationToken).ConfigureAwait(false);
+                byte[]? content;
+                try
+                {
+                    content = await store.TryReadAllBytesAsync(name, cancellationToken).ConfigureAwait(false);
+                }
+                catch (InvalidVaultFileException)
+                {
+                    incomplete.Add(name); // too large to be one
+                    continue;
+                }
+
                 if (content is null)
                 {
                     continue; // moved meanwhile

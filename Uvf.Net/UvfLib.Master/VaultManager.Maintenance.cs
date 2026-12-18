@@ -211,6 +211,7 @@ namespace UvfLib.Master
             }
 
             // Create a backup copy
+            Common.VaultFileStore.EnsureNotTooLarge(Path.GetFileName(sourceFilePath), new FileInfo(sourceFilePath).Length);
             byte[] fileData = await File.ReadAllBytesAsync(sourceFilePath);
             await File.WriteAllBytesAsync(destinationFilePath, fileData);
         }
@@ -239,6 +240,7 @@ namespace UvfLib.Master
                 }
 
             // Read existing masterkey content
+            Common.VaultFileStore.EnsureNotTooLarge(Path.GetFileName(masterkeyPath), new FileInfo(masterkeyPath).Length);
             byte[] existingMasterkeyContent = await File.ReadAllBytesAsync(masterkeyPath);
 
             // TODO: Update VaultHandler to use char[] passwords
