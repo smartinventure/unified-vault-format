@@ -20,7 +20,8 @@ namespace UvfLib.Tests.integration
     {
         public const string StorageError = "storage error";
         public static readonly byte[] Content = [1, 2, 3, 4, 5];
-        private const string Password = "cryptomator-test-pass-123";
+        public const string TestPassword = "cryptomator-test-pass-123";
+        private const string Password = TestPassword;
         private readonly string? _directory;
 
         private CryptomatorTestVault(VaultManager manager, RecordingStorageProxy recorder, IStorage stored, string? directory)

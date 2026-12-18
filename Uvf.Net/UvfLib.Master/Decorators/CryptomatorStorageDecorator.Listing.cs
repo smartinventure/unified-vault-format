@@ -86,7 +86,7 @@ namespace UvfLib.Master.Decorators
                 Filename = entry.Value.Name,
                 RealPath = path,
                 VirtualPath = path,
-                Size = entry.Value.IsDirectory ? 0 : _vault.CalculateExpectedDecryptedSize(stored.Size),
+                Size = entry.Value.IsDirectory ? 0 : CleartextSizeOf(stored.Size, storedName),
                 CreationTime = stored.CreationTime,
                 LastModified = stored.LastModified,
                 LastAccessTime = stored.LastAccessTime,

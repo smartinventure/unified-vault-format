@@ -126,8 +126,7 @@ namespace UvfLib.Master.Decorators
                     return null;
                 }
 
-                // Calculate the decrypted size using VaultHandler
-                long decryptedSize = _vault.CalculateExpectedDecryptedSize(encryptedFileInfo.Size);
+                long decryptedSize = CleartextSizeOf(encryptedFileInfo.Size, CiphertextNameOf(ciphertextFilePath));
 
                 // Create virtual file object with decrypted information
                 var virtualFileInfo = new FileObject(filePath)

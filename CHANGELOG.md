@@ -93,9 +93,12 @@ Other ABI behavior:
   authentication, a file shorter than its header, a UVF header without the signature or with an unknown seed, and a UVF
   file that ends inside a block. Before, it was `INTERNAL`, or `INVALID_PARAMETER` for a UVF header without the
   signature. An error of the storage, and a fault of the platform's cryptography, is never `-5`. Not covered: a
-  Cryptomator file whose last block is shorter than its nonce and tag reads as if that block were not there, and
-  `titan_vault_get_file_info` and `titan_vault_list_directory` give `INVALID_PARAMETER` (`-1`) for a Cryptomator file
-  of a size no complete file has, which fails the whole listing.
+  Cryptomator file whose last block is shorter than its nonce and tag reads as if that block were not there, as in
+  cryptofs.
+- A Cryptomator file whose ciphertext has a size no file can have (shorter than its header, or a last block shorter
+  than its nonce and tag) is listed, and reported by `titan_vault_get_file_info` / `GetFileInfoAsync`, with size 0, as
+  cryptofs does; a warning names its ciphertext name only. Before, it failed the listing of its whole folder and the
+  file info with `INVALID_PARAMETER` (`-1`; .NET: `ArgumentException`).
 - `titan_vault_read_file` returns the code of a failed read and sets `*buffer_size` to 0 on every error but
   `INSUFFICIENT_BUFFER`, also for a missing file and an invalid argument.
 - `titan_vault_open_stream_with_flags` follows POSIX `open`. Only `O_WRONLY|O_TRUNC` replaces the file. `O_RDWR`, and
