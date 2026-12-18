@@ -39,6 +39,17 @@ namespace UvfLib.Tests.integration
             => Assert.AreEqual(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, Backup());
 
         [TestMethod]
+        public void BackupFiles_FolderWithoutVault_ReturnsNotFoundAndWritesNothing()
+        {
+            Directory.CreateDirectory(VaultPath);
+            File.WriteAllText(Path.Combine(VaultPath, "other.txt"), "x");
+
+            Assert.AreEqual(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, Backup());
+
+            Assert.IsFalse(Directory.Exists(BackupPath));
+        }
+
+        [TestMethod]
         public void BackupFiles_BackupExists_FailsAndKeepsIt()
         {
             PinsOfNewVault();

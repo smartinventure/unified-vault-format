@@ -56,7 +56,7 @@ namespace UvfLib.Tests.integration
             {
                 File.WriteAllText(Path.Combine(folder, "vault.uvf.tmp"), "x");
 
-                Assert.ThrowsException<InvalidOperationException>(() => VaultManager.DetectVaultFormat(folder));
+                Assert.ThrowsException<FileNotFoundException>(() => VaultManager.DetectVaultFormat(folder));
             }
             finally
             {

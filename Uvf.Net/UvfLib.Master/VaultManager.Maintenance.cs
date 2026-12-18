@@ -62,6 +62,8 @@ namespace UvfLib.Master
         /// <param name="backupPath">Directory where backup files will be stored</param>
         /// <param name="overwriteExisting">Whether to overwrite existing backup files</param>
         /// <returns>Array of backed up file paths</returns>
+        /// <exception cref="FileNotFoundException">The folder has no vault.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such folder.</exception>
         public static async Task<string[]> BackupVaultFilesAsync(string vaultPath, string backupPath, bool overwriteExisting = false)
         {
             if (string.IsNullOrEmpty(vaultPath))
@@ -71,13 +73,13 @@ namespace UvfLib.Master
             if (!Directory.Exists(vaultPath))
                 throw new DirectoryNotFoundException($"Vault directory not found: {vaultPath}");
 
+            // Without a vault, nothing is created.
+            VaultFormat vaultFormat = DetectVaultFormat(vaultPath);
+
             // Create backup directory if it doesn't exist
             Directory.CreateDirectory(backupPath);
 
             var backedUpFiles = new List<string>();
-
-            // Detect vault format and backup appropriate files
-            VaultFormat vaultFormat = DetectVaultFormat(vaultPath);
 
             try
             {
@@ -108,6 +110,8 @@ namespace UvfLib.Master
         /// </summary>
         /// <param name="vaultPath">Path to the vault directory</param>
         /// <returns>The detected vault format</returns>
+        /// <exception cref="FileNotFoundException">The folder has no vault.</exception>
+        /// <exception cref="DirectoryNotFoundException">There is no such folder.</exception>
         public static VaultFormat DetectVaultFormat(string vaultPath)
         {
             if (string.IsNullOrEmpty(vaultPath))
@@ -135,7 +139,7 @@ namespace UvfLib.Master
                 return VaultFormat.UvfV3;
             }
 
-            throw new InvalidOperationException($"No recognizable vault files found in directory: {vaultPath}");
+            throw new FileNotFoundException($"No recognizable vault files found in directory: {vaultPath}");
         }
 
         /// <summary>The files <c>vault.uvf.&lt;32 hex digits&gt;.tmp</c> that interrupted saves of vault.uvf have left.</summary>

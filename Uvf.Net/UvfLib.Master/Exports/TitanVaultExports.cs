@@ -179,10 +179,6 @@ namespace UvfLib.Master.Exports
                     ? TITAN_VAULT_FORMAT_CRYPTOMATOR 
                     : TITAN_VAULT_FORMAT_UVF;
             }
-            catch (InvalidOperationException ex)
-            {
-                return Fail(TITAN_VAULT_ERROR_VAULT_NOT_FOUND, $"Failed to detect vault format: {ex.Message}");
-            }
             catch (Exception ex)
             {
                 return Fail(ex, "Failed to detect vault format");
