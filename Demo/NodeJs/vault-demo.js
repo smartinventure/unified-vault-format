@@ -60,12 +60,20 @@ function parseArgs() {
 
 function load(libPath) {
   const lib = koffi.load(libPath);
+  const getLastErrorPointer = lib.func('titan_vault_get_last_error', 'void *', []);
+  const freeString = lib.func('titan_vault_free_string', 'void', ['void *']);
   return {
     // Returns a heap char* that the caller must release with titan_vault_free_string.
     getVersion: lib.func('titan_vault_get_version', 'void *', []),
-    // Static buffer — must NOT be freed.
-    getLastError: lib.func('titan_vault_get_last_error', 'char *', []),
-    freeString: lib.func('titan_vault_free_string', 'void', ['void *']),
+    // The text of the last error. The library returns a heap char*, which is released here.
+    getLastError: () => {
+      const ptr = getLastErrorPointer();
+      if (!ptr) return '(no error)';
+      const s = koffi.decode(ptr, 'char', -1);
+      freeString(ptr);
+      return s;
+    },
+    freeString,
 
     createUvf: lib.func('titan_vault_create_uvf_vault', 'int',
       ['char *', 'int', 'char *', 'int', 'int', 'int', 'int']),

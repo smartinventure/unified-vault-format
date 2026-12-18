@@ -218,11 +218,13 @@ func goString(ptr uintptr) string {
 }
 
 func (a *api) lastError() string {
-	p := a.getLastError() // static buffer — must NOT be freed.
+	p := a.getLastError()
 	if p == 0 {
 		return "(no error)"
 	}
-	return goString(p)
+	s := goString(p)
+	a.freeString(p) // heap string — release it.
+	return s
 }
 
 func (a *api) check(rc int32, what string) {

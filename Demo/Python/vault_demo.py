@@ -139,8 +139,8 @@ class Lib:
         # Returns a heap char* the caller must release with titan_vault_free_string.
         d.titan_vault_get_version.restype = vp
         d.titan_vault_get_version.argtypes = []
-        # Static buffer — must NOT be freed.
-        d.titan_vault_get_last_error.restype = cp
+        # Also a heap char*. c_void_p keeps the pointer, which c_char_p would replace by a copy of the text.
+        d.titan_vault_get_last_error.restype = vp
         d.titan_vault_get_last_error.argtypes = []
         d.titan_vault_free_string.restype = None
         d.titan_vault_free_string.argtypes = [vp]
@@ -262,8 +262,12 @@ class Lib:
         return getattr(self._dll, name)
 
     def get_last_error(self):
-        msg = self._dll.titan_vault_get_last_error()
-        return msg.decode("utf-8") if msg else "(no error message)"
+        ptr = self._dll.titan_vault_get_last_error()
+        if not ptr:
+            return "(no error message)"
+        msg = ctypes.cast(ptr, ctypes.c_char_p).value.decode("utf-8")
+        self._dll.titan_vault_free_string(ptr)  # release the heap string
+        return msg
 
 
 def u8(s):

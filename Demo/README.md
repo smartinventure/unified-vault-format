@@ -220,4 +220,4 @@ Python and C++ demos (`delete_empty_directory` also in Rust and Go). "–" = not
 **real Cryptomator vault** and byte-verifies 3 files, and runs a quick throughput **benchmark**. See
 each folder's `README.md` for run commands and flags (`--format`, `--benchmark`, `--cryptomator-interop`).
 
-> `Dart/` has no runnable demo yet: its source (`Dart/bin/`) is not in the repository.
+> `Dart/` has no demo, only a package file.
