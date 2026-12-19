@@ -164,6 +164,16 @@ namespace UvfLib.Master.Decorators
                 },
                 call);
 
+        /// <summary>Like <see cref="SetLengthAsync"/>, but never shortens the file, also if another handle extends it meanwhile.</summary>
+        public ValueTask ExtendAsync(long length, CallMode call) =>
+            ChangeAsync(
+                () =>
+                {
+                    EnsureWritable();
+                    _streams.Extend(length, call.Token);
+                },
+                call);
+
         /// <summary>Writes the content that is still in memory to the storage's handle. Later writes keep working.</summary>
         public ValueTask FlushAsync(CallMode call) =>
             ChangeAsync(

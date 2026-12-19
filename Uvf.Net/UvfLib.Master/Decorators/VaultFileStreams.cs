@@ -166,7 +166,23 @@ namespace UvfLib.Master.Decorators
         {
             SaveOthers(cancellationToken);
             TakeOverNews();
+            SetLength(_streams.OpenRandomWriter(cancellationToken), length, cancellationToken);
+        }
+
+        /// <summary>Makes the file at least this long.</summary>
+        public void Extend(long length, CancellationToken cancellationToken)
+        {
+            SaveOthers(cancellationToken);
+            TakeOverNews();
             RandomWriteEncryptingStream writer = _streams.OpenRandomWriter(cancellationToken);
+            if (length > writer.Length)
+            {
+                SetLength(writer, length, cancellationToken);
+            }
+        }
+
+        private void SetLength(RandomWriteEncryptingStream writer, long length, CancellationToken cancellationToken)
+        {
             BlockRange range = writer.BlocksTouchedBySetLength(length);
             _turns.Close(range, cancellationToken);
             try

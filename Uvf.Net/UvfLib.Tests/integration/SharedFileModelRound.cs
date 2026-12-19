@@ -84,7 +84,7 @@ namespace UvfLib.Tests.integration
                     return "replace";
                 case 4 or 5:
                     int length = _random.Next(MaxLength);
-                    _handles[player % 2].SetLength(length);
+                    await _handles[player].SetLengthAsync(length);
                     Array.Resize(ref _content, length);
                     return $"length {length}";
                 default:
@@ -126,7 +126,7 @@ namespace UvfLib.Tests.integration
             Assert.AreEqual(_content.Length, _content.AsSpan().CommonPrefixLength(found), $"{context}: first wrong byte");
         }
 
-        /// <summary>The first two are streams, as only those can set the length.</summary>
+        /// <summary>The first two are streams, the others use the handle API.</summary>
         private Task<OpenVaultFile> OpenAsync(int player) => OpenVaultFile.OpenAsync(vault.Manager, _path, asStream: player < 2);
 
         private byte[] NextData(int length)

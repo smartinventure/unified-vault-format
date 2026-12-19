@@ -99,7 +99,7 @@ UvfLib can be consumed two ways — as a managed .NET package, or as the native 
 ### 1. .NET — managed NuGet package (no native dependency)
 
 ```xml
-<PackageReference Include="UvfLib.Master" Version="2.0.0-beta.1" />
+<PackageReference Include="UvfLib.Master" Version="2.0.0-beta.2" />
 ```
 
 `UvfLib.Master` provides the high-level vault API (`VaultManager`) and pulls in `UvfLib.Core` + `UvfLib.Vault`. The examples below use these namespaces:

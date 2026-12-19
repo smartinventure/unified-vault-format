@@ -136,7 +136,7 @@ namespace UvfLib.Tests.integration
             {
                 TurnTakingHandle handle = _handles[player];
                 int maximum = Math.Min(handle.KnownLength, _content.Length);
-                if (!handle.IsStream || maximum == 0)
+                if (maximum == 0)
                 {
                     return;
                 }
@@ -147,11 +147,7 @@ namespace UvfLib.Tests.integration
                     length -= length % Block;
                 }
 
-                await RetryOnceAsync(() =>
-                {
-                    handle.File.SetLength(length);
-                    return Task.CompletedTask;
-                }, _content.Length);
+                await RetryOnceAsync(() => handle.File.SetLengthAsync(length), _content.Length);
                 handle.HasCutTo(length);
                 _handles[1 - player].OtherHasChanged(length, _content.Length);
                 Array.Resize(ref _content, length);
@@ -179,7 +175,7 @@ namespace UvfLib.Tests.integration
             private async Task<TurnTakingHandle> OpenAsync()
             {
                 bool asStream = _random.Next(2) == 0;
-                return new TurnTakingHandle(await OpenVaultFile.OpenAsync(manager, _path, asStream), asStream, _content.Length);
+                return new TurnTakingHandle(await OpenVaultFile.OpenAsync(manager, _path, asStream), _content.Length);
             }
 
             /// <summary>On the storage that can fail, sometimes the first write or cut does. The second try succeeds.</summary>

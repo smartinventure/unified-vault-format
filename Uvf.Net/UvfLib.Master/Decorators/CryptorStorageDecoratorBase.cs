@@ -23,6 +23,9 @@ namespace UvfLib.Master.Decorators
         protected readonly string _vaultBasePath;
         protected bool _disposed;
 
+        /// <summary>FALLOC_FL_KEEP_SIZE of Linux: reserve space, but leave the length as it is.</summary>
+        private const int AllocateKeepSize = 1;
+
         // Track open file handles for proper cleanup
         private readonly Dictionary<IntPtr, CryptoHandle> _openHandles = new();
         private readonly object _handlesLock = new object();
@@ -316,16 +319,53 @@ namespace UvfLib.Master.Decorators
             return cryptoHandle != null && cryptoHandle.UnderlyingHandle != IntPtr.Zero ? cryptoHandle : null;
         }
 
-        public Task FAllocateAsync(string path, IntPtr fileHandle, int mode, long offset, long length, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Makes the file at least <paramref name="offset"/> + <paramref name="length"/> long, with zeros, unless
+        /// <paramref name="mode"/> keeps the size. No space is reserved on the storage below, as its size for the content is
+        /// not known before the content is encrypted: a later write can still fail because the storage is full.
+        /// </summary>
+        /// <exception cref="NotSupportedException">The mode asks for more than that, for example to punch a hole.</exception>
+        public async Task FAllocateAsync(string path, IntPtr fileHandle, int mode, long offset, long length, CancellationToken cancellationToken = default)
         {
-            // Pre-allocation has no meaningful mapping onto chunked, authenticated vault streams.
-            throw new NotImplementedException("FAllocateAsync is not supported for vault storage");
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            if ((mode & ~AllocateKeepSize) != 0)
+            {
+                throw new NotSupportedException($"Files of a vault do not support the allocation mode {mode}.");
+            }
+
+            CryptoHandle cryptoHandle = GetCryptoHandle(fileHandle);
+            if (mode != AllocateKeepSize)
+            {
+                await cryptoHandle.ExtendAsync(checked(offset + length), cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        public Task TruncateAsync(string path, IntPtr fileHandle, long size, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Sets the cleartext length of a file. Bytes past the old end read as zeros. Without a handle, the file is opened
+        /// for this call.
+        /// </summary>
+        public async Task TruncateAsync(string path, IntPtr fileHandle, long size, CancellationToken cancellationToken = default)
         {
-            // Truncating encrypted, chunked content through the handle API is not supported.
-            throw new NotImplementedException("TruncateAsync is not supported for vault storage");
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentOutOfRangeException.ThrowIfNegative(size);
+            if (fileHandle != IntPtr.Zero)
+            {
+                await GetCryptoHandle(fileHandle).SetLengthAsync(size, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            IntPtr ownHandle = await OpenAsync(path, OpenFlags.ReadWrite, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await GetCryptoHandle(ownHandle).SetLengthAsync(size, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Not cancelled, or the handle would stay open. Writes what the new length needs, so errors matter.
+                await CloseAsync(ownHandle, CancellationToken.None).ConfigureAwait(false);
+            }
         }
 
         /// <summary>

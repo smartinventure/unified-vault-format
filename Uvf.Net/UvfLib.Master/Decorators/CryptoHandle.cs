@@ -47,6 +47,14 @@ namespace UvfLib.Master.Decorators
         public Task WriteAsync(long offset, byte[] data, CancellationToken cancellationToken) =>
             _file.WriteAsync(IsAppendMode ? null : offset, data, cancellationToken).AsTask();
 
+        /// <summary>Sets the cleartext length. Bytes past the old end read as zeros.</summary>
+        internal Task SetLengthAsync(long length, CancellationToken cancellationToken) =>
+            _file.SetLengthAsync(length, CallMode.Async(cancellationToken)).AsTask();
+
+        /// <summary>Makes the cleartext at least this long, with zeros. Never shortens it.</summary>
+        internal Task ExtendAsync(long length, CancellationToken cancellationToken) =>
+            _file.ExtendAsync(length, CallMode.Async(cancellationToken)).AsTask();
+
         /// <summary>Writes the cleartext that is still in memory to the underlying stream. Later writes keep working.</summary>
         public Task FlushEncryptingStreamAsync(CancellationToken cancellationToken) =>
             _file.FlushAsync(CallMode.Async(cancellationToken)).AsTask();

@@ -14,16 +14,13 @@ namespace UvfLib.Tests.integration
     {
         private readonly HashSet<int> _blocksChangedByOther = [];
 
-        public TurnTakingHandle(OpenVaultFile file, bool isStream, int length)
+        public TurnTakingHandle(OpenVaultFile file, int length)
         {
             File = file;
-            IsStream = isStream;
             KnownLength = length;
         }
 
         public OpenVaultFile File { get; }
-
-        public bool IsStream { get; }
 
         /// <summary>The length as far as this handle has seen it.</summary>
         public int KnownLength { get; private set; }

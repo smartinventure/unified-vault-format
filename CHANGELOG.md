@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.0-beta.2 (2026-12-19)
+
+The file formats have not changed since 2.0.0-beta.1.
+
+### Fixed
+
+- `IStorage.TruncateAsync` works for files in a vault, both UVF and Cryptomator. It threw `NotImplementedException`, so
+  an application that uses a vault through `IStorage` handles could not overwrite, shorten or extend a file. On Windows
+  this made every overwrite of an existing file on a mounted drive fail. `SetLength` on the streams, also through the
+  C ABI, worked before. Without a handle (`IntPtr.Zero`), the file at the path is changed.
+- `IStorage.FAllocateAsync` no longer throws: it extends the file with zeros, or does nothing when the size is to be kept
+  (`FALLOC_FL_KEEP_SIZE`). It reserves no space on the storage. Other modes throw `NotSupportedException`.
+
 ## 2.0.0-beta.1 (2026-12-18)
 
 A beta because spec v2 is still a draft: if the final text differs, a later version may be unable to open vaults made

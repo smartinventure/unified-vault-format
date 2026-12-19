@@ -55,8 +55,16 @@ namespace UvfLib.Tests.integration
             }
         }
 
-        /// <summary>Only for a stream; the handle API cannot do this.</summary>
-        public void SetLength(long length) => _stream!.SetLength(length);
+        public async Task SetLengthAsync(long length)
+        {
+            if (_stream != null)
+            {
+                _stream.SetLength(length);
+                return;
+            }
+
+            await _vault.TruncateAsync(_path, _handle, length);
+        }
 
         public Task FlushAsync() => _stream?.FlushAsync() ?? _vault.FlushToDiskAsync(_path, _handle);
 
