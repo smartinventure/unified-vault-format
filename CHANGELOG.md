@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.0-beta.3 (2026-12-21)
+
+The file formats have not changed since 2.0.0-beta.1.
+
+### Changed
+
+- Uses StorageLib 2.4.0. Vaults on an rclone remote start working sooner: creating a file asks once whether its folder
+  is there instead of once per folder level, and rclone reads the top folder ahead when the connection starts. rclone
+  can keep folder listings longer (`RcloneConnectionOptions.DirectoryCacheSeconds`) for a remote that reports its
+  changes.
+
 ## 2.0.0-beta.2 (2026-12-19)
 
 The file formats have not changed since 2.0.0-beta.1.

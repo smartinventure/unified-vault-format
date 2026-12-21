@@ -27,7 +27,7 @@
     <!-- Version Information -->
     <AssemblyVersion>2.0.0.0</AssemblyVersion>
     <FileVersion>2.0.0.0</FileVersion>
-    <Version>2.0.0-beta.2</Version>
+    <Version>2.0.0-beta.3</Version>
     
     <!-- Build Configuration -->
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
