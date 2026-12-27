@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0-beta.4 (2026-12-27)
 
 The file formats have not changed since 2.0.0-beta.1.
 
