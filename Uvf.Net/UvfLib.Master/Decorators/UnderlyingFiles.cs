@@ -24,6 +24,9 @@ namespace UvfLib.Master.Decorators
         /// <summary>For all locks of the vault.</summary>
         public StorageCallGuard Guard { get; }
 
+        /// <summary>How long one read of an encrypted file may take, for all files of the vault.</summary>
+        public BackingReadLimit ReadLimit { get; } = new();
+
         /// <summary>
         /// Waits until nobody opens, writes, moves or deletes these files, and keeps it so. A path whose file is moved away
         /// meanwhile is looked at again. Comes before the <see cref="ChangeLock"/>.
@@ -253,7 +256,7 @@ namespace UvfLib.Master.Decorators
                 await reference.LookUpLengthAsync(_storage, cancellationToken).ConfigureAwait(false);
             }
 
-            return new StorageHandleStream(file, reference, Guard, DetachedHandleRules.RefusesWritesWhenGoneOn(_storage));
+            return new StorageHandleStream(file, reference, Guard, DetachedHandleRules.RefusesWritesWhenGoneOn(_storage), ReadLimit);
         }
     }
 }
