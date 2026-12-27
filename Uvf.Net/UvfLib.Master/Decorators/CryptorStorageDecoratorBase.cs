@@ -42,6 +42,16 @@ namespace UvfLib.Master.Decorators
             _vaultBasePath = StoragePaths.BaseOf(vaultBasePath ?? throw new ArgumentNullException(nameof(vaultBasePath)));
         }
 
+        /// <summary>
+        /// How long one read of an encrypted file in the storage below may take; null (the default) for no limit. See
+        /// <see cref="BackingReadLimit"/>.
+        /// </summary>
+        public TimeSpan? BackingReadTimeout
+        {
+            get => _underlyingFiles.ReadLimit.Timeout;
+            set => _underlyingFiles.ReadLimit.Timeout = value;
+        }
+
         #region Property Delegation
 
         public EnumStorageType Type { get => _underlyingStorage.Type; set => _underlyingStorage.Type = value; }

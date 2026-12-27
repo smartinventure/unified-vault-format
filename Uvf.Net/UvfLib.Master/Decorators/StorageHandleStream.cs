@@ -14,6 +14,11 @@ namespace UvfLib.Master.Decorators
         /// <summary>Why a write of a handle whose file is gone fails.</summary>
         public const string GoneMessage = "The file was deleted or replaced while it was open; the handle writes nothing any more.";
 
+        /// <summary>Why a read of a file fails whose earlier read did not return in time.</summary>
+        public const string StalledMessage = "An earlier read of this file did not return in time; it is not read again until the vault is opened anew.";
+
+        private readonly BackingReadLimit _readLimit;
+
         private readonly UnderlyingFile _file;
         private readonly OpenFileReference _reference;
         private readonly StorageCallGuard _guard;
@@ -26,8 +31,11 @@ namespace UvfLib.Master.Decorators
         /// <param name="reference">The share in the file.</param>
         /// <param name="guard">For the calls to the storage.</param>
         /// <param name="refusesWritesWhenGone">Whether writes fail once the file is deleted or replaced, see <see cref="DetachedHandleRules"/>.</param>
-        public StorageHandleStream(UnderlyingFile file, OpenFileReference reference, StorageCallGuard guard, bool refusesWritesWhenGone)
+        /// <param name="readLimit">How long one read of the storage may take.</param>
+        public StorageHandleStream(UnderlyingFile file, OpenFileReference reference, StorageCallGuard guard, bool refusesWritesWhenGone, BackingReadLimit readLimit)
         {
+            ArgumentNullException.ThrowIfNull(readLimit);
+            _readLimit = readLimit;
             ArgumentNullException.ThrowIfNull(file.Storage);
             ArgumentNullException.ThrowIfNull(file.Path);
             ArgumentNullException.ThrowIfNull(reference);
@@ -97,6 +105,11 @@ namespace UvfLib.Master.Decorators
                 return 0;
             }
 
+            if (_readLimit.IsStalled(_file.Path))
+            {
+                throw new IOException(StalledMessage);
+            }
+
             int read = 0;
             using (_guard.Begin())
             using (MemoryHandle pin = buffer.Pin())
@@ -104,9 +117,7 @@ namespace UvfLib.Master.Decorators
                 IntPtr address = AddressOf(pin);
                 while (read < buffer.Length)
                 {
-                    int count = await _file.Storage
-                        .ReadAsync(_file.Path, _file.Handle, _position + read, buffer.Length - read, address + read, cancellationToken)
-                        .ConfigureAwait(false);
+                    int count = await ReadPartAsync(_position + read, buffer.Length - read, address + read, cancellationToken).ConfigureAwait(false);
                     if (count <= 0)
                     {
                         break;
@@ -116,6 +127,7 @@ namespace UvfLib.Master.Decorators
                 }
             }
 
+            EnsureNotEndedEarly(read, buffer.Length);
             _position += read;
             return read;
         }
@@ -174,6 +186,33 @@ namespace UvfLib.Master.Decorators
         {
             _isDisposed = true;
             base.Dispose(disposing);
+        }
+
+        private async Task<int> ReadPartAsync(long offset, int count, IntPtr destination, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await _readLimit.ReadAsync(_file, offset, count, destination, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException exception)
+            {
+                throw new IOException(exception.Message, exception);
+            }
+        }
+
+        /// <summary>
+        /// A storage that reports the end of the file before the length it gave for it lost part of the file (an rclone mount
+        /// whose server lost the file answers 0 bytes without an error). Taking that for the end would pass a short or empty
+        /// file on as if it were complete.
+        /// </summary>
+        private void EnsureNotEndedEarly(int read, int wanted)
+        {
+            long length = _reference.File.Length;
+            long expected = Math.Min(wanted, Math.Max(0, length - _position));
+            if (read < expected)
+            {
+                throw new IOException($"The storage delivered {read} of {expected} bytes of the encrypted file at {_position}; the file ends before its length of {length} bytes.");
+            }
         }
 
         /// <summary>The storage may write by the path, which may lead to another file now.</summary>

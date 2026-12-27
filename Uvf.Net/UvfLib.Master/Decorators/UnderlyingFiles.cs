@@ -24,6 +24,9 @@ namespace UvfLib.Master.Decorators
         /// <summary>For all locks of the vault.</summary>
         public StorageCallGuard Guard { get; }
 
+        /// <summary>How long one read of an encrypted file may take, for all files of the vault.</summary>
+        public BackingReadLimit ReadLimit { get; } = new();
+
         /// <summary>
         /// Waits until nobody opens, writes, moves or deletes these files, and keeps it so. A path whose file is moved away
         /// meanwhile is looked at again. Comes before the <see cref="ChangeLock"/>.
@@ -67,6 +70,12 @@ namespace UvfLib.Master.Decorators
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
         public async Task<OpenedFile> OpenAsync(string path, OpenFlags flags, OpenFileState file, CancellationToken cancellationToken)
         {
+            if (ReadLimit.IsStalled(path))
+            {
+                // The stuck read may still hold the file in the storage, and an open has no time limit.
+                throw new IOException(StorageHandleStream.StalledMessage);
+            }
+
             bool isTruncated = (flags & OpenFlags.Truncate) != 0;
             bool isSaved = !isTruncated || await PrepareTruncationAsync(file, cancellationToken).ConfigureAwait(false);
             IntPtr handle;
@@ -239,8 +248,11 @@ namespace UvfLib.Master.Decorators
         {
             if (_storage is LocalStorage or MemoryStorage)
             {
-                return FileHandle.FromContext(file.Handle)?.Stream
+                Stream own = FileHandle.FromContext(file.Handle)?.Stream
                     ?? throw new InvalidOperationException("Could not retrieve stream from underlying storage handle");
+                return ReadLimit.Timeout is not null && own is FileStream local
+                    ? new LimitedReadStream(local, file.Path, ReadLimit)
+                    : own;
             }
 
             // The length is found out now, not when it is needed first: by then the file may have been moved or deleted.
@@ -253,7 +265,7 @@ namespace UvfLib.Master.Decorators
                 await reference.LookUpLengthAsync(_storage, cancellationToken).ConfigureAwait(false);
             }
 
-            return new StorageHandleStream(file, reference, Guard, DetachedHandleRules.RefusesWritesWhenGoneOn(_storage));
+            return new StorageHandleStream(file, reference, Guard, DetachedHandleRules.RefusesWritesWhenGoneOn(_storage), ReadLimit);
         }
     }
 }

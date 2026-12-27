@@ -61,7 +61,7 @@ namespace UvfLib.Vault.VaultHelpers
         /// <summary>A <see cref="FileStream"/> may hold bytes it has read before another handle changed them.</summary>
         public static void DropReadAhead(Stream file)
         {
-            if (file is FileStream)
+            if (file is FileStream or IDiskFlushable)
             {
                 file.Flush();
             }

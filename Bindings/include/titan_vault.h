@@ -309,6 +309,20 @@ int titan_vault_get_seed_digests(
     unsigned char* buffer,
     int* count);
 
+/**
+ * Limit how long one read of an encrypted file in the storage below an open
+ * vault may take. A read that takes longer fails (an I/O error for that file),
+ * and later reads of that file fail at once until the vault is loaded again;
+ * other files go on. For storages that can block a read for good, such as a
+ * network mount whose server lost the file. A read that ends before the file's
+ * length is an error too, with or without a limit.
+ * @param milliseconds The limit; 0 turns it off (the default).
+ * @return TITAN_VAULT_SUCCESS or a negative error code.
+ */
+int titan_vault_set_backing_read_timeout(
+    TitanVaultHandle vault_handle,
+    int milliseconds);
+
 /* =============================================================================
  * UVF Users and Passwords (operate on the vault PATH; requires the admin
  * password). Every function here opens vault.uvf with the seed pins, replaces
