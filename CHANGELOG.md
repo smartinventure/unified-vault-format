@@ -8,8 +8,8 @@ The file formats have not changed since 2.0.0-beta.1.
 
 - A read of an encrypted file in the storage can be limited in time: `VaultManager.SetBackingReadTimeout`, in the C ABI
   `titan_vault_set_backing_read_timeout` (milliseconds, 0 = off, the default). A read that the storage does not answer
-  in time fails with an `IOException` for that file only, and its later reads fail at once until the vault is opened
-  again; other files go on. For storages that can block a read for good, such as an rclone mount whose server lost the
+  in time fails with an `IOException` for that file only, and its later reads and opens fail at once, without asking the
+  storage, until the vault is opened again; other files go on. For storages that can block a read for good, such as an rclone mount whose server lost the
   file. The late read goes on in the background into a buffer of its own, never into the caller's memory.
 
 ### Fixed

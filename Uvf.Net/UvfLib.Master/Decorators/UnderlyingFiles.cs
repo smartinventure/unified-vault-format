@@ -70,6 +70,12 @@ namespace UvfLib.Master.Decorators
         /// <param name="cancellationToken">Cancels the calls to the storage.</param>
         public async Task<OpenedFile> OpenAsync(string path, OpenFlags flags, OpenFileState file, CancellationToken cancellationToken)
         {
+            if (ReadLimit.IsStalled(path))
+            {
+                // The stuck read may still hold the file in the storage, and an open has no time limit.
+                throw new IOException(StorageHandleStream.StalledMessage);
+            }
+
             bool isTruncated = (flags & OpenFlags.Truncate) != 0;
             bool isSaved = !isTruncated || await PrepareTruncationAsync(file, cancellationToken).ConfigureAwait(false);
             IntPtr handle;

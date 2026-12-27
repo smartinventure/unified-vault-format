@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -28,6 +29,9 @@ namespace UvfLib.Tests.integration
         /// <summary>How many reads hang right now.</summary>
         public int Hanging => Volatile.Read(ref _hanging);
 
+        /// <summary>The path of every file opened in the storage, in order.</summary>
+        public ConcurrentQueue<string> Opened { get; } = new();
+
         private int _hanging;
 
         public static IStorage Wrap(IStorage target, out StallingStorageProxy proxy)
@@ -45,6 +49,11 @@ namespace UvfLib.Tests.integration
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             ArgumentNullException.ThrowIfNull(targetMethod);
+            if (targetMethod.Name == nameof(IStorage.OpenAsync) && args![0] is string opened)
+            {
+                Opened.Enqueue(opened);
+            }
+
             if (targetMethod.Name == nameof(IStorage.ReadAsync) && args![0] is string path)
             {
                 LastReadPath = path;

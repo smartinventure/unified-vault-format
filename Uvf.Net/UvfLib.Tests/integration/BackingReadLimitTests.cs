@@ -74,6 +74,30 @@ namespace UvfLib.Tests.integration
             Assert.IsTrue(_proxy.Hanging >= 1, "the storage is still stuck in the first read");
         }
 
+        /// <summary>
+        /// Linux lets an open of the file wait, without an end, for the page the stuck read holds: the storage must not even
+        /// be asked (the box froze this way on 2026-12-27, when a file was opened for writing after its read had failed).
+        /// </summary>
+        [DataTestMethod]
+        [DataRow(OpenFlags.ReadOnly)]
+        [DataRow(OpenFlags.ReadWrite)]
+        [DataRow(OpenFlags.WriteOnly | OpenFlags.Create | OpenFlags.Truncate)]
+        public async Task Open_AfterAStalledRead_IsRefusedWithoutAskingTheStorage(OpenFlags flags)
+        {
+            string stuck = await WriteAsync("/stuck", Content(1));
+            await WriteAsync("/other", Content(2));
+            _manager.SetBackingReadTimeout(Limit);
+            _proxy.StallPathPart = stuck;
+            await Assert.ThrowsExceptionAsync<IOException>(() => _manager.ReadAllBytesAsync("/stuck"));
+            _proxy.Opened.Clear();
+
+            var error = await Assert.ThrowsExceptionAsync<IOException>(async () => await (await _manager.OpenAsync("/stuck", flags)).DisposeAsync());
+
+            StringAssert.Contains(error.ToString(), "did not return in time");
+            CollectionAssert.DoesNotContain(_proxy.Opened.ToArray(), stuck);
+            await (await _manager.OpenAsync("/other", flags)).DisposeAsync();
+        }
+
         [TestMethod]
         public async Task Read_StorageAnswersLate_TheLateDataGoesNowhere()
         {
