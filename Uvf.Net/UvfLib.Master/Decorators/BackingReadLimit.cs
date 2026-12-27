@@ -89,6 +89,66 @@ namespace UvfLib.Master.Decorators
             }
         }
 
+        /// <summary>
+        /// Reads <paramref name="destination"/>.Length bytes with <paramref name="readInto"/>, which reads into the buffer it
+        /// is given, within the limit, for a caller that cannot wait asynchronously. The limit must be set.
+        /// </summary>
+        /// <exception cref="TimeoutException">The read did not return in time; <paramref name="path"/> is stalled now.</exception>
+        public int Read(string path, Span<byte> destination, Func<IntPtr, int, int> readInto)
+        {
+            TimeSpan limit = Timeout ?? throw new InvalidOperationException("No read limit is set.");
+            int count = destination.Length;
+            IntPtr own = Marshal.AllocHGlobal(Math.Max(count, 1));
+            Task<int> reading;
+            try
+            {
+                reading = Task.Run(() => readInto(own, count), CancellationToken.None);
+            }
+            catch
+            {
+                Marshal.FreeHGlobal(own);
+                throw;
+            }
+
+            if (!HasEnded(reading, limit))
+            {
+                _stalled[path] = true;
+                _ = reading.ContinueWith(_ => Marshal.FreeHGlobal(own), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                throw new TimeoutException(TimedOutMessage);
+            }
+
+            try
+            {
+                int read = reading.GetAwaiter().GetResult();
+                CopyRead(own, destination, read);
+                return read;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(own);
+            }
+        }
+
+        private static bool HasEnded(Task reading, TimeSpan limit)
+        {
+            try
+            {
+                return reading.Wait(limit);
+            }
+            catch (AggregateException)
+            {
+                return true; // failed in time; GetResult throws the storage's own exception
+            }
+        }
+
+        private static unsafe void CopyRead(IntPtr from, Span<byte> to, int read)
+        {
+            if (read > 0)
+            {
+                new ReadOnlySpan<byte>((void*)from, Math.Min(read, to.Length)).CopyTo(to);
+            }
+        }
+
         private static unsafe void CopyRead(IntPtr from, IntPtr to, int read, int count)
         {
             if (read <= 0)

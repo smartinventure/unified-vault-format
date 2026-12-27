@@ -242,8 +242,11 @@ namespace UvfLib.Master.Decorators
         {
             if (_storage is LocalStorage or MemoryStorage)
             {
-                return FileHandle.FromContext(file.Handle)?.Stream
+                Stream own = FileHandle.FromContext(file.Handle)?.Stream
                     ?? throw new InvalidOperationException("Could not retrieve stream from underlying storage handle");
+                return ReadLimit.Timeout is not null && own is FileStream local
+                    ? new LimitedReadStream(local, file.Path, ReadLimit)
+                    : own;
             }
 
             // The length is found out now, not when it is needed first: by then the file may have been moved or deleted.

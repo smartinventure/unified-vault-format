@@ -343,6 +343,10 @@ namespace UvfLib.Vault.VaultHelpers
             {
                 fileStream.Flush(true); // Force OS flush
             }
+            else if (_outputStream is IDiskFlushable flushable)
+            {
+                flushable.FlushToDisk();
+            }
         }
 
         private void CheckDisposed()
