@@ -10,6 +10,8 @@ namespace UvfLib.Core.CryptomatorV8
     /// </summary>
     public static class NameShorteningHelper
     {
+        private const char HashPadding = '=';
+
         /// <summary>
         /// Checks if a filename needs shortening based on the threshold.
         /// </summary>
@@ -23,7 +25,7 @@ namespace UvfLib.Core.CryptomatorV8
 
         /// <summary>
         /// Creates a shortened directory name from a long encrypted filename.
-        /// Uses SHA-1 hash of the long filename, encoded as Base64URL.
+        /// Uses SHA-1 hash of the long filename, encoded as Base64URL with padding, as Cryptomator does: "=" at the end.
         /// </summary>
         /// <param name="longEncryptedFilename">The long encrypted filename that needs shortening</param>
         /// <returns>The shortened directory name (hash + .c9s extension)</returns>
@@ -36,12 +38,17 @@ namespace UvfLib.Core.CryptomatorV8
             byte[] filenameBytes = Encoding.UTF8.GetBytes(longEncryptedFilename);
             byte[] hashBytes = SHA1.HashData(filenameBytes);
             
-            // Encode as Base64URL (no padding)
-            string hashBase64Url = Base64Url.Encode(hashBytes);
-            
-            // Return with .c9s extension
-            return hashBase64Url + Constants.C9S_DIR_EXT;
+            // 20 bytes always need exactly one padding character, which Base64Url.Encode leaves out.
+            return Base64Url.Encode(hashBytes) + HashPadding + Constants.C9S_DIR_EXT;
         }
+
+        /// <summary>
+        /// The folder name that TitanVault gave a long name up to 2.0.0-beta.4: without the "=" at the end of the hash.
+        /// Cryptomator does not find such a folder. Only for reading existing vaults.
+        /// </summary>
+        /// <param name="shortenedDirectoryName">The name from <see cref="CreateShortenedDirectoryName"/></param>
+        public static string WithoutPadding(string shortenedDirectoryName)
+            => ExtractHashFromShortenedName(shortenedDirectoryName).TrimEnd(HashPadding) + Constants.C9S_DIR_EXT;
 
         /// <summary>
         /// Checks if a filename represents a shortened directory.
@@ -107,7 +114,8 @@ namespace UvfLib.Core.CryptomatorV8
         }
 
         /// <summary>
-        /// Validates that a shortened directory name was created from the given long filename.
+        /// Validates that a shortened directory name was created from the given long filename, also by an earlier version
+        /// (<see cref="WithoutPadding"/>).
         /// </summary>
         /// <param name="shortenedDirectoryName">The shortened directory name to validate</param>
         /// <param name="originalLongFilename">The original long filename</param>
@@ -118,7 +126,8 @@ namespace UvfLib.Core.CryptomatorV8
                 return false;
 
             string expectedShortenedName = CreateShortenedDirectoryName(originalLongFilename);
-            return string.Equals(shortenedDirectoryName, expectedShortenedName, StringComparison.Ordinal);
+            return string.Equals(shortenedDirectoryName, expectedShortenedName, StringComparison.Ordinal)
+                || string.Equals(shortenedDirectoryName, WithoutPadding(expectedShortenedName), StringComparison.Ordinal);
         }
     }
 } 

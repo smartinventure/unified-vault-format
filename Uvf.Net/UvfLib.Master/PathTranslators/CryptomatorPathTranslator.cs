@@ -80,17 +80,8 @@ namespace UvfLib.Master.PathTranslators
             
             if (IsDirectory(virtualPath))
             {
-                // Check if the final directory name needs shortening
-                string actualFinalDirectoryName;
-                if (NameShorteningHelper.NeedsShortening(encryptedFinalName))
-                {
-                    actualFinalDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedFinalName);
-                }
-                else
-                {
-                    actualFinalDirectoryName = encryptedFinalName;
-                }
-                
+                string actualFinalDirectoryName = await StoredNameAsync(ContentDirOf(currentDirMetadata), encryptedFinalName).ConfigureAwait(false);
+
                 // It's a directory - its <name>.c9r reference entry lives in the parent's CONTENT dir.
                 string finalDirReferencePath = StoragePaths.Combine(ContentDirOf(currentDirMetadata), actualFinalDirectoryName);
                 return new VaultPathResult
@@ -110,21 +101,10 @@ namespace UvfLib.Master.PathTranslators
                 string contentDir = StoragePaths.Combine(_vaultBasePath, vaultDirectoryPath);
                 
                 // The encryptedFinalName already includes the .c9r extension from VaultHandler.EncryptFilename
-                // Check if the file name needs shortening
-                string actualFileName;
-                bool isShortened = false;
-                
-                if (NameShorteningHelper.NeedsShortening(encryptedFinalName))
-                {
-                    // For files, we create a shortened directory structure with contents.c9r
-                    actualFileName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedFinalName);
-                    isShortened = true;
-                }
-                else
-                {
-                    actualFileName = encryptedFinalName;
-                }
-                
+                // For a shortened file name, it is a folder with contents.c9r
+                bool isShortened = NameShorteningHelper.NeedsShortening(encryptedFinalName);
+                string actualFileName = await StoredNameAsync(contentDir, encryptedFinalName).ConfigureAwait(false);
+
                 return new VaultPathResult
                 {
                     // For shortened files, StoragePath points to the .c9s directory, not the contents.c9r file
@@ -149,8 +129,30 @@ namespace UvfLib.Master.PathTranslators
             var passed = new List<string>();
             DirectoryMetadata parent = await ResolveParentAsync(pathParts, passed).ConfigureAwait(false);
             string encrypted = _vault.EncryptFilename(pathParts[^1], parent);
-            string stored = NameShorteningHelper.NeedsShortening(encrypted) ? NameShorteningHelper.CreateShortenedDirectoryName(encrypted) : encrypted;
+            string stored = await StoredNameAsync(ContentDirOf(parent), encrypted).ConfigureAwait(false);
             return (StoragePaths.Combine(ContentDirOf(parent), stored), passed);
+        }
+
+        /// <summary>
+        /// The name under which an entry is stored: its encrypted name, or for a long one the folder named after its hash.
+        /// If only the folder that an earlier version made for it exists, that one.
+        /// </summary>
+        private async Task<string> StoredNameAsync(string contentDirectory, string encryptedName, CancellationToken cancellationToken = default)
+        {
+            if (!NameShorteningHelper.NeedsShortening(encryptedName))
+            {
+                return encryptedName;
+            }
+
+            string shortened = NameShorteningHelper.CreateShortenedDirectoryName(encryptedName);
+            if (await _underlyingStorage.DirectoryExistsAsync(StoragePaths.Combine(contentDirectory, shortened), cancellationToken).ConfigureAwait(false))
+            {
+                return shortened;
+            }
+
+            string earlier = NameShorteningHelper.WithoutPadding(shortened);
+            bool isEarlier = await _underlyingStorage.DirectoryExistsAsync(StoragePaths.Combine(contentDirectory, earlier), cancellationToken).ConfigureAwait(false);
+            return isEarlier ? earlier : shortened;
         }
 
         /// <summary>Walks to the directory that holds the last name of a path, from the root.</summary>
@@ -169,17 +171,8 @@ namespace UvfLib.Master.PathTranslators
                 // Encrypt directory name using current directory's metadata
                 string encryptedDirName = _vault.EncryptFilename(dirName, currentDirMetadata);
                 
-                // Check if name shortening is needed and get the actual directory name
-                string actualDirectoryName;
-                if (NameShorteningHelper.NeedsShortening(encryptedDirName))
-                {
-                    actualDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedDirName);
-                }
-                else
-                {
-                    actualDirectoryName = encryptedDirName;
-                }
-                
+                string actualDirectoryName = await StoredNameAsync(ContentDirOf(currentDirMetadata), encryptedDirName).ConfigureAwait(false);
+
                 // The subdirectory's <name>.c9r reference entry lives in the CURRENT directory's CONTENT
                 // directory (not in the previous reference directory). Resolving it from the content
                 // directory each step is what lets nested paths (a/b/c) hop between content directories.

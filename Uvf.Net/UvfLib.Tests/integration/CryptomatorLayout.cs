@@ -28,7 +28,7 @@ namespace UvfLib.Tests.integration
                 string name = folder.TrimEnd('/')[(folder.TrimEnd('/').LastIndexOf('/') + 1)..];
                 Assert.IsTrue(stored.Contains(folder + "name.c9s"), $"no name.c9s in {folder}");
                 string longName = Encoding.UTF8.GetString(await StorageFileContent.ReadAsync(vault.Stored, folder + "name.c9s"));
-                Assert.IsTrue(NameShorteningHelper.ValidateShortenedName(name, longName), $"name.c9s of another name in {folder}");
+                Assert.AreEqual(NameShorteningHelper.CreateShortenedDirectoryName(longName), name, $"name.c9s of another name in {folder}");
                 Assert.AreEqual(1, new[] { "contents.c9r", "dir.c9r" }.Count(file => stored.Contains(folder + file)), $"not one entry in {folder}");
             }
 

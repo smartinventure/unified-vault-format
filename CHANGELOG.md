@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.0-beta.5 (2026-12-31)
+
+The UVF format has not changed since 2.0.0-beta.1. In Cryptomator vaults, long names are now stored as Cryptomator
+stores them.
+
+### Fixed
+
+- Cryptomator vaults: files and folders with long names (from 147 bytes in UTF-8, where the encrypted name
+  exceeds 220 characters) can be opened by Cryptomator, and those written by Cryptomator can be opened here. The folder that stands
+  for a long name was called after its hash without the "=" at the end, so each program listed the other's long names but
+  could not open them. Folders written by earlier versions are still found and used. For Cryptomator to open such a file
+  or folder too, rename it once with this version. Checked in both directions with Cryptomator CLI 0.7.1.
+
 ## 2.0.0-beta.4 (2026-12-27)
 
 The file formats have not changed since 2.0.0-beta.1.
