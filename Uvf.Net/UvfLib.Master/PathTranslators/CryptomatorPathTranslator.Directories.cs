@@ -34,19 +34,9 @@ namespace UvfLib.Master.PathTranslators
                 string encryptedSubDirName = _vault.EncryptFilename(dirName, currentDirMetadata);
                 
                 // 3. Check if name shortening is needed
-                string actualDirectoryName;
                 bool needsShortening = NameShorteningHelper.NeedsShortening(encryptedSubDirName);
-                
-                if (needsShortening)
-                {
-                    // Create shortened directory name
-                    actualDirectoryName = NameShorteningHelper.CreateShortenedDirectoryName(encryptedSubDirName);
-                }
-                else
-                {
-                    actualDirectoryName = encryptedSubDirName;
-                }
-                
+                string actualDirectoryName = await StoredNameAsync(ContentDirOf(currentDirMetadata), encryptedSubDirName, cancellationToken).ConfigureAwait(false);
+
                 // 4. Create reference directory IN THE PARENT'S CONTENT directory (where its children
                 //    live), not under the previous reference directory — otherwise nested dirs (a/b/c)
                 //    are placed wrongly.
