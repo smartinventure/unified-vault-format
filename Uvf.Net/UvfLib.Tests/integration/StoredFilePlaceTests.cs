@@ -54,6 +54,34 @@ namespace UvfLib.Tests.integration
         }
 
         [TestMethod]
+        [DynamicData(nameof(Cases))]
+        public async Task SurroundingsOf_StoredFile_AgreesWithItsPlaceAndIsThere(TestVaultFormat format, string vaultPath, string path)
+        {
+            using IStorage storage = await UvfLib.Master.StorageFactory.CreateInitializedLocalStorageAsync(_folder);
+            using VaultManager vault = await CreateAsync(format, storage, vaultPath);
+            await WriteAsync(vault, path);
+            StoredFilePlace place = await vault.FindStoredFileAsync(path);
+
+            StoredFileSurroundings surroundings = VaultManager.SurroundingsOf(place.StoredPath)!;
+
+            Assert.AreEqual(place.NameFile, surroundings.NameFile);
+            bool isCryptomatorRoot = format == TestVaultFormat.Cryptomator && place.Folders.Count == 0;
+            Assert.AreEqual(!isCryptomatorRoot, await storage.FileExistsAsync(surroundings.BackupFile), surroundings.BackupFile);
+            if (place.Folders.Count > 0)
+            {
+                Assert.AreEqual(place.Folders[^1].ContentPath, surroundings.ContentPath);
+                Assert.AreEqual(place.Folders[^1].BackupFile, surroundings.BackupFile);
+            }
+        }
+
+        [TestMethod]
+        [DataRow("/vault.uvf")]
+        [DataRow("/d/AA/BBBB/dir.uvf")]
+        [DataRow("/d/AA/BBBB/dirid.c9r")]
+        [DataRow("/Brief.txt")]
+        public void SurroundingsOf_NoFileContent_IsNull(string storedPath) => Assert.IsNull(VaultManager.SurroundingsOf(storedPath));
+
+        [TestMethod]
         [DataRow(TestVaultFormat.Uvf, "inner")]
         [DataRow(TestVaultFormat.Cryptomator, "inner")]
         [DataRow(TestVaultFormat.Uvf, null)]

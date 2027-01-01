@@ -89,6 +89,39 @@ namespace UvfLib.Master
             return OpenVaultStorage().FindStoredFileAsync(virtualPath, cancellationToken);
         }
 
+        /// <summary>
+        /// The files that a stored file needs beside it, from its path alone. No vault has to be open. For a program that
+        /// has a changed file left to upload but no <see cref="StoredFilePlace"/> of it, and must not upload it to where
+        /// nobody would find it.
+        /// </summary>
+        /// <param name="storedPath">The path of a file in the storage below the vault; see <see cref="IsStoredFileContent"/>.</param>
+        /// <returns>Null if the path is not one of a file with content.</returns>
+        public static StoredFileSurroundings? SurroundingsOf(string storedPath)
+        {
+            if (!IsStoredFileContent(storedPath) || StoragePaths.DirectoryOf(storedPath) is not { } directory)
+            {
+                return null;
+            }
+
+            string name = storedPath[(storedPath.LastIndexOf('/') + 1)..];
+            if (name.EndsWith(Constants.UVF_FILE_EXT, StringComparison.Ordinal))
+            {
+                return new StoredFileSurroundings(
+                    directory,
+                    StoragePaths.Combine(directory, UvfFolderFiles.Directory),
+                    NameShortening.TryParseShortened(name, out string? hash, out _)
+                        ? StoragePaths.Combine(directory, NameShortening.SidecarNameOfHash(hash))
+                        : null);
+            }
+
+            bool isShortened = name == CryptomatorFolderFiles.Contents && StoragePaths.DirectoryOf(directory) is not null;
+            string content = isShortened ? StoragePaths.DirectoryOf(directory)! : directory;
+            return new StoredFileSurroundings(
+                content,
+                StoragePaths.Combine(content, CryptomatorFolderFiles.DirectoryIdBackup),
+                isShortened ? StoragePaths.Combine(directory, CryptomatorFolderFiles.InflatedName) : null);
+        }
+
         private CryptorStorageDecoratorBase OpenVaultStorage() =>
             _vaultStorage as CryptorStorageDecoratorBase ?? throw new InvalidOperationException("No vault is open.");
     }
