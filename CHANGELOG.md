@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0-beta.6
+## 2.0.0-beta.6 (2027-01-01)
 
 The file formats have not changed since 2.0.0-beta.1.
 
