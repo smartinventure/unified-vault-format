@@ -804,6 +804,42 @@ int titan_vault_get_file_info(
     int64_t* last_modified);
 
 /**
+ * Get what a program that shows the vault as a drive needs about a file or
+ * directory, in one call.
+ * @param size         Out: file size in bytes, 0 for a directory (may be NULL).
+ * @param modified     Out: last-modified time in units of 100 nanoseconds since
+ *                     1970-01-01 UTC, negative before (may be NULL). 0 if the
+ *                     storage does not know it, as for the vault's root.
+ * @param is_directory Out: 1 for a directory, 0 for a file (may be NULL).
+ * @return TITAN_VAULT_SUCCESS, TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is
+ *         no such entry (also when its parent directory is missing), or another
+ *         negative error code.
+ */
+int titan_vault_get_entry_info(
+    TitanVaultHandle vault_handle,
+    const unsigned char* path_bytes,
+    int path_length,
+    int64_t* size,
+    int64_t* modified,
+    int* is_directory);
+
+/**
+ * Set when a file or directory was last accessed and modified. The unit is the
+ * one of titan_vault_get_entry_info; the storage may keep the times less exactly.
+ * Flush a stream that writes the file first (titan_vault_stream_flush): what it
+ * writes later, also when it is closed, sets the modification time to now.
+ * @return TITAN_VAULT_SUCCESS; TITAN_VAULT_ERROR_VAULT_NOT_FOUND if there is no
+ *         such entry; TITAN_VAULT_ERROR_INVALID_PARAMETER for a time before the
+ *         year 1 or after 9999; or another negative error code.
+ */
+int titan_vault_set_times(
+    TitanVaultHandle vault_handle,
+    const unsigned char* path_bytes,
+    int path_length,
+    int64_t accessed,
+    int64_t modified);
+
+/**
  * Move or rename a file or directory in the vault (overwrites the destination).
  * A directory replaces an existing directory only if that one is empty, also
  * counting entries that a listing hides (as titan_vault_delete_empty_directory

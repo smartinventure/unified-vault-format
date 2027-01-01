@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.0-beta.7 (2027-01-01)
+
+The file formats have not changed since 2.0.0-beta.1.
+
+### Added
+
+- C ABI: `titan_vault_set_times` sets when a file or directory was last accessed and modified, and
+  `titan_vault_get_entry_info` gives size, modification time and kind of an entry in one call. Both use units of 100
+  nanoseconds, as Windows does, so a program that compares times finds exactly the one it set.
+  `titan_vault_get_file_info` still gives whole seconds.
+
+### Fixed
+
+- Cryptomator vaults: the information about a single directory has its times, as a listing already had.
+
 ## 2.0.0-beta.6 (2027-01-01)
 
 The file formats have not changed since 2.0.0-beta.1.

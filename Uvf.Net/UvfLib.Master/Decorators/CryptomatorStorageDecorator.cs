@@ -107,6 +107,10 @@ namespace UvfLib.Master.Decorators
                 // file-oriented and would otherwise treat a directory as a missing file.
                 if (filePath == PathNormalizer.VirtualRoot || await DirectoryExistsAsync(filePath, cancellationToken).ConfigureAwait(false))
                 {
+                    // The times of the folder that stands for it, as a listing gives them and SetTimesAsync sets them.
+                    FileObject? stored = filePath == PathNormalizer.VirtualRoot
+                        ? null
+                        : await _underlyingStorage.TryGetFileInfoAsync((await FindStoredFileAsync(filePath).ConfigureAwait(false)).Entry, cancellationToken).ConfigureAwait(false);
                     return new FileObject(filePath)
                     {
                         IsDirectory = true,
@@ -114,6 +118,9 @@ namespace UvfLib.Master.Decorators
                         RealPath = filePath,
                         VirtualPath = filePath,
                         Size = 0,
+                        CreationTime = stored?.CreationTime ?? default,
+                        LastModified = stored?.LastModified ?? default,
+                        LastAccessTime = stored?.LastAccessTime ?? default,
                         SC = this
                     };
                 }
