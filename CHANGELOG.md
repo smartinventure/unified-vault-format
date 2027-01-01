@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.0-beta.6
+
+The file formats have not changed since 2.0.0-beta.1.
+
+### Added
+
+- For programs that work on the encrypted files below a vault, such as a cache or a sync tool:
+  `VaultManager.PrepareSiblingAsync` finds the place in the storage for another version of a file, under another name in
+  the same directory of the vault. A name cannot be changed in the storage itself, because the vault would not list the
+  file any more. `VaultManager.IsStoredFileContent` tells files with content from those that hold the structure of the
+  vault, of which there must never be two versions.
+
 ## 2.0.0-beta.5 (2026-12-31)
 
 The UVF format has not changed since 2.0.0-beta.1. In Cryptomator vaults, long names are now stored as Cryptomator

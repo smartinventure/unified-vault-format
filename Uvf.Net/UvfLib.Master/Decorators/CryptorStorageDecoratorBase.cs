@@ -421,6 +421,9 @@ namespace UvfLib.Master.Decorators
         /// <summary>Where the storage holds the content of a file, whether or not it exists.</summary>
         private protected abstract Task<string> GetStoredPathAsync(string virtualPath, CancellationToken cancellationToken);
 
+        /// <summary>See <see cref="VaultManager.PrepareSiblingAsync"/>.</summary>
+        internal abstract Task<string?> PrepareSiblingAsync(string storedPath, Func<string, string> newName, CancellationToken cancellationToken);
+
         /// <summary>
         /// The file or folder in the storage that has the times and the owner of an entry of any kind. The default, the
         /// unchanged path, is what Cryptomator vaults have always used.

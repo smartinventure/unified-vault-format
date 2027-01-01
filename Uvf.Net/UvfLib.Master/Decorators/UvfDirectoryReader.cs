@@ -75,6 +75,18 @@ namespace UvfLib.Master.Decorators
                 && TryDecryptName(directory, ciphertextName, item) is not null;
         }
 
+        /// <summary>The name of the entry that is stored under a name in a directory; null if a listing does not accept it.</summary>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public async Task<string?> TryReadNameAsync(DirectoryMetadata directory, string storedName, CancellationToken cancellationToken)
+        {
+            var item = new FileObject(storedName) { Filename = storedName };
+            string? ciphertextName = await FindCiphertextNameAsync(
+                resolver.ContentPath(directory), item, new Dictionary<string, FileObject>(), cancellationToken).ConfigureAwait(false);
+            return ciphertextName is not null && shortening.StoredName(ciphertextName) == storedName
+                ? TryDecryptName(directory, ciphertextName, item)
+                : null;
+        }
+
         /// <summary>
         /// Whether a file is what creating an entry with a long name writes first, and leaves behind if it is interrupted:
         /// a sidecar under its exact name (no copy of a sync service) that is empty or holds a name with its hash.

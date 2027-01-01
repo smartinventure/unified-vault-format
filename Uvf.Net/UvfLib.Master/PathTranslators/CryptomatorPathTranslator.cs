@@ -133,6 +133,14 @@ namespace UvfLib.Master.PathTranslators
             return (StoragePaths.Combine(ContentDirOf(parent), stored), passed);
         }
 
+        /// <summary>Where a file with a name in a directory is stored, whether or not it exists.</summary>
+        internal async Task<CryptomatorStoredFile> StoredFileOfAsync(DirectoryMetadata directory, string name, CancellationToken cancellationToken)
+        {
+            string encrypted = _vault.EncryptFilename(name, directory);
+            string stored = await StoredNameAsync(ContentDirOf(directory), encrypted, cancellationToken).ConfigureAwait(false);
+            return new CryptomatorStoredFile(StoragePaths.Combine(ContentDirOf(directory), stored), stored == encrypted ? null : encrypted);
+        }
+
         /// <summary>
         /// The name under which an entry is stored: its encrypted name, or for a long one the folder named after its hash.
         /// If only the folder that an earlier version made for it exists, that one.

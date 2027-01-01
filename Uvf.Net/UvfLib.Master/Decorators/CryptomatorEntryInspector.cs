@@ -26,21 +26,53 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         /// <exception cref="IOException">The storage failed.</exception>
         public async Task<bool> IsAcceptedAsync(DirectoryMetadata directory, string folder, CancellationToken cancellationToken)
+            => await TryReadNameAsync(directory, folder, cancellationToken).ConfigureAwait(false) is not null;
+
+        /// <summary>The name of an entry in a content directory; null if <see cref="IsAcceptedAsync"/> is false for it.</summary>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public async Task<string?> TryReadNameAsync(DirectoryMetadata directory, string entry, CancellationToken cancellationToken)
         {
-            string name = Path.GetFileName(folder);
+            string name = Path.GetFileName(entry);
             if (name.EndsWith(CryptomatorFolderFiles.EncryptedSuffix, StringComparison.Ordinal))
             {
-                return Decrypts(name, directory);
+                return TryDecryptName(name, directory);
             }
 
             if (!name.EndsWith(CryptomatorFolderFiles.ShortenedSuffix, StringComparison.Ordinal))
             {
-                return false;
+                return null;
             }
 
-            byte[]? longName = await TryReadSmallFileAsync(StoragePaths.Combine(folder, CryptomatorFolderFiles.InflatedName), CryptomatorFolderFiles.MaxInflatedNameSize, cancellationToken).ConfigureAwait(false);
+            byte[]? longName = await TryReadSmallFileAsync(StoragePaths.Combine(entry, CryptomatorFolderFiles.InflatedName), CryptomatorFolderFiles.MaxInflatedNameSize, cancellationToken).ConfigureAwait(false);
             string? text = longName is null ? null : Encoding.UTF8.GetString(longName).Trim();
-            return text is not null && NameShorteningHelper.ValidateShortenedName(name, text) && Decrypts(text, directory);
+            return text is not null && NameShorteningHelper.ValidateShortenedName(name, text) ? TryDecryptName(text, directory) : null;
+        }
+
+        /// <summary>The directories whose folders are in a content directory. Damaged ones and copies are left out.</summary>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public async Task<List<DirectoryMetadata>> ReadDirectoriesAsync(string content, CancellationToken cancellationToken)
+        {
+            var found = new List<DirectoryMetadata>();
+            IEnumerable<FileObject> items = await storage.ReadDirAsync(content, readOnly: true, cancellationToken).ConfigureAwait(false);
+            foreach (FileObject folder in items.Where(item => item.IsDirectory).ToArray())
+            {
+                string file = StoragePaths.Combine(content, CryptomatorFolderFiles.NameOf(folder), CryptomatorFolderFiles.Directory);
+                if (await TryReadDirectoryIdAsync(file, cancellationToken).ConfigureAwait(false) is { } directory)
+                {
+                    found.Add(directory);
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>The directory of a content directory according to its dirid.c9r; null if that is missing, damaged or wrong.</summary>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public async Task<DirectoryMetadata?> TryReadIdBackupAsync(string content, CancellationToken cancellationToken)
+        {
+            byte[]? id = await TryDecryptIdBackupAsync(content, cancellationToken).ConfigureAwait(false);
+            DirectoryMetadata? directory = id is { Length: > 0 } ? vault.CreateCryptomatorV8DirectoryMetadataFromUuid(Encoding.ASCII.GetString(id)) : null;
+            return directory is not null && ContentPathOf(directory) == content ? directory : null;
         }
 
         /// <summary>What a folder holds: a directory, what an interrupted change left, or something else.</summary>
@@ -71,27 +103,29 @@ namespace UvfLib.Master.Decorators
         /// </summary>
         /// <exception cref="IOException">The storage failed.</exception>
         public async Task<bool> BelongsToAnotherAsync(string content, DirectoryMetadata directory, CancellationToken cancellationToken)
+            => await TryDecryptIdBackupAsync(content, cancellationToken).ConfigureAwait(false) is { } id
+                && !id.AsSpan().SequenceEqual(DirectoryMetadataImpl.Cast(directory).DirIdBytes());
+
+        /// <summary>The ID in the dirid.c9r of a content directory; null if that is missing or damaged.</summary>
+        private async Task<byte[]?> TryDecryptIdBackupAsync(string content, CancellationToken cancellationToken)
         {
             byte[]? encrypted = await TryReadSmallFileAsync(StoragePaths.Combine(content, CryptomatorFolderFiles.DirectoryIdBackup), MaxIdBackupSize, cancellationToken).ConfigureAwait(false);
             if (encrypted is null)
             {
-                return false;
+                return null;
             }
 
-            byte[] id;
             try
             {
                 using var decrypting = vault.GetDecryptingStream(new MemoryStream(encrypted));
                 using var cleartext = new MemoryStream();
                 await decrypting.CopyToAsync(cleartext, cancellationToken).ConfigureAwait(false);
-                id = cleartext.ToArray();
+                return cleartext.ToArray();
             }
             catch (Exception ex) when (ex is CryptoException or InvalidDataException or EndOfStreamException or IOException)
             {
-                return false; // damaged
+                return null; // damaged
             }
-
-            return !id.AsSpan().SequenceEqual(DirectoryMetadataImpl.Cast(directory).DirIdBytes());
         }
 
         /// <summary>Whether a folder exists and holds nothing but the directory ID backup.</summary>
@@ -115,8 +149,6 @@ namespace UvfLib.Master.Decorators
                 return null;
             }
         }
-
-        private bool Decrypts(string encryptedName, DirectoryMetadata directory) => TryDecryptName(encryptedName, directory) is not null;
 
         private async Task<byte[]?> TryReadSmallFileAsync(string file, long maxSize, CancellationToken cancellationToken)
         {
