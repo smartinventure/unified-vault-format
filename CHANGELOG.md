@@ -8,9 +8,10 @@ The file formats have not changed since 2.0.0-beta.1.
 
 - For programs that work on the encrypted files below a vault, such as a cache or a sync tool:
   `VaultManager.PrepareSiblingAsync` finds the place in the storage for another version of a file, under another name in
-  the same directory of the vault. A name cannot be changed in the storage itself, because the vault would not list the
+  the same directory of the vault; `PrepareSiblingDirectoryAsync` does so for a directory. A name cannot be changed in the storage itself, because the vault would not list the
   file any more. `VaultManager.IsStoredFileContent` tells files with content from those that hold the structure of the
-  vault, of which there must never be two versions.
+  vault, of which there must never be two versions. `VaultManager.FindStoredFileAsync` tells where a file is stored and
+  which files lead to it, so they can be put back if somebody else deletes the directory before a changed file is uploaded.
 
 ## 2.0.0-beta.5 (2026-12-31)
 

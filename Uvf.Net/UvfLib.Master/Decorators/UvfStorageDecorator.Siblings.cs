@@ -17,9 +17,47 @@ namespace UvfLib.Master.Decorators
             }
 
             UvfNode sibling = _resolver.NodeOf(directory, _vault.EncryptFilename(newName(name), directory));
-            _resolver.EnsureStorable(sibling);
+            if (!_shortening.CanStore(sibling.CiphertextName))
+            {
+                return null;
+            }
+
             await _longNames.WriteSidecarAsync(sibling, cancellationToken).ConfigureAwait(false);
             return sibling.StoredPath;
+        }
+
+        /// <inheritdoc/>
+        internal override async Task<string?> PrepareSiblingDirectoryAsync(string storedFolder, Func<string, string> newName, CancellationToken cancellationToken)
+            => await PrepareSiblingAsync(storedFolder, newName, cancellationToken).ConfigureAwait(false) is { } sibling
+                ? StoragePaths.Combine(sibling, UvfFolderFiles.Directory)
+                : null;
+
+        /// <inheritdoc/>
+        internal override async Task<StoredFilePlace> FindStoredFileAsync(string virtualPath, CancellationToken cancellationToken)
+        {
+            string[] names = UvfPath.Split(virtualPath);
+            if (names.Length == 0)
+            {
+                throw new ArgumentException("The root is no file.", nameof(virtualPath));
+            }
+
+            var folders = new List<StoredFolderPlace>();
+            DirectoryMetadata current = _vault.GetRootDirectoryMetadata();
+            foreach (string name in names[..^1])
+            {
+                UvfNode node = _resolver.NodeOf(current, _vault.EncryptFilename(name, current));
+                current = await _inspector.TryReadDirectoryAsync(node, cancellationToken).ConfigureAwait(false)
+                    ?? throw new DirectoryNotFoundException($"There is no directory at {node.StoredPath}");
+                string content = _resolver.ContentPath(current);
+                folders.Add(new StoredFolderPlace(
+                    content,
+                    StoragePaths.Combine(content, UvfFolderFiles.Directory),
+                    _longNames.SidecarOf(node),
+                    StoragePaths.Combine(node.StoredPath, UvfFolderFiles.Directory)));
+            }
+
+            UvfNode file = _resolver.NodeOf(current, _vault.EncryptFilename(names[^1], current));
+            return new StoredFilePlace(file.StoredPath, _longNames.SidecarOf(file), folders);
         }
 
         /// <summary>The directory with this content directory, from the copy of its dir.uvf there.</summary>

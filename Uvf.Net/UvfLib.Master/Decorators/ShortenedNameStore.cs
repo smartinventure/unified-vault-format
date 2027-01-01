@@ -96,6 +96,11 @@ namespace UvfLib.Master.Decorators
             }
         }
 
+        /// <summary>Where the name of a node is kept; null if it is not long.</summary>
+        public string? SidecarOf(UvfNode node) => shortening.IsLong(node.CiphertextName)
+            ? SidecarPath(node.ParentContentPath, NameShortening.NameHash(node.CiphertextName))
+            : null;
+
         private static string SidecarPath(string contentPath, string nameHash)
             => StoragePaths.Combine(contentPath, NameShortening.SidecarNameOfHash(nameHash));
 

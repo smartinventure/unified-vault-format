@@ -4,6 +4,7 @@
 
 using UvfLib.Core.Uvf;
 using UvfLib.Core.V3;
+using UvfLib.Master.Common;
 using UvfLib.Master.Decorators;
 
 namespace UvfLib.Master
@@ -44,14 +45,51 @@ namespace UvfLib.Master
         {
             ArgumentNullException.ThrowIfNull(storedPath);
             ArgumentNullException.ThrowIfNull(newName);
-            if (_vaultStorage is not CryptorStorageDecoratorBase storage)
-            {
-                throw new InvalidOperationException("No vault is open.");
-            }
-
+            CryptorStorageDecoratorBase storage = OpenVaultStorage();
             return IsStoredFileContent(storedPath)
                 ? storage.PrepareSiblingAsync(storedPath, newName, cancellationToken)
                 : Task.FromResult<string?>(null);
         }
+
+        /// <summary>
+        /// The same for a directory: the place for a file that makes a directory reachable under another name in the same
+        /// parent. For putting a directory back whose name another one has taken.
+        /// </summary>
+        /// <param name="directoryFile">See <see cref="StoredFolderPlace.DirectoryFile"/>. It does not have to exist.</param>
+        /// <param name="newName">Gets the name of the directory in the vault and returns the other one.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <returns>The path for the directory file; null if the path is none of this vault.</returns>
+        /// <exception cref="InvalidOperationException">No vault is open.</exception>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public Task<string?> PrepareSiblingDirectoryAsync(string directoryFile, Func<string, string> newName, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(directoryFile);
+            ArgumentNullException.ThrowIfNull(newName);
+            CryptorStorageDecoratorBase storage = OpenVaultStorage();
+            return Path.GetFileName(directoryFile) is UvfFolderFiles.Directory or CryptomatorFolderFiles.Directory
+                && StoragePaths.DirectoryOf(directoryFile) is { } entry && StoragePaths.DirectoryOf(entry) is not null
+                    ? storage.PrepareSiblingDirectoryAsync(entry, newName, cancellationToken)
+                    : Task.FromResult<string?>(null);
+        }
+
+        /// <summary>
+        /// Where a file is stored, whether or not it exists, and which files lead to it. Whoever keeps a changed file for a
+        /// later upload can keep those as well: if the directory is deleted in the meantime, the uploaded file would
+        /// otherwise be in the storage but in no listing of the vault.
+        /// </summary>
+        /// <param name="virtualPath">The path of the file in the vault.</param>
+        /// <param name="cancellationToken">Cancels the calls to the storage.</param>
+        /// <exception cref="ArgumentException">The path is the root.</exception>
+        /// <exception cref="DirectoryNotFoundException">A directory in the path does not exist.</exception>
+        /// <exception cref="InvalidOperationException">No vault is open.</exception>
+        /// <exception cref="IOException">The storage failed.</exception>
+        public Task<StoredFilePlace> FindStoredFileAsync(string virtualPath, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(virtualPath);
+            return OpenVaultStorage().FindStoredFileAsync(virtualPath, cancellationToken);
+        }
+
+        private CryptorStorageDecoratorBase OpenVaultStorage() =>
+            _vaultStorage as CryptorStorageDecoratorBase ?? throw new InvalidOperationException("No vault is open.");
     }
 }
