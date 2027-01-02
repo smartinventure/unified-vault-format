@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.0-beta.8 (2027-01-02)
+
+The file formats have not changed since 2.0.0-beta.1.
+
+### Added
+
+- C ABI: the functions for programs that work on the encrypted files below a vault, which .NET has had since
+  2.0.0-beta.6. `titan_vault_prepare_sibling` finds the place for another version of a file,
+  `titan_vault_is_stored_file_content` tells files with content from those that hold the structure of the vault, and
+  `titan_vault_find_stored_file` tells, as JSON, where a file is stored and which files lead to it.
+
 ## 2.0.0-beta.7 (2027-01-01)
 
 The file formats have not changed since 2.0.0-beta.1.

@@ -993,6 +993,63 @@ int titan_vault_stream_flush(TitanVaultHandle stream_handle);
 int titan_vault_close_stream(TitanVaultHandle stream_handle);
 
 /* =============================================================================
+ * Encrypted Files below an Open Vault
+ *
+ * For programs that work on them, such as a cache that uploads changed files. A
+ * stored path begins with "/" and is relative to the folder of the vault.
+ * ========================================================================== */
+
+/**
+ * Whether a stored file holds the content of a file, judged by its name alone.
+ * Everything else is part of the structure (key files, files that describe
+ * directories, links and long names): there must never be a second version of
+ * it, and it has to be stored before the files that depend on it.
+ * @return 1 for content, 0 for structure, or a negative error code.
+ */
+int titan_vault_is_stored_file_content(
+    const unsigned char* stored_path_bytes,
+    int stored_path_length);
+
+/**
+ * Find the place for another version of a file: beside it, with a mark before
+ * the extension of its name ("Letter.txt" and " (copy)": "Letter (copy).txt").
+ * Encrypted names are bound to their directory, so a copy under a name made up
+ * in the storage would not be listed. If the new name is long, what makes it
+ * readable is written now. The file itself is not touched, and whether the name
+ * is taken is not checked. A name of more than 255 bytes is cut before the mark.
+ * @return The stored path, heap-allocated, free with titan_vault_free_string;
+ *         or NULL: TITAN_VAULT_ERROR_VAULT_NOT_FOUND if the path is no file
+ *         with content of this vault, or another code.
+ */
+char* titan_vault_prepare_sibling(
+    TitanVaultHandle vault_handle,
+    const unsigned char* stored_path_bytes,
+    int stored_path_length,
+    const unsigned char* mark_bytes,
+    int mark_length);
+
+/**
+ * Where a file is stored, whether or not it exists, and which files lead to it.
+ * Who keeps a changed file for a later upload can keep those as well, and put
+ * them back if somebody else deletes the directory meanwhile. Contains no
+ * cleartext name.
+ * @return JSON, heap-allocated, free with titan_vault_free_string; or NULL:
+ *         TITAN_VAULT_ERROR_VAULT_NOT_FOUND if a directory in the path is
+ *         missing, or another code.
+ *         {"storedPath": "...", "nameFile": "..." or null, "folders": [
+ *           {"contentPath": "...", "backupFile": "...",
+ *            "nameFile": "..." or null, "directoryFile": "..."}]}
+ *         nameFile holds a long encrypted name. folders has the topmost first,
+ *         without the root. directoryFile points to contentPath and is written
+ *         last when a directory is put back; backupFile may be missing in older
+ *         Cryptomator vaults.
+ */
+char* titan_vault_find_stored_file(
+    TitanVaultHandle vault_handle,
+    const unsigned char* path_bytes,
+    int path_length);
+
+/* =============================================================================
  * Vault Handle Management
  * ========================================================================== */
 
